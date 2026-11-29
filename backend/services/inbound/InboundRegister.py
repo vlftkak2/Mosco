@@ -717,6 +717,14 @@ def delete_receipt(companyid: str, receiptno: str):
         month_close_module.ensure_open(cursor, companyid, [row[1]], "삭제")
         if str(row[0] or "N").strip().upper() in {"Y", "YES", "확정"}:
             raise ValueError("수불 확정된 입고전표는 삭제할 수 없습니다.")
+        # 매입반품이 붙은 매입은 지울 수 없다 (반품 줄이 원 매입 줄 · 재고를 가리킨다 — DB 외래키도 거부)
+        cursor.execute(
+            "SELECT receiptno FROM inboundreturn01t WHERE companyid = %s AND orgreceiptno = %s ORDER BY receiptno LIMIT 1",
+            (companyid, receiptno),
+        )
+        returned = cursor.fetchone()
+        if returned:
+            raise ValueError(f"매입반품({returned[0]})이 등록된 입고전표는 삭제할 수 없습니다. 매입반품을 먼저 삭제해 주세요.")
         cursor.execute(
             """SELECT
                    EXISTS (

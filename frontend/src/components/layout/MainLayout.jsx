@@ -38,6 +38,31 @@ export const PageActiveContext = createContext(true);
 // 탭이 화면에 다시 나타난 횟수 (처음 열 때 1, 다른 탭에 갔다 돌아올 때마다 +1)
 export const PageActivationContext = createContext(0);
 
+// 마지막으로 받은 메뉴 권한 (로그인 토큰이 같을 때만 쓴다 → 다른 계정 · 재로그인 값은 쓰지 않음)
+const MENU_CACHE_KEY = 'user_menuids_cache';
+// 토큰 자체를 한 번 더 저장하지 않고 끝부분(서명 일부)만 비교용으로 쓴다
+const tokenFingerprint = (token) => String(token || '').slice(-24);
+function readCachedMenuids() {
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(MENU_CACHE_KEY) || 'null');
+    const token = localStorage.getItem('access_token');
+    return cached && token && cached.token === tokenFingerprint(token) && Array.isArray(cached.menuids) ? cached.menuids : null;
+  } catch {
+    return null;
+  }
+}
+function writeCachedMenuids(menuids) {
+  try {
+    sessionStorage.setItem(MENU_CACHE_KEY, JSON.stringify({ token: tokenFingerprint(localStorage.getItem('access_token')), menuids }));
+  } catch { /* 저장 공간이 없으면 캐시 없이 동작 */ }
+}
+
+// 화면 파일을 받는 짧은 동안 빈 화면 대신 보이는 자리 (아이콘 없이 연한 문구만 — 화면 틀이 바로 보이게)
+function PageLoadingPlaceholder() {
+  return <div role="status" aria-live="polite"
+    style={{ padding: '24px 20px', color: '#8a8f98', fontSize: 13, minHeight: 240 }}>화면을 불러오는 중입니다…</div>;
+}
+
 const KeepAlivePage = memo(function KeepAlivePage({ path, active, activation, element, setRibbons }) {
   const ribbonContext = useMemo(() => ({
     registerPageRibbon: (content) => setRibbons((current) => ({ ...current, [path]: content })),
@@ -53,7 +78,7 @@ const KeepAlivePage = memo(function KeepAlivePage({ path, active, activation, el
         <PageActivationContext.Provider value={activation}>
           <PageRibbonContext.Provider value={ribbonContext}>
             <PagePathContext.Provider value={path}>
-              <ErrorBoundary><Suspense fallback={null}>{element}</Suspense></ErrorBoundary>
+              <ErrorBoundary><Suspense fallback={<PageLoadingPlaceholder />}>{element}</Suspense></ErrorBoundary>
             </PagePathContext.Provider>
           </PageRibbonContext.Provider>
         </PageActivationContext.Provider>
@@ -85,6 +110,7 @@ const mockdata = [
     links: [
       { label: '매입 관리', links: [
         { label: '매입등록', link: '/InboundRegisterPage', MenuID: 'INBOUND_REGISTER' },
+        { label: '매입반품', link: '/InboundReturnPage', MenuID: 'INBOUND_RETURN' },
         { label: '매입현황', link: '/InboundSearchPage', MenuID: 'INBOUND_SEARCH' },
       ] },
     ],
@@ -95,6 +121,7 @@ const mockdata = [
     links: [
       { label: '매출·이익', links: [
         { label: '매출등록', link: '/OutboundRegisterPage', MenuID: 'OUTBOUND_REGISTER' },
+        { label: '매출반품', link: '/OutboundReturnPage', MenuID: 'OUTBOUND_RETURN' },
         { label: '매출현황', link: '/OutboundSearchPage', MenuID: 'OUTBOUND_SEARCH' },
         { label: '매출이익 현황', link: '/GrossProfit', MenuID: 'GROSS_PROFIT' },
         { label: '매출이익 분석', link: '/GrossProfitDashboard', MenuID: 'GROSS_PROFIT_DASHBOARD' },
@@ -154,13 +181,14 @@ const mockdata = [
     links: [
       { label: '인사·휴가', links: [
         { label: '인사기록부 등록', link: '/UserInfo', MenuID: 'USER_MANAGEMENT' },
-        { label: '휴가현황', link: '/LeaveStatus', MenuID: 'EAPPROVAL_LEAVE', access: 'EAPPROVAL' },
+        { label: '내 휴가현황', link: '/LeaveStatus', MenuID: 'EAPPROVAL_LEAVE', access: 'EAPPROVAL' },
         { label: '휴가설정', link: '/LeaveSetting', MenuID: 'EAPPROVAL_LEAVE_SETTING', access: 'EAPPROVAL_FORM' },
       ] },
       { label: '급여 관리', links: [
         { label: '급여등록', link: '/PayrollEntry', MenuID: 'PAYROLL' },
         { label: '급여대장', link: '/PayrollLedger', MenuID: 'PAYROLL_LEDGER', access: 'PAYROLL' },
         { label: '내 급여현황', link: '/MyPayroll', MenuID: 'PAYROLL_MY' },
+        { label: '급여설정', link: '/PayrollItems', MenuID: 'PAYROLL_ITEMS', access: 'PAYROLL' },
       ] },
     ],
   },
@@ -227,6 +255,11 @@ const mockdata = [
 // 메뉴 트리에서 실제 화면(link 가 있는 항목)만 펼친다
 const flattenMenuLinks = (items) => items.flatMap((item) => (item.links ? flattenMenuLinks(item.links) : [item]));
 
+// 업무 흐름 화면(ProcessMap)이 쓰는 메뉴 목록: 주소(소문자) → { 이름 · 주소 · AI 배지 · 대메뉴 }. 메뉴 이름을 바꾸면 흐름도에도 그대로 따라간다.
+export const MENU_INDEX = new Map(mockdata.flatMap((group) => flattenMenuLinks(group.links || [])
+  .filter((item) => item.link)
+  .map((item) => [item.link.toLowerCase(), { label: item.label, link: item.link, ai: Boolean(item.ai), group: group.label }])));
+
 function findMenuLabel(items, path) {
   const normalizePath = (value) => String(value || '').replace(/\/+$/, '').toLowerCase() || '/';
   const normalizedPath = normalizePath(path);
@@ -238,6 +271,7 @@ function findMenuLabel(items, path) {
     '/inboundregister': '매입등록',
     '/inboundsearch': '매입현황',
     '/board': '상담게시판',
+    '/processmap': '업무 흐름',
   };
 
 
@@ -303,10 +337,10 @@ export default function MainLayout({ children }) {
   const outlet = useOutlet();
   const isDashboard = String(pathname || '').replace(/\/+$/, '').toLowerCase() === '/homepage';
   const isInboundWorkspace = [
-    '/inboundregisterpage', '/inboundregister', '/inboundsearchpage', '/inboundsearch',
+    '/inboundregisterpage', '/inboundregister', '/inboundsearchpage', '/inboundsearch', '/inboundreturnpage', '/outboundreturnpage',
     '/customerpage', '/itemmasterpage', '/codemasterpage', '/aiorderpage',
     '/currentstockpage', '/iniopstockpage', '/stockstandpage', '/aiordermanage', '/aiorderoptimization', '/itemprocessmaster', '/itemprocessregister', '/itemprocesssearch', '/customersupport', '/board',
-    '/outboundregisterpage', '/outboundsearchpage', '/inoutmoveregister', '/inoutmovesearch', '/receiptpayment', '/receiptpaymentsearch', '/instrumentstatus', '/customerledger', '/customerbalancedashboard', '/grossprofit', '/grossprofitdashboard', '/company', '/licenserevenue', '/aicost', '/aiassistant', '/sharedstock', '/user', '/usermenu', '/workplace', '/monthclose', '/userinfo', '/controlmanagement', '/eapproval', '/eapprovaldrafts', '/eapprovalmine', '/eapprovalinbox', '/eapprovalform', '/leavesetting', '/leavestatus', '/payrollentry', '/payrollledger', '/mypayroll',
+    '/outboundregisterpage', '/outboundsearchpage', '/inoutmoveregister', '/inoutmovesearch', '/receiptpayment', '/receiptpaymentsearch', '/instrumentstatus', '/customerledger', '/customerbalancedashboard', '/grossprofit', '/grossprofitdashboard', '/company', '/licenserevenue', '/aicost', '/aiassistant', '/sharedstock', '/user', '/usermenu', '/workplace', '/monthclose', '/userinfo', '/controlmanagement', '/eapproval', '/eapprovaldrafts', '/eapprovalmine', '/eapprovalinbox', '/eapprovalform', '/leavesetting', '/leavestatus', '/payrollentry', '/payrollledger', '/payrollitems', '/mypayroll', '/processmap',
   ].includes(String(pathname || '').replace(/\/+$/, '').toLowerCase());
   // 탭별 화면 / 리본 보관 (key = 경로)
   const [pageCache, setPageCache] = useState({});
@@ -457,8 +491,10 @@ export default function MainLayout({ children }) {
     return () => window.removeEventListener('approval-pending', onPending);
   }, []);
 
-  const [myPermissions, setMyPermissions] = useState([]);
-  const [myPermissionsLoaded, setMyPermissionsLoaded] = useState(false);
+  // 새로고침 · 주소로 바로 들어올 때 권한 응답을 기다리며 빈 화면이 보이지 않도록, 같은 로그인(토큰)에서 마지막으로 받은
+  // 메뉴 권한으로 먼저 그린다. 곧바로 서버 응답으로 다시 맞추며(권한이 빠졌으면 그 화면을 닫음), 데이터 권한은 API 마다 서버가 검사한다.
+  const [myPermissions, setMyPermissions] = useState(() => readCachedMenuids() || []);
+  const [myPermissionsLoaded, setMyPermissionsLoaded] = useState(() => readCachedMenuids() !== null);
   const [currentAuthority, setCurrentAuthority] = useState(() =>
     String(localStorage.getItem('user_authority') || 'USER').toUpperCase()
   );
@@ -552,6 +588,7 @@ export default function MainLayout({ children }) {
         const nextMenuids = data.menuids || [];
         // 바뀐 게 없으면 같은 배열을 유지해 메뉴 전체를 다시 그리지 않는다
         setMyPermissions((current) => (current.length === nextMenuids.length && current.every((id, index) => id === nextMenuids[index]) ? current : nextMenuids));
+        writeCachedMenuids(nextMenuids);
         const authority = String(data.authority || 'USER').toUpperCase();
         setCurrentAuthority(authority);
         localStorage.setItem('user_authority', authority);
@@ -690,7 +727,7 @@ const canSeeMenu = (link) => {
   // AI 업무비서: 지금은 모스코(001) 직원 중 권한이 있는 사람만 (대화창과 같은 조건)
   if (link.MenuID === 'AI_ASSISTANT') return canUseAssistant;
   if (isPlatformMaster) return true;
-  const required = link.access || link.MenuID;   // access: 다른 메뉴의 권한을 그대로 쓰는 화면 (예: 휴가현황 = 전자결재)
+  const required = link.access || link.MenuID;   // access: 다른 메뉴의 권한을 그대로 쓰는 화면 (예: 내 휴가현황 = 전자결재)
   return !required || myPermissions.includes(required);
 };
 // 화면이 아직 없는 메뉴(disabled)는 비활성으로 보인다. 섹션은 비활성 메뉴만 있어도 보이지만,
@@ -768,13 +805,17 @@ if (!dashboardBlocked && outlet && isOpenTab && (!cachedPage || (opensWithParams
 
 // 값이 같으면 같은 객체를 유지한다 — 새 객체면 이 값을 읽는 화면(대시보드 등)이 숨어 있어도 탭 이동마다 다시 그려진다
 const fallbackPath = firstAccessiblePath || '/HomePage';
+// 지금 사용자가 열 수 있는 화면 주소(소문자) — 업무 흐름에서 권한 없는 메뉴를 흐리게 보일 때 쓴다
+const visiblePathList = flattenMenuLinks(visibleMockdata).filter((item) => item.link && !item.disabled).map((item) => item.link.toLowerCase()).join('|');
+const visiblePaths = useMemo(() => new Set(visiblePathList ? visiblePathList.split('|') : []), [visiblePathList]);
 const menuAccessContextValue = useMemo(() => ({
   menuids: myPermissions,
   loaded: myPermissionsLoaded,
   authority: currentAuthority,
   companyid: currentCompanyId,
   fallbackPath,
-}), [currentAuthority, currentCompanyId, fallbackPath, myPermissions, myPermissionsLoaded]);
+  visiblePaths,
+}), [currentAuthority, currentCompanyId, fallbackPath, myPermissions, myPermissionsLoaded, visiblePaths]);
 
 //   /* 잠시 주석처리 */
 // const links = useMemo(() => {

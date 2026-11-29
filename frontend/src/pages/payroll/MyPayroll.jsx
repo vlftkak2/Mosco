@@ -15,12 +15,13 @@ import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import classes from '../../styles/pages/User.module.css';
 import pc from '../../styles/pages/Payroll.module.css';
 import PayTrendChart from './PayTrendChart';
-import { DED_ITEMS, PAY_ITEMS, authConfig, printPayslip, won, ymLabel } from './payrollCommon';
+import { DED_ITEMS, authConfig, payItemsFrom, printPayslip, won, ymLabel } from './payrollCommon';
 
 const sum = (rows, key) => rows.reduce((s, r) => s + Number(r[key] || 0), 0);
 
 export default function MyPayroll() {
   const [items, setItems] = useState(null);
+  const [payItems, setPayItems] = useState(() => payItemsFrom(null));   // 회사 지급항목 (삭제된 항목 포함 — 지난 명세서 이름)
   const [year, setYear] = useState(null);
   const [picked, setPicked] = useState('');   // 고른 귀속월
   const seq = useRef(0);
@@ -31,6 +32,7 @@ export default function MyPayroll() {
       const { data } = await axios.get('/api/payroll/my', authConfig());
       if (my !== seq.current) return;
       setItems(data.items);
+      setPayItems(payItemsFrom(data.pay_items));
       const latest = data.items[0]?.payym || '';
       setYear((cur) => (cur && data.items.some((i) => i.payym.startsWith(String(cur))) ? cur : latest ? Number(latest.slice(0, 4)) : null));
       setPicked((cur) => (data.items.some((i) => i.payym === cur) ? cur : latest));
@@ -59,8 +61,8 @@ export default function MyPayroll() {
     setPicked(rows[0]?.payym || '');   // 그해 가장 최근 달 (목록이 최근 순)
   };
   const print = useCallback(() => {
-    if (slip && !printPayslip(slip)) notifications.show({ title: '인쇄', message: '팝업이 막혀 있습니다. 브라우저에서 팝업을 허용해 주세요.', color: 'red' });
-  }, [slip]);
+    if (slip && !printPayslip(slip, '', payItems)) notifications.show({ title: '인쇄', message: '팝업이 막혀 있습니다. 브라우저에서 팝업을 허용해 주세요.', color: 'red' });
+  }, [slip, payItems]);
   useErpPageRibbon({ onSearch: () => { void load(); }, onPrint: slip ? print : undefined });
 
   // 상세 표: 그해 한 번이라도 금액이 있는 항목만
@@ -69,16 +71,16 @@ export default function MyPayroll() {
     return [
       { key: 'payym', label: '귀속월', width: 92 },
       { key: 'paydate', label: '지급일', width: 96 },
-      ...PAY_ITEMS.filter(used).map((c) => ({ ...c, width: 96, money: true })),
+      ...payItems.filter(used).map((c) => ({ ...c, width: 96, money: true })),
       { key: 'pay_total', label: '지급 합계', width: 104, money: true, strong: true },
       ...DED_ITEMS.filter(used).map((c) => ({ ...c, width: 92, money: true })),
       { key: 'ded_total', label: '공제 합계', width: 100, money: true, strong: true },
       { key: 'net_pay', label: '실지급액', width: 108, money: true, strong: true },
     ];
-  }, [yearRows]);
+  }, [yearRows, payItems]);
   const cols = useResizableColumns(tableColumns);
 
-  const payRows = slip ? PAY_ITEMS.filter((i) => Number(slip[i.key] || 0) !== 0) : [];
+  const payRows = slip ? payItems.filter((i) => Number(slip[i.key] || 0) !== 0) : [];
   const dedRows = slip ? DED_ITEMS.filter((i) => Number(slip[i.key] || 0) !== 0) : [];
   const lineCount = Math.max(payRows.length, dedRows.length, 1);
 

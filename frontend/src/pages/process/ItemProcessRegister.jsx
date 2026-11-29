@@ -455,7 +455,7 @@ function StockPicker({ opened, onClose, onApply, existingKeys, existingWarehouse
   const searchOnEnter = (event) => { if (event.key === 'Enter') void load(1); };
   const resetFilters = () => { setQuery(''); setWarehouse(''); setThickness(''); setWidth(''); setLength(''); setDateFrom(`${today().slice(0, 8)}01`); setDateTo(today()); };
 
-  return <PickerModal opened={opened} onClose={onClose}
+  return <PickerModal look="flat" opened={opened} onClose={onClose}
     title="가공 원소재 선택" description="가공에 투입할 현재고를 선택합니다. 같은 창고의 재고만 함께 담을 수 있습니다." icon={<IconBox size={22} stroke={1.7} />}
     filters={<>
       <ErpDateInput label="기준일 시작" type="date" value={dateFrom} onChange={(e) => setDateFrom(e.currentTarget.value)} />
@@ -558,7 +558,7 @@ function PlanRunPicker({ opened, initialQuery, onClose, onPick }) {
   const isDone = (plan) => plan.status === 'DONE' || (plan.processnos || []).length > 0;
   const chosen = rows.find((plan) => plan.planno === picked && !isDone(plan)) || null;
   const patternText = (plan) => [...new Set(plan.runs.map((run) => run.pattern))].join(' / ');
-  return <PickerModal opened={opened} onClose={onClose}
+  return <PickerModal look="flat" opened={opened} onClose={onClose}
     title="가공계획 불러오기" description="가공 최적화에서 확정한 코일 · 시트 계획을 가공전표로 불러옵니다." icon={<IconListCheck size={22} stroke={1.7} />}
     filters={<>
       <TextInput size="sm" label="검색" placeholder="계획번호 · 품명 · 주문번호 · 원천전표" leftSection={<IconSearch size={14} />} style={{ width: 320 }}
@@ -591,7 +591,9 @@ function PlanRunPicker({ opened, initialQuery, onClose, onPick }) {
           <td>{plan.warehousecodename || ''}</td>
           <td>{plan.stocksourceno}-{plan.stocksourceline}</td>
           <td title={plan.lines || ''}>{plan.lines || ''}</td>
-          <td title={docs}>{plan.status === 'DONE' ? `가공완료 · ${docs}` : docs ? `등록됨 · ${docs}` : '미등록'}</td>
+          {/* 상태 색: 불러올 수 있음(파랑) · 이미 전표 등록(주황) · 가공완료(초록) — 대기 품목 창과 같은 규칙 */}
+          <td title={docs}><span className={plan.status === 'DONE' ? pickerClasses.stateGreen : docs ? pickerClasses.stateOrange : pickerClasses.stateBlue}>
+            {plan.status === 'DONE' ? `가공완료 · ${docs}` : docs ? `등록됨 · ${docs}` : '불러오기 가능'}</span></td>
         </tr>;
       })}
       {!rows.length && <tr><td colSpan={PLAN_COLUMNS.length} className={pickerClasses.emptyCell}>

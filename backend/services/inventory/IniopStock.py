@@ -1,5 +1,6 @@
 from datetime import date
 
+import report_cache
 import xlsxwriter
 
 from excel_safety import safe_workbook_options
@@ -15,8 +16,10 @@ _UPDATED_BY = "COALESCE(updated_user.username, i.updated_by) AS updated_by"
 _ORDER_BY = "i.iniodate ASC, i.receiptno ASC, i.lineno ASC, i.iniotype ASC"
 # 수불 상세구분 (Iniop01t.iniokind, 저장할 때 기록): 가공·창고이동도 수불유형은 IN/OUT 이라 따로 둔다.
 #   ST 기초 / IN 매입입고 / OUT 매출출고 / PROCESS_OUT 가공투입 / PROCESS_IN 가공입고 / MOVE_OUT 이동출고 / MOVE_IN 이동입고
+#   PUR_RET 매입반품 (OUT, 원래 로트에서 차감) / SAL_RET 매출반품 (IN, 원래 로트로 복원)
 KIND_NAMES = {"ST": "기초", "IN": "매입입고", "OUT": "매출출고", "PROCESS_OUT": "가공투입",
-              "PROCESS_IN": "가공입고", "MOVE_OUT": "이동출고", "MOVE_IN": "이동입고"}
+              "PROCESS_IN": "가공입고", "MOVE_OUT": "이동출고", "MOVE_IN": "이동입고",
+              "PUR_RET": "매입반품", "SAL_RET": "매출반품"}
 IN_MEMORY_EXCEL_ROWS = 60000  # 이 행 수까지는 엑셀을 메모리에서 만든다 (2~3배 빠름, 그 이상은 constant_memory)
 
 
@@ -87,8 +90,8 @@ def _conditions(
 def list_iniop_stock(companyid: str, page: int, page_size: int, **filters):
     where, params = _conditions(companyid, **filters)
     with current_stock_module._connect() as connection, connection.cursor() as cursor:
-        cursor.execute(f"SELECT COUNT(*) FROM Iniop01t AS i WHERE {where}", params)
-        total = cursor.fetchone()[0]
+        # 전체 건수는 쪽을 넘겨도 같으므로 캐시 (그 회사에서 저장 · 수정 · 삭제가 있으면 즉시 무효 — report_cache.py)
+        total = report_cache.count_rows(companyid, f"SELECT COUNT(*) FROM Iniop01t AS i WHERE {where}", tuple(params))
         # 1) 정렬 인덱스(companyid, iniodate, receiptno, lineno INCLUDE iniotype)만으로 페이지 키를 고르고
         # 2) 고른 50행에만 코드명·사용자명을 붙인다. 뒤 페이지도 건너뛴 행마다 조인·조회를 하지 않는다.
         cursor.execute(

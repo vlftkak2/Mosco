@@ -1,9 +1,11 @@
 """수표/어음 현황 (메뉴: INSTRUMENT_STATUS) - 어음·수표·외상매출채권을 현재 상태 기준으로 조회.
 화면: frontend/src/pages/receiptpayment/InstrumentStatus.jsx, API: routes/receiptpayment/InstrumentStatus_routes.py
 """
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 import db as _shared_db
+import report_cache
 from services.receiptpayment.ReceiptPayment import _EFFECTIVE_STATUS_SQL, INSTRUMENT_STATUS_FILTERS, _row_dict
 
 _connect = _shared_db.connect
@@ -30,9 +32,8 @@ MATURITY_BUCKETS = {  # 만기 구간 (오늘 기준)
 }
 
 
-def list_instruments(companyid: str, page: int = 1, page_size: int = 50, kind: str = "", status: str = "OPEN",
-                     bucket: str = "", maturity_from: date | None = None, maturity_to: date | None = None,
-                     customer: str = "", instrumenttype: str = "", keyword: str = ""):
+def _base(companyid: str, customer: str, instrumenttype: str, keyword: str,
+          maturity_from: date | None, maturity_to: date | None):
     base = ["d.companyid = %s", "d.instrumentamt > 0",
             "NOT (h.transactiontype = 'PAYMENT' AND d.source_receiptno IS NOT NULL)"]
     base_params: list = [companyid]
@@ -53,7 +54,17 @@ def list_instruments(companyid: str, page: int = 1, page_size: int = 50, kind: s
                 FROM ReceiptPayment02t d
                 JOIN ReceiptPayment01t h ON h.companyid = d.companyid AND h.receiptno = d.receiptno
                 WHERE {" AND ".join(base)}"""
-    open_sql = "(x.kind IN ('RECEIVABLE', 'PAYABLE') AND x.status = 'HELD')"
+    return inner, base_params
+
+
+_OPEN_SQL = "(x.kind IN ('RECEIVABLE', 'PAYABLE') AND x.status = 'HELD')"
+
+
+def list_instruments(companyid: str, page: int = 1, page_size: int = 50, kind: str = "", status: str = "OPEN",
+                     bucket: str = "", maturity_from: date | None = None, maturity_to: date | None = None,
+                     customer: str = "", instrumenttype: str = "", keyword: str = ""):
+    inner, base_params = _base(companyid, customer, instrumenttype, keyword, maturity_from, maturity_to)
+    open_sql = _OPEN_SQL
 
     where = ["TRUE"]; params: list = []
     if kind in INSTRUMENT_KINDS:
@@ -66,10 +77,11 @@ def list_instruments(companyid: str, page: int = 1, page_size: int = 50, kind: s
         where.append(MATURITY_BUCKETS[bucket].replace("d.", "x."))
     where_sql = " AND ".join(where)
 
+    today = datetime.now(ZoneInfo("Asia/Seoul")).date()
+    # 전체 건수 · 합계: 쪽을 넘겨도 같으므로 캐시 (저장 · 수정 · 삭제 시 즉시 무효)
+    total, total_amount = _count(companyid, customer, instrumenttype, keyword, maturity_from, maturity_to,
+                                 kind, status, bucket, today)
     with _connect() as connection, connection.cursor() as cursor:
-        cursor.execute(f"SELECT COUNT(*), COALESCE(SUM(x.instrumentamt), 0) FROM ({inner}) x WHERE {where_sql}",
-                       (*base_params, *params))
-        total, total_amount = cursor.fetchone()
         cursor.execute(
             f"""SELECT x.receiptno, x.lineno, x.receiptdate, x.transactiontype, x.customcode, x.customname,
                        x.kind, x.status, x.instrumenttype, x.instrumentno, x.instrumentamt, x.issuedate,
@@ -91,6 +103,20 @@ def list_instruments(companyid: str, page: int = 1, page_size: int = 50, kind: s
         )
         items = [_row_dict(cursor, row) for row in cursor.fetchall()]
 
+    # 요약 카드 · 만기 구간: 쪽을 넘겨도 바뀌지 않으므로 따로 계산하고 결과를 캐시한다
+    # (그 회사에서 저장 · 수정 · 삭제가 있으면 즉시 무효, 날짜가 바뀌면 키가 달라짐 — report_cache.py)
+    summary, aging = _summary(companyid, customer, instrumenttype, keyword, maturity_from, maturity_to, today)
+    return {"items": items, "total": total, "total_amount": total_amount, "page": page, "page_size": page_size,
+            "summary": summary, "aging": aging}
+
+
+@report_cache.cached("instrument-summary")
+def _summary(companyid: str, customer: str, instrumenttype: str, keyword: str,
+             maturity_from: date | None, maturity_to: date | None, today: date):
+    """요약 카드 · 카드 마우스 올림 · 만기 구간 (today 는 캐시 키용: 날짜가 바뀌면 다시 계산)."""
+    inner, base_params = _base(companyid, customer, instrumenttype, keyword, maturity_from, maturity_to)
+    open_sql = _OPEN_SQL
+    with _connect() as connection, connection.cursor() as cursor:
         # 요약 카드 · 카드 마우스 올림 · 만기 구간 (거래처·종류·검색어·만기일 기간 반영. 구분·상태·만기 구간은 카드/구간이 고르는 조건이라 걸지 않음)
         #  속도: 증권 목록(inner)을 한 번만 읽고(MATERIALIZED), 배서 연결은 지급 행 묶음과 한 번에 붙인다 (행마다 찾지 않음).
         bucket_case = "CASE " + " ".join(f"WHEN {sql.replace('d.', 'x.')} THEN '{name}'" for name, sql in MATURITY_BUCKETS.items()) + " END"
@@ -196,5 +222,24 @@ def list_instruments(companyid: str, page: int = 1, page_size: int = 50, kind: s
         for key in ("held_receivable", "unpaid_payable", "due_30", "dishonored"):
             summary[key]["items"] = card_items.get(key, [])
         summary["outgoing_items"] = card_items.get("outgoing", [])
-    return {"items": items, "total": total, "total_amount": total_amount, "page": page, "page_size": page_size,
-            "summary": summary, "aging": aging}
+    return summary, aging
+
+
+@report_cache.cached("instrument-count")
+def _count(companyid: str, customer: str, instrumenttype: str, keyword: str, maturity_from: date | None,
+           maturity_to: date | None, kind: str, status: str, bucket: str, today: date):
+    """목록 조건의 전체 건수 · 합계 (list_instruments 와 같은 조건식, today 는 캐시 키용)."""
+    inner, base_params = _base(companyid, customer, instrumenttype, keyword, maturity_from, maturity_to)
+    where = ["TRUE"]; params: list = []
+    if kind in INSTRUMENT_KINDS:
+        where.append("x.kind = %s"); params.append(kind)
+    if status == "OPEN":
+        where.append(_OPEN_SQL)
+    elif status in INSTRUMENT_STATUS_FILTERS:
+        where.append("x.status = %s"); params.append(status)
+    if bucket in MATURITY_BUCKETS:
+        where.append(MATURITY_BUCKETS[bucket].replace("d.", "x."))
+    with _connect() as connection, connection.cursor() as cursor:
+        cursor.execute(f"SELECT COUNT(*), COALESCE(SUM(x.instrumentamt), 0) FROM ({inner}) x WHERE {' AND '.join(where)}",
+                       (*base_params, *params))
+        return tuple(cursor.fetchone())

@@ -378,3 +378,17 @@
 :global([data-steel-theme='dark']) .content.saas.flat .tabs > button[aria-selected="true"] { background: #354050; color: #f3f6fa; box-shadow: 0 0 0 4px var(--seg-track), 0 1px 3px rgba(0, 0, 0, .4); }
 :global([data-steel-theme='dark']) .content.saas.flat .tabs > button small { color: #7d8794; }
 :global([data-steel-theme='dark']) .content.saas.flat .tabs > button[aria-selected="true"] small { color: #8db8f2; }
+
+/* 표 안 상태 글자 (flat 선택 창 공통: 대기 품목 창과 같은 색 규칙 — 상자 없이 점 + 색 글자)
+   파랑 = 고를 수 있음 · 초록 = 담음/완료 · 주황 = 주의 · 빨강 = 불가 · 회색 = 해당 없음 */
+.stateBlue, .stateGreen, .stateOrange, .stateRed, .stateGray { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; white-space: nowrap; }
+.stateBlue::before, .stateGreen::before, .stateOrange::before, .stateRed::before, .stateGray::before { content: ''; width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; }
+.stateBlue { color: #2563eb; }
+.stateGreen { color: #15803d; }
+.stateOrange { color: #c2610c; }
+.stateRed { color: #d9343a; }
+.stateGray { color: #8b95a3; }
+:global([data-steel-theme='dark']) .stateBlue { color: #7fb0ff; }
+:global([data-steel-theme='dark']) .stateGreen { color: #4ade80; }
+:global([data-steel-theme='dark']) .stateOrange { color: #f59e0b; }
+:global([data-steel-theme='dark']) .stateRed { color: #ff7a80; }

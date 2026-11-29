@@ -1,172 +1,215 @@
-import {
-  TextInput, PasswordInput, Checkbox, Button, Text, Box, Stack,
-} from '@mantine/core';
 import { useForm } from '@mantine/form';
 import { useState } from 'react';
-import classes from '../../styles/auth/LoginPage.module.css';
 import axios from 'axios';
-import { notifications } from '@mantine/notifications';
+import classes from '../../styles/auth/LoginPage.module.css';
 import { apiErrorMessage } from '../../utils/apiError';
-import steel119Logo from '../../assets/img/steel119-login.png';
 import { LOGIN_NOTICE_KEY } from '../../utils/sessionGuard';
+import LoginBrandPanel from './LoginBrandPanel';
+
+const REMEMBER_KEY = 'remembered_email';
+const LOGIN_FAILED_FALLBACK = '이메일 또는 비밀번호가 틀렸습니다.';
+const LOGIN_RATE_LIMITED = '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.';
+const SERVER_ERROR = '서버에 일시적인 문제가 있습니다. 잠시 후 다시 시도해 주세요.';
+const NETWORK_ERROR = '서버에 연결하지 못했습니다. 네트워크 상태를 확인해 주세요.';
 
 // 다른 곳에서 로그인되어 로그아웃된 경우 등, 로그인 화면에 보여 줄 안내 문구 (다음 로그인 시도 때 지운다)
 function readLoginNotice() {
-  try {
-    return sessionStorage.getItem(LOGIN_NOTICE_KEY) || '';
-  } catch {
-    return '';
-  }
+  try { return sessionStorage.getItem(LOGIN_NOTICE_KEY) || ''; } catch { return ''; }
 }
-
 function clearLoginNotice() {
   try { sessionStorage.removeItem(LOGIN_NOTICE_KEY); } catch { /* 무시 */ }
 }
+function readRememberedEmail() {
+  try { return localStorage.getItem(REMEMBER_KEY) || ''; } catch { return ''; }
+}
+
+// 서버 응답 → 화면 문구. 429(nginx 속도 제한은 HTML 로 응답) · 5xx 를 '비밀번호 틀림'으로 보이지 않게 구분한다
+function loginErrorMessage(error) {
+  const status = error?.response?.status;
+  if (!status) return NETWORK_ERROR;
+  const detail = error.response.data?.detail;
+  if (status === 429) return typeof detail === 'string' && detail.trim() ? detail : LOGIN_RATE_LIMITED;
+  if (status >= 500) return SERVER_ERROR;
+  if (status === 401) return typeof detail === 'string' && detail.trim() ? detail : LOGIN_FAILED_FALLBACK;
+  return apiErrorMessage(error, LOGIN_FAILED_FALLBACK);
+}
+
+const EyeIcon = ({ shown }) => (
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M21 12c-2.4 4-5.4 6-9 6s-6.6-2-9-6c2.4-4 5.4-6 9-6s6.6 2 9 6" />
+    {shown ? <path d="M3.5 20.5 20.5 3.5" /> : <circle className={classes.pupil} cx="12" cy="12" r="2.6" />}
+  </svg>
+);
 
 function LoginPage() {
-  const [loginNotice, setLoginNotice] = useState(readLoginNotice);
+  const [notice, setNotice] = useState(readLoginNotice);
   const [submitting, setSubmitting] = useState(false);
-  const rememberedEmail = localStorage.getItem('remembered_email') || '';
+  const [showPassword, setShowPassword] = useState(false);
+  const [capsLock, setCapsLock] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
+
   const form = useForm({
-    initialValues: { company: '', email: rememberedEmail, password: '', rememberMe: Boolean(rememberedEmail) },
+    initialValues: (() => {
+      const email = readRememberedEmail();
+      return { email, password: '', rememberMe: Boolean(email) };
+    })(),
     validate: {
-      email: (value) => (/^\S+@\S+$/.test(value) ? null : '이메일 형식이 올바르지 않습니다'),
-      password: (value) => (value.length < 4 ? '비밀번호가 너무 짧습니다' : null),
+      email: (value) => (/^\S+@\S+$/.test(value.trim()) ? null : '이메일 형식이 올바르지 않습니다.'),
+      password: (value) => (!value ? '비밀번호를 입력해 주세요.' : value.length < 4 ? '비밀번호가 너무 짧습니다.' : null),
     },
   });
 
   const handleLogin = async (values) => {
     if (submitting) return;
     clearLoginNotice();
-    setLoginNotice('');
-    if (values.rememberMe) {
-      localStorage.setItem('remembered_email', values.email);
-    } else {
-      localStorage.removeItem('remembered_email');
-    }
+    setNotice('');
+    setShowPassword(false);   // 제출할 때는 비밀번호를 다시 가린다 (어깨 너머 노출 방지)
+    const email = values.email.trim();
+    try {
+      if (values.rememberMe) localStorage.setItem(REMEMBER_KEY, email);
+      else localStorage.removeItem(REMEMBER_KEY);
+    } catch { /* 저장 불가여도 로그인은 진행 */ }
 
     setSubmitting(true);
     let moving = false;
     try {
-
-      // axios.get(`http://${window.location.hostname}/api/login`)
-      const response = await axios.post('/api/login', {
-        company: values.company,
-        email: values.email,
-        password: values.password
-      });
-
-      if (response.data.success) {
-
-        localStorage.setItem('user_name', response.data.user_name);
-        localStorage.setItem('user_email', response.data.user_email);
-        localStorage.setItem('user_company', response.data.user_company);
-        localStorage.setItem('user_companyname', response.data.user_companyname);
-        localStorage.setItem('user_authority', response.data.user_authority || 'USER');
-        localStorage.setItem('access_token', response.data.access_token);
+      const { data } = await axios.post('/api/login', { company: '', email, password: values.password });
+      if (data?.success && data.access_token) {
+        localStorage.setItem('user_name', data.user_name);
+        localStorage.setItem('user_email', data.user_email);
+        localStorage.setItem('user_company', data.user_company);
+        localStorage.setItem('user_companyname', data.user_companyname);
+        localStorage.setItem('user_authority', data.user_authority || 'USER');
+        localStorage.setItem('access_token', data.access_token);
         moving = true;
         window.location.assign('/HomePage');
-      }
-    } catch (error) { 
-      if (error.response) {
-        const fallback = '이메일 또는 비밀번호가 틀렸습니다.';
-        form.setErrors({ email: error.response.status === 401 && typeof error.response.data?.detail !== 'string' ? fallback : apiErrorMessage(error, fallback) });
       } else {
-        console.error('서버 연결 오류:', error.message);
-        notifications.show({ title: '서버 연결 실패', message: '현재 서버와 통신할 수 없습니다.', color: 'red', position: 'bottom-right' });
+        setNotice(LOGIN_FAILED_FALLBACK);
       }
+    } catch (error) {
+      setNotice(loginErrorMessage(error));
+      form.setFieldValue('password', '');   // 실패하면 비밀번호 칸을 비워 다시 입력하게 한다
     } finally {
       // 화면을 옮기는 중에는 버튼을 계속 막아 두 번 눌리지 않게 한다
       if (!moving) setSubmitting(false);
     }
   };
 
+  const trackCapsLock = (event) => {
+    if (typeof event.getModifierState === 'function') setCapsLock(event.getModifierState('CapsLock'));
+  };
+
+  // Mantine 입력 props 에서 error 는 빼고 실제 input 에 넘긴다 (오류 문구는 아래에서 직접 그림)
+  const nativeProps = (path, options) => {
+    const { error: _error, ...rest } = form.getInputProps(path, options);
+    return rest;
+  };
+  const passwordProps = nativeProps('password');
+  const emailError = form.errors.email;
+  const passwordError = form.errors.password;
+
   return (
-    <Box className={classes.pageWrapper}>
-      <Box className={classes.mainContainer}>
-        <Box className={classes.leftPanel}>
-          <Box className={classes.brandContent}>
-            <div className={classes.brandTopline}>
-              <img className={classes.leftBrandLogo} src={steel119Logo} alt="STEEL 119" />
-            </div>
-            <div className={classes.brandMessage}>
-              <div className={classes.brandAccentLine} aria-hidden="true" />
-              <h1 className={classes.brandTitle}>철강 비즈니스의 흐름을<br />한 곳에서 관리하다</h1>
-              {/* <Text className={classes.brandEyebrow}>GLOBAL ORDER MANAGEMENT SYSTEM</Text> */}
-              
-              <Text className={classes.brandDescription}>
-                주문부터 재고, 물류관리까지 <br/ >스틸119 비즈니스 포털 하나로 해결하세요.
-              </Text>
-            </div>
+    <div className={classes.page}>
+      <div className={classes.card}>
+        <LoginBrandPanel />
 
-          </Box>
-        </Box>
+        <form className={classes.panel} onSubmit={form.onSubmit(handleLogin)} noValidate>
+          <div className={classes.en}>SIGN IN</div>
+          <h2 className={classes.title}>로그인</h2>
+          <p className={classes.desc}>등록된 비즈니스 계정으로 로그인해 주세요.</p>
 
-        <Box className={classes.rightPanel}>
-          <Box className={classes.formWrapper}>
+          {notice && <div className={classes.alert} role="alert">{notice}</div>}
 
-            <Box mb={32}>
-              <Text className={classes.signInLabel} c="#dc2626">SIGN IN</Text>
-              <h1 className={classes.loginHeaderTitle}>로그인</h1>
-              <Text className={classes.loginDescription}>등록된 비즈니스 계정으로 로그인해 주세요.</Text>
-            </Box>
+          <label className={classes.label} htmlFor="login-email">이메일</label>
+          <div className={classes.field}>
+            <input
+              id="login-email"
+              className={`${classes.input} ${emailError ? classes.invalid : ''}`}
+              type="text"
+              inputMode="email"
+              name="email"
+              placeholder="이메일 입력"
+              autoComplete="username"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              maxLength={254}
+              autoFocus={!form.values.email}
+              aria-invalid={Boolean(emailError)}
+              aria-describedby={emailError ? 'login-email-error' : undefined}
+              {...nativeProps('email')}
+            />
+            {emailError && <div id="login-email-error" className={classes.error}>{emailError}</div>}
+          </div>
 
-            {loginNotice && (
-              <Text c="#dc2626" size="sm" mb={20} role="alert">{loginNotice}</Text>
-            )}
+          <label className={classes.label} htmlFor="login-password">비밀번호</label>
+          <div className={classes.field}>
+            <input
+              id="login-password"
+              className={`${classes.input} ${classes.withEye} ${passwordError ? classes.invalid : ''}`}
+              type={showPassword ? 'text' : 'password'}
+              name="password"
+              placeholder="비밀번호 입력"
+              autoComplete="current-password"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              maxLength={128}
+              autoFocus={Boolean(form.values.email)}
+              aria-invalid={Boolean(passwordError)}
+              aria-describedby={[passwordError && 'login-password-error', capsLock && 'login-caps'].filter(Boolean).join(' ') || undefined}
+              onKeyDown={trackCapsLock}
+              onKeyUp={trackCapsLock}
+              {...passwordProps}
+              onBlur={(event) => { setCapsLock(false); passwordProps.onBlur?.(event); }}
+            />
+            <button
+              type="button"
+              className={classes.eye}
+              onClick={() => setShowPassword((shown) => !shown)}
+              aria-label={showPassword ? '비밀번호 숨기기' : '비밀번호 표시'}
+              aria-pressed={showPassword}
+              aria-controls="login-password"
+            >
+              <EyeIcon shown={showPassword} />
+            </button>
+            {passwordError && <div id="login-password-error" className={classes.error}>{passwordError}</div>}
+            {capsLock && <div id="login-caps" className={classes.caps}>Caps Lock이 켜져 있습니다.</div>}
+          </div>
 
-            <form onSubmit={form.onSubmit(handleLogin)}>
-              <Stack gap={20}>
-                <TextInput 
-                  label="이메일"
-                  placeholder="이메일 입력"
-                  size="md" 
-                  radius="sm"
-                  autoComplete="username"
-                  {...form.getInputProps('email')}
-                />
-                
-                <PasswordInput 
-                  label="비밀번호"
-                  placeholder="비밀번호 입력" 
-                  size="md" 
-                  radius="sm"
-                  autoComplete="current-password"
-                  {...form.getInputProps('password')} 
-                />
+          <div className={classes.row}>
+            <label className={classes.check}>
+              <input type="checkbox" {...nativeProps('rememberMe', { type: 'checkbox' })} />
+              <span className={classes.box} aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7" /></svg>
+              </span>
+              아이디 저장
+            </label>
+            <button
+              type="button"
+              className={classes.link}
+              onClick={() => setShowHelp((shown) => !shown)}
+              aria-expanded={showHelp}
+              aria-controls="login-help"
+            >
+              비밀번호 찾기
+            </button>
+          </div>
+          {showHelp && (
+            <p id="login-help" className={classes.help}>
+              비밀번호를 잊으셨다면 회사 관리자에게 초기화를 요청해 주세요.<br />
+              관리자는 [사용자관리] 화면에서 새 비밀번호를 발급할 수 있습니다.
+            </p>
+          )}
 
-                <div className={classes.formOptions}>
-                  <Checkbox
-                    label="아이디 저장"
-                    size="sm"
-                    {...form.getInputProps('rememberMe', { type: 'checkbox' })}
-                  />
+          <button type="submit" className={classes.submit} disabled={submitting} aria-busy={submitting}>
+            {submitting ? <><span className={classes.spinner} aria-hidden="true" />로그인 중…</> : '로그인'}
+          </button>
 
-                </div>
-
-                <Button 
-                  type="submit" 
-                  fullWidth 
-                  size="md"
-                  radius="sm"
-                  className={classes.loginButton}
-                  loading={submitting}
-                  disabled={submitting}
-                >
-                  로그인
-                </Button>
-              </Stack>
-            </form>
-
-            <div className={classes.footerDivider} />
-            <Text ta="center" c="#868e96" className={classes.footerText}>
-              <br/>©2026. MOSCO. All Rights Reserved.
-            </Text>
-          </Box>
-        </Box>
-
-      </Box>
-    </Box>
+          <div className={classes.foot}>©2026. MOSCO. All Rights Reserved.</div>
+        </form>
+      </div>
+    </div>
   );
 }
 

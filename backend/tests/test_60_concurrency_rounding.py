@@ -120,10 +120,21 @@ def test_month_close_racing_document_save(api):
     ])
     try:
         assert getattr(results[0], "status_code", None) == 200, results[0]
-        closed_at = scalar("SELECT closed_at FROM monthclose01t WHERE companyid = %s AND closemonth = '2026-10-01'", (C,))
-        late = rows("SELECT receiptno, created_at FROM receiptpayment01t WHERE companyid = %s AND receiptdate <= '2026-10-31' AND created_at > %s",
-                    (C, closed_at))
-        assert not late, f"documents saved into the closed month after closing: {late}"
+        # 판정: created_at · closed_at 은 둘 다 '트랜잭션 시작 시각'이라 시각 비교로는 마감 전에 정상 커밋된 전표도
+        # 늦은 것처럼 보일 수 있다 (이전 판정이 가끔 틀리던 이유). 대신
+        #  ① 성공 응답 수 = 실제로 저장된 마감월 전표 수 (응답과 데이터가 어긋나지 않음)
+        #  ② 실패한 저장은 모두 마감 사유
+        #  ③ 마감이 끝난 뒤의 저장은 반드시 거부 (앱 검사 + DB 트리거)
+        saves = results[1:]
+        succeeded = [r for r in saves if getattr(r, "status_code", None) == 200]
+        saved = rows("SELECT receiptno FROM receiptpayment01t WHERE companyid = %s AND receiptdate <= '2026-10-31'", (C,))
+        assert len(saved) == len(succeeded), (len(saved), [getattr(r, "status_code", r) for r in saves])
+        for r in saves:
+            if getattr(r, "status_code", None) != 200:
+                assert "마감" in r.text, r.text[:300]
+        after = api.put(RP, json=rp_payload("2026-10-21", "RECEIPT", "C001", "매출처A", [cash(1)]))
+        assert after.status_code != 200 and "마감" in after.text, after.text[:300]
+        assert len(rows("SELECT receiptno FROM receiptpayment01t WHERE companyid = %s AND receiptdate <= '2026-10-31'", (C,))) == len(saved)
     finally:
         ok(api.post("/api/month-close/reopen", json={"month": "2026-10"}))
     for r in rows("SELECT receiptno FROM receiptpayment01t WHERE companyid = %s", (C,)):

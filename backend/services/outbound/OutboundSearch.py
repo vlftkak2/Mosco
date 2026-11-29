@@ -1,6 +1,7 @@
 """매출현황 (메뉴: OUTBOUND_SEARCH)
 
 조회 행 = 매출 상세 + 그 전표의 기타비용(같은 전표번호, 품명 = 비용구분, 매출처 = 전표에 입력한 매출처)
+        + 매출반품 줄 (수량 · 중량 · 금액 마이너스, 구분 '매출반품')
   - 기타비용 비용여부 '예'  (우리가 운송사 등에 지급) → 공급가·부가세·합계금액은 비우고 '비용(-)' 칸에 입력한 합계금액 그대로
   - 기타비용 비용여부 '아니오' (매출처 부담)          → 공급가·부가세·합계금액 그대로
 조회조건은 모든 행에 똑같이 적용하고(바깥 WHERE 가 각 묶음 안으로 내려가 인덱스를 쓴다), 페이지 단위로만 가져온다.
@@ -49,6 +50,18 @@ _ROWS_SQL = """
     CROSS JOIN LATERAL (SELECT CASE WHEN UPPER(COALESCE(e.purchaseyn, 'N')) = 'Y' THEN 'Y' ELSE 'N' END AS purchaseyn) AS s
     LEFT JOIN LATERAL (SELECT d.warehousecode, d.warehousecodename FROM Outbound02t d
                        WHERE d.companyid = h.companyid AND d.receiptno = h.receiptno ORDER BY d.lineno LIMIT 1) AS w ON TRUE
+    UNION ALL
+    SELECT 'RETURN', 1, h.companyid, h.receptdate, h.receiptno, d.lineno,
+           h.customcode, h.customname, d.itemcode, d.itemname, d.materialname,
+           d.thickness, d.width, d.length, -d.qty,
+           -d.weight, 0::numeric, -d.weight,
+           d.unitprice, -d.supplyamt, -d.vat, -d.unitamt, NULL::numeric, NULL::varchar,
+           d.productname, d.warehousecode, d.warehousecodename, d.surfacename, d.myrtle, d.qtyunit, d.unit,
+           COALESCE(NULLIF(BTRIM(h.manager), ''), d.manager),
+           COALESCE(NULLIF(BTRIM(d.description), ''), NULLIF(BTRIM(h.description), ''), '원전표 ' || d.orgreceiptno),
+           d.created_at, COALESCE(d.updated_at, h.updated_at), d.created_by, COALESCE(d.updated_by, h.updated_by)
+    FROM outboundreturn01t AS h
+    JOIN outboundreturn02t AS d ON d.companyid = h.companyid AND d.receiptno = h.receiptno
 """
 
 
@@ -152,7 +165,7 @@ OUTPUT_COLUMNS = [
     ("updated_at", "수정일자", "datetime"),
     ("updated_by", "수정자", "text"),
 ]
-_KIND_LABEL_SQL = ("CASE WHEN r.kind = 'SALES' THEN '매출' "
+_KIND_LABEL_SQL = ("CASE WHEN r.kind = 'SALES' THEN '매출' WHEN r.kind = 'RETURN' THEN '매출반품' "
                    "WHEN r.purchaseyn = 'Y' THEN '기타비용(예)' ELSE '기타비용(아니오)' END")
 _SELECT_SQL = ", ".join(
     f"{_KIND_LABEL_SQL} AS kind_label" if key == "kind_label"
@@ -174,6 +187,52 @@ IN_MEMORY_EXCEL_ROWS = 60000
 def _excel_options(cursor, count_sql: str, params) -> dict:
     cursor.execute(count_sql, params)
     return {"in_memory": True} if cursor.fetchone()[0] <= IN_MEMORY_EXCEL_ROWS else {"constant_memory": True}
+
+
+# 기간만으로 조회할 때(기본 조회) 쪽 나누기를 빠르게: 정렬 열쇠(일자 · 전표 · 구분 · 줄)만으로 그 쪽의 행을 먼저 고르고
+# (인덱스만 읽음), 고른 행의 전체 칸만 붙인다. 고르는 순서 · 결과는 아래 일반 쿼리(_ROWS_SQL 전체 정렬)와 같다.
+_KEYS_SQL = """
+    SELECT h.receptdate, h.receiptno, 1 AS kind_order, d.lineno, 'SALES'::varchar AS kind
+    FROM Outbound01t AS h JOIN Outbound02t AS d ON d.companyid = h.companyid AND d.receiptno = h.receiptno
+    WHERE h.companyid = %(c)s {period}
+    UNION ALL
+    SELECT h.receptdate, h.receiptno, 2, e.lineno, 'EXPENSE'
+    FROM Outbound01t AS h JOIN Outbound03t AS e ON e.companyid = h.companyid AND e.receiptno = h.receiptno
+    WHERE h.companyid = %(c)s {period}
+    UNION ALL
+    SELECT h.receptdate, h.receiptno, 1, d.lineno, 'RETURN'
+    FROM outboundreturn01t AS h JOIN outboundreturn02t AS d ON d.companyid = h.companyid AND d.receiptno = h.receiptno
+    WHERE h.companyid = %(c)s {period}
+"""
+
+
+def _page_by_keys(cursor, companyid: str, date_from, date_to, page: int, page_size: int) -> list[dict]:
+    period = ""
+    if date_from:
+        period += " AND h.receptdate >= %(f)s"
+    if date_to:
+        period += " AND h.receptdate <= %(t)s"
+    cursor.execute(
+        f"""SELECT k.kind, k.receiptno, k.lineno FROM ({_KEYS_SQL.format(period=period)}) AS k
+            ORDER BY k.receptdate, k.receiptno, k.kind_order, k.lineno LIMIT %(n)s OFFSET %(o)s""",
+        {"c": companyid, "f": date_from, "t": date_to, "n": page_size, "o": (page - 1) * page_size},
+    )
+    keys = cursor.fetchall()
+    if not keys:
+        return []
+    # r.companyid · r.receiptno 조건은 각 묶음(매출 · 기타비용 · 반품) 안으로 내려가 그 전표들만 인덱스로 읽는다.
+    # 그 전표들의 행 중 고른 행만 남긴다 (kind · receiptno · lineno).
+    cursor.execute(
+        f"""SELECT r.kind, r.lineno, {_SELECT_SQL}
+            FROM (SELECT r.* FROM ({_ROWS_SQL}) AS r
+                  WHERE r.companyid = %s AND r.receiptno = ANY(%s::varchar[])) AS r
+            JOIN unnest(%s::varchar[], %s::varchar[], %s::integer[]) AS k(kind, receiptno, lineno)
+              ON r.kind = k.kind AND r.receiptno = k.receiptno AND r.lineno = k.lineno
+            {_USER_JOINS}
+            ORDER BY {_ORDER_SQL}""",
+        (companyid, sorted({k[1] for k in keys}), [k[0] for k in keys], [k[1] for k in keys], [k[2] for k in keys]),
+    )
+    return [outbound_register_module._row_dict(cursor, row) for row in cursor.fetchall()]
 
 
 def list_outbound_details(
@@ -215,15 +274,20 @@ def list_outbound_details(
                 params,
             )
             receipt_count, detail_count, total_qty, total_weight, total_amount, total_cost = cursor.fetchone()
-        cursor.execute(
-            f"""SELECT r.kind, r.lineno, {_SELECT_SQL}
-                FROM (SELECT r.* FROM ({_ROWS_SQL}) AS r WHERE {where_sql}
-                      ORDER BY {_ORDER_SQL} LIMIT %s OFFSET %s) AS r
-                {_USER_JOINS}
-                ORDER BY {_ORDER_SQL}""",
-            (*params, page_size, (page - 1) * page_size),
-        )
-        rows = [outbound_register_module._row_dict(cursor, row) for row in cursor.fetchall()]
+        only_period = not any(str(value or "").strip() for value in (
+            receiptno, customcode, customname, itemcode, itemname, customer, warehouse, iteminfo, thickness, width, length))
+        if only_period:
+            rows = _page_by_keys(cursor, companyid, date_from, date_to, page, page_size)
+        else:
+            cursor.execute(
+                f"""SELECT r.kind, r.lineno, {_SELECT_SQL}
+                    FROM (SELECT r.* FROM ({_ROWS_SQL}) AS r WHERE {where_sql}
+                          ORDER BY {_ORDER_SQL} LIMIT %s OFFSET %s) AS r
+                    {_USER_JOINS}
+                    ORDER BY {_ORDER_SQL}""",
+                (*params, page_size, (page - 1) * page_size),
+            )
+            rows = [outbound_register_module._row_dict(cursor, row) for row in cursor.fetchall()]
 
     return {
         "items": rows,

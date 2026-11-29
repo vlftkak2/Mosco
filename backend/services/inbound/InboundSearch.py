@@ -1,6 +1,6 @@
 """매입현황 (메뉴: INBOUND_SEARCH)
 
-조회 행 = 매입 상세 + 그 전표의 기타비용(같은 전표번호, 품명 = 비용구분)
+조회 행 = 매입 상세 + 그 전표의 기타비용(같은 전표번호, 품명 = 비용구분) + 매입반품 줄(수량 · 중량 · 금액 마이너스)
         (+ '매출 비용 포함': 매출 기타비용 중 비용여부 '예')
         (+ '가공 비용 포함': 가공 전표 1건 = 1행, 그 전표 가공금액 합계)
 조회조건은 모든 행에 똑같이 적용하고(바깥 WHERE 가 각 묶음 안으로 내려가 인덱스를 쓴다), 페이지 단위로만 가져온다.
@@ -43,6 +43,18 @@ def _rows_sql(include_sales_cost: bool, include_process_cost: bool) -> str:
            JOIN Inbound03t AS e ON e.companyid = h.companyid AND e.receiptno = h.receiptno
            LEFT JOIN LATERAL (SELECT d.warehousecode, d.warehousecodename FROM Inbound02t d
                               WHERE d.companyid = h.companyid AND d.receiptno = h.receiptno ORDER BY d.lineno LIMIT 1) w ON TRUE""",
+        # 매입반품: 같은 목록에 마이너스 줄 (합계가 거래처원장 · 대시보드와 같게). 비고가 없으면 원전표 번호
+        """SELECT 'RETURN', 1, h.companyid, h.receptdate, h.receiptno, d.lineno,
+                  h.customcode, h.customname, d.warehousecode, d.warehousecodename, d.productname,
+                  d.itemcode, d.itemname, d.materialname, d.surfacename, d.myrtle,
+                  d.thickness, d.width, d.length, -d.qty,
+                  -(CASE WHEN UPPER(BTRIM(COALESCE(d.unit, ''))) LIKE '%%TON%%' OR BTRIM(COALESCE(d.unit, '')) LIKE '%%톤%%'
+                         THEN d.weight / 1000 ELSE d.weight END),
+                  d.unitprice, -d.supplyamt, -d.vat, -d.unitamt, d.qtyunit, d.unit, h.manager,
+                  COALESCE(NULLIF(BTRIM(d.description), ''), NULLIF(BTRIM(h.description), ''), '원전표 ' || d.orgreceiptno),
+                  d.created_at, COALESCE(d.updated_at, h.updated_at), d.created_by, COALESCE(d.updated_by, h.updated_by)
+           FROM inboundreturn01t AS h
+           JOIN inboundreturn02t AS d ON d.companyid = h.companyid AND d.receiptno = h.receiptno""",
     ]
     if include_sales_cost:
         # 매출 기타비용 중 비용여부 '예' (우리가 운송사 등에 지급하는 비용)
@@ -125,7 +137,7 @@ OUTPUT_COLUMNS = (
     ("created_at", "등록일자"), ("created_by", "등록자"), ("updated_at", "수정일자"), ("updated_by", "수정자"),
 )
 _KIND_LABEL_SQL = ("CASE r.kind WHEN 'INBOUND' THEN '매입' WHEN 'EXPENSE' THEN '기타비용' "
-                   "WHEN 'SALES_COST' THEN '매출비용' ELSE '가공비' END")
+                   "WHEN 'SALES_COST' THEN '매출비용' WHEN 'RETURN' THEN '매입반품' ELSE '가공비' END")
 _SELECT_SQL = ", ".join(
     f"{_KIND_LABEL_SQL} AS kind_label" if key == "kind_label"
     else "COALESCE(cu.username, r.created_by) AS created_by" if key == "created_by"

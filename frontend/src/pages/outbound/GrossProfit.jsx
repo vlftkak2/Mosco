@@ -58,7 +58,10 @@ const COLUMNS = [
   { key: 'origin_no', label: '원천번호', width: 160 },
   { key: 'warehousecodename', label: '창고', width: 100 },
   { key: 'receiptno', label: '출고번호', width: 160 },
+  // 매출반품 = 반품한 날의 매출 · 원가 마이너스, 매입반품 = 돌려받지 못한 매입 부대비(운반비 등) 손실
+  { key: 'doc_kind', label: '전표구분', width: 82, align: 'center' },
 ];
+const DOC_KIND_LABELS = { SALES: '매출', SALES_RETURN: '매출반품', PURCHASE_RETURN: '매입반품' };
 // 행이 이보다 많으면 매출처별 소계만 먼저 보여 주고, 매출처를 눌러 펼친다 (수천 행을 한 번에 그리지 않도록)
 const AUTO_COLLAPSE_ROWS = 300;
 const TD = 'm_4e7aa4ef mantine-Table-td';
@@ -86,6 +89,7 @@ const sortValue = (entry, key) => {
   const value = entry?.[key];
   if (value === null || value === undefined || value === '') return null;
   if (NUMERIC_SORT.has(key)) { const number = Number(value); return Number.isFinite(number) ? number : null; }
+  if (key === 'doc_kind') return DOC_KIND_LABELS[value] || String(value);
   return key === 'origin_kind' ? (ORIGIN_LABELS[value] || String(value)) : String(value);
 };
 // 빈 값은 방향과 상관없이 항상 뒤로
@@ -111,6 +115,7 @@ const renderCell = (row, column, index) => {
   if (column.key === 'no') return index;
   if (column.key === 'receptdate') return value ? String(value).slice(0, 10) : '';
   if (column.key === 'origin_kind') return ORIGIN_LABELS[value] || value || '';
+  if (column.key === 'doc_kind') return DOC_KIND_LABELS[value] || value || '';
   if (column.key === 'cost_unit') return COST_UNIT_LABELS[value] || value || '';
   if (column.type === 'money') return money(value);
   if (column.type === 'decimal') return decimal(value);
@@ -267,6 +272,7 @@ export default function GrossProfit() {
     const toRow = (row, index) => Object.fromEntries(COLUMNS.map((column) => {
       if (column.key === 'no') return [column.label, index];
       if (column.key === 'origin_kind') return [column.label, ORIGIN_LABELS[row.origin_kind] || ''];
+      if (column.key === 'doc_kind') return [column.label, DOC_KIND_LABELS[row.doc_kind] || ''];
       if (column.key === 'cost_unit') return [column.label, COST_UNIT_LABELS[row.cost_unit] || row.cost_unit || ''];
       if (column.key === 'receptdate') return [column.label, row.receptdate ? String(row.receptdate).slice(0, 10) : ''];
       if (column.type === 'money') return [column.label, Math.round(Number(row[column.key] || 0))];

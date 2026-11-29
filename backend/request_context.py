@@ -6,6 +6,7 @@ ASGI 미들웨어라 엔드포인트(스레드풀 포함)까지 contextvar 가 �
 import jwt
 
 import db
+import report_cache
 from config import JWT_SECRET_KEY
 from security import ALGORITHM, AUDIENCE, ISSUER
 
@@ -37,8 +38,14 @@ class ActorContextMiddleware:
         actor, companyid = _identity_from_headers(scope.get("headers") or [])
         actor_token = db.current_actor.set(actor)
         company_token = db.current_company.set(companyid)   # 회사별 DB 연결 상한 (db.POOL_MAX_PER_COMPANY)
+        # 저장 · 수정 · 삭제 요청이면 그 회사의 집계 캐시를 요청 전 · 후에 무효로 한다 (report_cache.py)
+        writes = scope.get("method", "GET").upper() not in ("GET", "HEAD", "OPTIONS")
+        if writes:
+            report_cache.bump(companyid)
         try:
             await self.app(scope, receive, send)
         finally:
+            if writes:
+                report_cache.bump(companyid)
             db.current_company.reset(company_token)
             db.current_actor.reset(actor_token)

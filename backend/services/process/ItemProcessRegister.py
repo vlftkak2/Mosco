@@ -7,6 +7,7 @@ import json
 
 from services.ai.stock_links import allocate_coil_run, ensure_not_linked, linked_orders_sql, plan_outstanding_sql
 import idempotency
+import report_cache
 import db as _shared_db
 from services.ai import sheet_alloc as SA
 from services.closing import MonthClose as month_close_module
@@ -255,8 +256,8 @@ def list_available_stock(
             params.append(value)
     with _connect() as connection, connection.cursor() as cursor:
         # 별칭 stock 필요: 예약 제외 조건(not_reserved_sql("stock"))이 stock.* 를 쓴다 (없으면 조회가 항상 실패)
-        cursor.execute(f"SELECT COUNT(*) FROM CurrentStock01t AS stock WHERE {' AND '.join(where)}", params)
-        total = cursor.fetchone()[0]
+        # 전체 건수는 쪽을 넘겨도 같으므로 캐시 (그 회사에서 저장 · 수정 · 삭제가 있으면 즉시 무효 — report_cache.py)
+        total = report_cache.count_rows(companyid, f"SELECT COUNT(*) FROM CurrentStock01t AS stock WHERE {' AND '.join(where)}", tuple(params))
         cursor.execute(
             f"""SELECT sourcetype, sourceno, sourceline, receiptdate, customcode, customname,
                        itemcode, itemname, productname, materialcode, materialname, surfacecode,

@@ -15,6 +15,7 @@ import classes from '../../styles/pages/CustomerLedger.module.css';
 import { applyExcelHeaderStyle } from '../../utils/excelHeaderStyle';
 import { apiErrorMessage } from '../../utils/apiError';
 import { kstDate } from '../../utils/dateFormat';
+import useProgressiveCount from '../../utils/useProgressiveCount';
 
 // 거래처원장: 위 = 거래처별 잔액(미수금 / 미지급금), 아래 = 고른 거래처의 원장(이월 → 전표별 잔액 누계).
 // 원장 계산 규칙은 backend/services/receiptpayment/CustomerLedger.py 설명 참고.
@@ -71,6 +72,8 @@ const moneyCell = (column, value) => {
 };
 
 const BalanceTable = memo(function BalanceTable({ items, totals, selectedKey, onSelect, columns }) {
+  // 거래처가 수천 곳이면 앞부분부터 바로 그리고 나머지는 이어서 그린다 (합계 줄은 서버 합계 그대로)
+  const renderCount = useProgressiveCount(items);
   return <table className={classes.table} style={{ width: `max(100%, ${columns.tableWidth}px)` }} aria-label="거래처별 잔액">
     <colgroup>{BALANCE_COLUMNS.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: columns.widthOf(column) }} />)}</colgroup>
     <thead>
@@ -85,7 +88,7 @@ const BalanceTable = memo(function BalanceTable({ items, totals, selectedKey, on
       </th>)}</tr>
     </thead>
     <tbody>
-      {items.map((item) => <tr key={item.ckey} className={`${classes.clickable} ${item.ckey === selectedKey ? classes.selected : ''}`} onClick={() => onSelect(item.ckey)}
+      {(renderCount < items.length ? items.slice(0, renderCount) : items).map((item) => <tr key={item.ckey} className={`${classes.clickable} ${item.ckey === selectedKey ? classes.selected : ''}`} onClick={() => onSelect(item.ckey)}
         tabIndex={0} onKeyDown={(event) => { if (event.key === 'Enter') onSelect(item.ckey); }}>
         <td title={item.customcode}>{item.customcode}</td>
         <td title={item.customname}>{item.customname}</td>
@@ -135,7 +138,7 @@ const LedgerTable = memo(function LedgerTable({ ledger, columns }) {
       </tr>
       {ledger.lines.map((line, index) => <tr key={`${line.kind}:${line.docno}:${index}`}>
         <td className={classes.center}>{dateText(line.entrydate)}</td>
-        <td className={classes.center}><span className={`${classes.kind} ${classes[`kind${line.kind === 'COST' ? 'PURCHASE' : line.kind}`] || ''}`}>{line.kindname}</span></td>
+        <td className={classes.center}><span className={`${classes.kind} ${classes[`kind${({ COST: 'PURCHASE', PURCHASE_RETURN: 'PURCHASE', SALES_RETURN: 'SALES' })[line.kind] || line.kind}`] || ''}`}>{line.kindname}</span></td>
         <td title={line.docno}>{line.docno}</td>
         <td title={line.summary}>{line.summary}</td>
         {['sales', 'receipt', 'recv_balance', 'purchase', 'payment', 'pay_balance'].map((key, offset) => {

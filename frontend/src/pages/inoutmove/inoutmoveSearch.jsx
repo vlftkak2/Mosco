@@ -13,6 +13,7 @@ import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import classes from '../../styles/pages/InboundSearch.module.css';
 import { cachedDateFormat, kstDate } from '../../utils/dateFormat';
 import { apiErrorMessage } from '../../utils/apiError';
+import { createPageCache, pageKey } from '../../utils/pageCache';
 
 const PAGE_OPTIONS = ['15', '50', '100', '200'].map((value) => ({ value, label: `${value}개씩` }));
 const authConfig = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } });
@@ -89,20 +90,25 @@ export default function InoutmoveSearch() {
   const [exporting, setExporting] = useState(false);
   const requestId = useRef(0);
 
-  const load = useCallback(async (nextPage = page, nextFilters = filters, nextPageSize = pageSize) => {
+  // 쪽 캐시: 받은 쪽은 잠깐 기억하고 앞뒤 쪽은 미리 받아 둔다 → 쪽 번호를 누르자마자 바뀜 (utils/pageCache.js)
+  // fresh: 조회 · 탭 복귀처럼 데이터가 바뀌었을 수 있으면 캐시를 버리고 서버에서 새로 받는다
+  const cacheRef = useRef(null);
+  if (!cacheRef.current) cacheRef.current = createPageCache();
+  const load = useCallback(async (nextPage = page, nextFilters = filters, nextPageSize = pageSize, fresh = false) => {
+    const cache = cacheRef.current;
+    if (fresh) cache.clear();
     const id = ++requestId.current;
-    setLoading(true);
+    const base = { page_size: nextPageSize, ...Object.fromEntries(Object.entries(nextFilters).filter(([, value]) => value)) };
+    const keyOf = (target) => pageKey({ ...base, page: target });
+    const fetchPage = (target) => () => axios.get('/api/inoutmove-search/details', { ...authConfig(), params: { ...base, page: target } }).then(({ data }) => data);
+    const hit = cache.get(keyOf(nextPage));
+    if (hit) { setItems(hit.items || []); setTotal(hit.total || 0); setPage(nextPage); setLoading(false); } else setLoading(true);
     try {
-      const params = {
-        page: nextPage,
-        page_size: nextPageSize,
-        ...Object.fromEntries(Object.entries(nextFilters).filter(([, value]) => value)),
-      };
-      const { data } = await axios.get('/api/inoutmove-search/details', { ...authConfig(), params });
+      const data = hit || await cache.fetch(keyOf(nextPage), fetchPage(nextPage));
       if (id !== requestId.current) return;
-      setItems(data.items || []);
-      setTotal(data.total || 0);
-      setPage(nextPage);
+      if (!hit) { setItems(data.items || []); setTotal(data.total || 0); setPage(nextPage); }
+      const pageCount = Math.ceil((data.total || 0) / nextPageSize);
+      [nextPage + 1, nextPage - 1].forEach((target) => { if (target >= 1 && target <= pageCount) cache.prefetch(keyOf(target), fetchPage(target)); });
     } catch (error) {
       if (id === requestId.current) {
         setItems([]);
@@ -116,7 +122,7 @@ export default function InoutmoveSearch() {
 
   const loadInitial = useEffectEvent(() => { void load(1, filters, pageSize); });
   // 탭에 돌아오면 지금 조건 그대로 다시 불러온다 (다른 탭에서 데이터가 바뀌었을 수 있음)
-  usePageReactivated(() => { void load(page, filters, pageSize); });
+  usePageReactivated(() => { void load(page, filters, pageSize, true); });
   useEffect(() => { loadInitial(); }, []);
 
   const search = useCallback(() => {
@@ -127,7 +133,7 @@ export default function InoutmoveSearch() {
     const nextFilters = Object.fromEntries(Object.entries(inputs).map(([key, value]) => [key, String(value || '').trim()]));
     setFilters(nextFilters);
     setPage(1);
-    void load(1, nextFilters, pageSize);
+    void load(1, nextFilters, pageSize, true);
   }, [inputs, load, pageSize]);
 
   const exportExcel = useCallback(async () => {

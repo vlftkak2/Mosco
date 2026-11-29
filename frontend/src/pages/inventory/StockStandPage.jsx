@@ -23,6 +23,7 @@ import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
 import { cachedDateFormat, kstDate } from '../../utils/dateFormat';
 import { useUnsavedChanges } from '../../utils/dirtyRegistry';
 import { apiErrorMessage } from '../../utils/apiError';
+import { createPageCache, pageKey } from '../../utils/pageCache';
 import { fetchAllPages, loadMaster, peekMaster } from '../../utils/masterCache';
 
 // 지난번에 받은 코드 목록 (없으면 빈 목록) — 화면 첫 그림부터 창고·단위·강종 선택지가 보이게
@@ -1175,18 +1176,28 @@ export default function StockStandPage() {
     window.addEventListener('pointercancel', finish);
   }, [columnWidths]);
 
-  const loadRows = useCallback(async (nextDate = standdate, nextQuery = query, confirmDiscard = true, useRegisteredDate = false, nextPage = page, nextPageSize = pageSize, nextDateFrom = dateFrom, nextDateTo = dateTo, nextWarehouse = warehouseQuery, expectRegistered = false) => {
+  // 쪽 캐시 (쪽 이동에만 씀): 받은 쪽은 잠깐 기억하고 앞뒤 쪽은 미리 받아 둔다 → 쪽 번호를 누르자마자 바뀜.
+  // 쪽 이동이 아닌 조회(조회 · 저장 · 삭제 뒤 다시 불러오기 등)는 늘 캐시를 버리고 서버에서 새로 받는다.
+  const pageCacheRef = useRef(null);
+  if (!pageCacheRef.current) pageCacheRef.current = createPageCache();
+  const loadRows = useCallback(async (nextDate = standdate, nextQuery = query, confirmDiscard = true, useRegisteredDate = false, nextPage = page, nextPageSize = pageSize, nextDateFrom = dateFrom, nextDateTo = dateTo, nextWarehouse = warehouseQuery, expectRegistered = false, fromPageCache = false) => {
     if (confirmDiscard && hasChanges && !(await askDiscard('조회하면'))) return;
+    const cache = pageCacheRef.current;
+    if (!fromPageCache) cache.clear();
     const requestId = ++listRequestIdRef.current;
     loadingMoreRef.current = false;
     setLoadingMoreRows(false);
     hasMoreRowsRef.current = false;
     nextCursorRef.current = 0;
-    setLoading(true);
+    let baseParams = { standdate: nextDate, date_from: nextDateFrom || undefined, date_to: nextDateTo || undefined, q: nextQuery || undefined, warehouse: nextWarehouse || undefined, cursor: 0, limit: nextPageSize };
+    const keyOf = (target) => pageKey({ ...baseParams, offset: (target - 1) * nextPageSize });
+    const fetchPage = (target) => () => axios.get('/api/stock-stand/items', { ...authConfig(), params: { ...baseParams, offset: (target - 1) * nextPageSize } }).then((result) => result.data);
+    const cached = fromPageCache ? cache.get(keyOf(nextPage)) : null;
+    if (!cached) setLoading(true);
     try {
       const offset = (nextPage - 1) * nextPageSize;
-      let response = await axios.get('/api/stock-stand/items', { ...authConfig(), params: { standdate: nextDate, date_from: nextDateFrom || undefined, date_to: nextDateTo || undefined, q: nextQuery || undefined, warehouse: nextWarehouse || undefined, cursor: 0, limit: nextPageSize, offset } });
-      let data = response.data;
+      let data = cached || await cache.fetch(keyOf(nextPage), fetchPage(nextPage));
+      let response;
       const registeredDate = data.registered_standdate ? String(data.registered_standdate).slice(0, 10) : '';
       if (data.has_stock_rows && registeredDate) void loadMaster(REGISTERED_DATE_KEY, () => registeredDate);
       // 지난번 등록일로 바로 조회했는데 지금 등록일과 다르면(삭제·재등록 등) 아무것도 바꾸지 않고 예전 방식으로 다시 조회한다
@@ -1198,7 +1209,15 @@ export default function StockStandPage() {
         setDateTo(today);
         response = await axios.get('/api/stock-stand/items', { ...authConfig(), params: { standdate: registeredDate, date_from: registeredDate, date_to: today, q: nextQuery || undefined, warehouse: nextWarehouse || undefined, cursor: 0, limit: nextPageSize, offset } });
         data = response.data;
+        // 등록일로 바꿔 조회했으면 앞의 조건으로 받은 쪽은 버리고, 바뀐 조건으로 이 쪽을 기억한다
+        cache.clear();
+        baseParams = { ...baseParams, standdate: registeredDate, date_from: registeredDate, date_to: today };
+        const registeredData = data;
+        void cache.fetch(keyOf(nextPage), () => registeredData);
       }
+      // 앞뒤 쪽 미리 받기 (같은 조건)
+      const pageCount = Math.ceil((Number(data.total) || 0) / nextPageSize);
+      [nextPage + 1, nextPage - 1].forEach((target) => { if (target >= 1 && target <= pageCount) cache.prefetch(keyOf(target), fetchPage(target)); });
       if (requestId !== listRequestIdRef.current) return;
       const loadedRows = (data.items || []).map((item) => makeRow(item));
       originalRowsRef.current = new Map(loadedRows.filter((row) => row.lineno).map((row) => [row.id, { ...row }]));
@@ -1220,7 +1239,7 @@ export default function StockStandPage() {
   const changePage = async (nextPage) => {
     if (nextPage < 1 || nextPage > pageCount || nextPage === page) return;
     if (hasSavedStock && hasChanges && !(await askDiscard('페이지를 이동하면'))) return;
-    if (hasSavedStock && !(await loadRows(standdate, query, false, false, nextPage, pageSize))) return;
+    if (hasSavedStock && !(await loadRows(standdate, query, false, false, nextPage, pageSize, dateFrom, dateTo, warehouseQuery, false, true))) return;
     setPage(nextPage);
   };
 

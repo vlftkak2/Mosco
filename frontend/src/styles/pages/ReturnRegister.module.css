@@ -1,0 +1,138 @@
+/* 매입반품 · 매출반품 화면: 골격은 매입등록(InboundRegister.module.css + SimpleTheme)과 같고, 여기에는 반품 화면에만 있는 칸만 둔다. */
+
+.headerGrid {
+  display: grid;
+  grid-template-columns: 150px minmax(330px, 1.5fr) minmax(150px, 1fr) 112px minmax(120px, 0.7fr) minmax(200px, 1.4fr);
+  align-items: end;
+  gap: 10px;
+  padding: 12px 16px 14px;
+  border-bottom: 1px solid var(--dk-ln-e5e9ef, #e5e9ef);
+}
+.field { min-width: 0; }
+.fieldLabel { display: block; margin-bottom: 4px; color: var(--dk-tx-354052, #354052); font-size: 12px; font-weight: 700; }
+.required { color: #e0434b; }
+.readonlyBox {
+  display: flex;
+  height: 32px;
+  align-items: center;
+  overflow: hidden;
+  padding: 0 10px;
+  border: 1px solid var(--dk-ln-dfe4ea, #dfe4ea);
+  border-radius: 4px;
+  background: var(--dk-bg-f5f7fa, #f5f7fa);
+  color: var(--dk-tx-26364e, #26364e);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.readonlyBox.empty { color: var(--dk-tx-9aa6b5, #9aa6b5); }
+.orgRow { display: flex; gap: 6px; }
+.orgRow .readonlyBox { flex: 1 1 auto; min-width: 0; }
+.orgButton { flex: 0 0 auto; height: 32px !important; border-radius: 4px !important; background: #3b4a62 !important; color: #fff !important; font-weight: 600 !important; }
+.orgButton:disabled { background: var(--dk-bg-c5ccd6, #c5ccd6) !important; }
+
+.statusText { color: var(--dk-tx-5b6472, #5b6472); font-size: 12px; }
+.statusLock { color: #b4232a; font-size: 12px; font-weight: 600; }
+
+.linesWrap { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: #aab6c4 var(--dk-ln-f1f4f7, #f1f4f7); }
+.linesTable { border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+.linesTable thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 32px;
+  overflow: hidden;
+  padding: 0 7px;
+  border: 1px solid var(--dk-ln-e0e6ef, #e0e6ef);
+  background: var(--dk-bg-f0f3f7, #f0f3f7);
+  color: var(--dk-tx-354052, #354052);
+  font-size: 11px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.linesTable thead th.group { height: 24px; border-bottom: 0; text-align: center; }
+.linesTable tbody td {
+  height: 34px;
+  overflow: hidden;
+  padding: 3px 7px;
+  border: 1px solid var(--dk-ln-e8ecf1, #e8ecf1);
+  color: var(--dk-tx-26364e, #26364e);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.linesTable tbody tr:hover > td { background: var(--dk-bg-f8fafc, #f8fafc); }
+.linesTable tbody tr.selected > td { background: var(--dk-bg-fceff0, #fceff0); }
+.linesTable tfoot td {
+  position: sticky;
+  bottom: 0;
+  height: 30px;
+  padding: 0 7px;
+  border: 1px solid var(--dk-ln-cbd5e1, #cbd5e1);
+  background: var(--dk-bg-e8edf3, #e8edf3);
+  color: var(--dk-tx-233148, #233148);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.center { text-align: center; }
+.muted { color: var(--dk-tx-8590a0, #8590a0) !important; }
+.inputCol { background: var(--dk-bg-fffdf5, #fffdf5); }
+.cellInput {
+  width: 100%;
+  height: 26px;
+  padding: 2px 6px;
+  border: 1px solid var(--dk-ln-cfd8e3, #cfd8e3);
+  border-radius: 4px;
+  background: var(--dk-bg-ffffff, #fff);
+  color: var(--dk-tx-24364b, #24364b);
+  font: inherit;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.cellInput.text { text-align: left; }
+.cellInput:focus { border-color: #e0434b; outline: 0; box-shadow: 0 0 0 2px #e0434b26; }
+.cellInput.invalid { border-color: #e0434b; background: var(--dk-bg-fff5f5, #fff5f5); }
+.checkbox { width: 15px; height: 15px; margin: 0; accent-color: #e0434b; vertical-align: middle; cursor: pointer; }
+.emptyLines { display: grid; min-height: 160px; place-items: center; padding: 24px; color: var(--dk-tx-7c899b, #7c899b); font-size: 13px; text-align: center; line-height: 1.7; }
+.linesFooter { display: flex; min-height: 36px; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 14px; border-top: 1px solid var(--dk-ln-e5e9ef, #e5e9ef); font-size: 12px; }
+.linesFooter strong { color: var(--dk-tx-26364e, #26364e); }
+.hint { color: var(--dk-tx-7c899b, #7c899b); font-size: 12px; }
+
+.listPager { display: flex; min-height: 34px; align-items: center; justify-content: space-between; gap: 8px; padding-top: 2px; }
+.negative { color: #b4232a; }
+
+/* 원전표 불러오기 창: 위 = 원전표 목록, 아래 = 그 전표의 줄 */
+.pickerSplit { display: grid; height: 100%; min-height: 0; grid-template-rows: minmax(150px, 0.9fr) auto minmax(180px, 1.1fr); }
+.pickerPart { min-height: 0; overflow: auto; }
+.pickerCaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 2px 7px;
+  border-top: 1px solid var(--dk-ln-e5e9ef, #e5e9ef);
+  color: var(--dk-tx-354052, #354052);
+  font-size: 12px;
+  font-weight: 700;
+}
+.pickerCaption span { color: var(--dk-tx-7c899b, #7c899b); font-weight: 500; }
+.reason { color: var(--dk-tx-8590a0, #8590a0); font-size: 11px; }
+.blockedNote { margin: 6px 2px; padding: 7px 10px; border-left: 3px solid #e0434b; background: var(--dk-bg-fff5f5, #fff5f5); color: #8c1c22; font-size: 12px; }
+.filterRow { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+.filterRow > * { min-width: 0; }
+
+:global([data-steel-theme='dark']) .readonlyBox { background: #262a31; color: #d6dbe2; border-color: #353b45; }
+:global([data-steel-theme='dark']) .inputCol { background: #23262c; }
+:global([data-steel-theme='dark']) .cellInput { background: #1d2025; color: #e2e6ec; border-color: #3a404a; }
+:global([data-steel-theme='dark']) .linesTable tbody tr.selected > td { background: #3a2226; }
+:global([data-steel-theme='dark']) .blockedNote { background: #3a2226; color: #ffb3b6; }
+:global([data-steel-theme='dark']) .statusLock,
+:global([data-steel-theme='dark']) .negative { color: #ff8f94; }
+:global([data-steel-theme='dark']) .cellInput.invalid { border-color: #ff6b70; background: #3a2226; }
+:global([data-steel-theme='dark']) .cellInput:focus { border-color: #e0434b; }
+
+/* 반품 목록: 가로로 넘겨 볼 수 있게 (매출등록 목록처럼 칸이 잘리지 않게) · 소계 줄은 표 아래에 고정 */
+.listScroll.listScroll { overflow-x: auto; }
+.listFoot td { position: sticky; bottom: 0; z-index: 2; }

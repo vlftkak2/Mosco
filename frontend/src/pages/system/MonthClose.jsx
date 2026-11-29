@@ -23,13 +23,15 @@ const dateTime = (value) => (value ? String(value).replace('T', ' ').slice(0, 16
 const dateOnly = (value) => (value ? String(value).slice(0, 10) : '');
 const monthLabel = (value) => (value ? `${value.slice(0, 4)}-${value.slice(5, 7)}` : '');
 const count = (value) => Number(value || 0).toLocaleString('ko-KR');
-const COUNT_KEYS = ['opening', 'inbound', 'outbound', 'transfer', 'process', 'receiptpayment'];
+const COUNT_KEYS = ['opening', 'inbound', 'inboundreturn', 'outbound', 'outboundreturn', 'transfer', 'process', 'receiptpayment'];
 const COLUMNS = [
   { key: 'month', label: '마감월', width: 90 },
   { key: 'status', label: '상태', width: 70 },
   { key: 'opening', label: '기초재고', width: 80, align: 'right' },
   { key: 'inbound', label: '입고', width: 80, align: 'right' },
+  { key: 'inboundreturn', label: '매입반품', width: 80, align: 'right' },
   { key: 'outbound', label: '출고', width: 80, align: 'right' },
+  { key: 'outboundreturn', label: '매출반품', width: 80, align: 'right' },
   { key: 'transfer', label: '재고이동', width: 80, align: 'right' },
   { key: 'process', label: '가공', width: 80, align: 'right' },
   { key: 'receiptpayment', label: '수금·지급', width: 80, align: 'right' },

@@ -4,8 +4,10 @@
 실패하면 ValueError — 승인은 되지 않고 요청은 대기로 남는다. actor 는 요청자(등록자 = 요청한 담당자).
 """
 from services.inbound import InboundRegister as inbound_module
+from services.inbound import InboundReturn as inbound_return_module
 from services.masterdata import Customer as customer_module
 from services.outbound import OutboundRegister as outbound_module
+from services.outbound import OutboundReturn as outbound_return_module
 from services.receiptpayment import ReceiptPayment as receipt_payment_module
 
 
@@ -76,6 +78,28 @@ def _outbound_delete(companyid, companyname, data, actor):
     return data["receiptno"]
 
 
+def _inbound_return_save(companyid, companyname, data, actor):
+    request = inbound_return_module.InboundReturnSaveRequest.model_validate(data["item"])
+    return inbound_return_module.save_return(companyid, companyname, request.model_dump(), actor=actor)["receiptno"]
+
+
+def _inbound_return_delete(companyid, companyname, data, actor):
+    if not inbound_return_module.delete_return(companyid, data["receiptno"], actor=actor):
+        raise ValueError("매입반품 전표를 찾을 수 없습니다.")
+    return data["receiptno"]
+
+
+def _outbound_return_save(companyid, companyname, data, actor):
+    request = outbound_return_module.OutboundReturnSaveRequest.model_validate(data["item"])
+    return outbound_return_module.save_return(companyid, companyname, request.model_dump(), actor=actor)["receiptno"]
+
+
+def _outbound_return_delete(companyid, companyname, data, actor):
+    if not outbound_return_module.delete_return(companyid, data["receiptno"], actor=actor):
+        raise ValueError("매출반품 전표를 찾을 수 없습니다.")
+    return data["receiptno"]
+
+
 def _receipt_payment_save(companyid, companyname, data, actor):
     request = receipt_payment_module.ReceiptPaymentSaveRequest.model_validate(data["item"])
     result = receipt_payment_module.save_document(companyid, companyname, request.model_dump(), actor=actor)
@@ -99,6 +123,10 @@ EXECUTORS = {
     ("OUTBOUND", "manager"): _outbound_manager,
     ("OUTBOUND", "sales_fields"): _outbound_sales_fields,
     ("OUTBOUND", "delete"): _outbound_delete,
+    ("INBOUND_RETURN", "save"): _inbound_return_save,
+    ("INBOUND_RETURN", "delete"): _inbound_return_delete,
+    ("OUTBOUND_RETURN", "save"): _outbound_return_save,
+    ("OUTBOUND_RETURN", "delete"): _outbound_return_delete,
     ("RECEIPT_PAYMENT", "save"): _receipt_payment_save,
     ("RECEIPT_PAYMENT", "delete"): _receipt_payment_delete,
 }

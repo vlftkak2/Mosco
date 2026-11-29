@@ -48,8 +48,8 @@ const DEFAULT_PAGE_SIZE = 15;
 const MENU_SECTIONS = [
   // 네비게이션과 같은 묶음 · 순서 (모스코 전용 메뉴는 서버가 모스코(001) 직원을 고를 때만 내려준다)
   { label: '홈', menuids: ['HOME', 'AI_ASSISTANT'] },
-  { label: '매입', menuids: ['INBOUND_REGISTER', 'INBOUND_SEARCH'] },
-  { label: '매출', menuids: ['OUTBOUND_REGISTER', 'OUTBOUND_SEARCH', 'GROSS_PROFIT', 'GROSS_PROFIT_DASHBOARD'] },
+  { label: '매입', menuids: ['INBOUND_REGISTER', 'INBOUND_RETURN', 'INBOUND_SEARCH'] },
+  { label: '매출', menuids: ['OUTBOUND_REGISTER', 'OUTBOUND_RETURN', 'OUTBOUND_SEARCH', 'GROSS_PROFIT', 'GROSS_PROFIT_DASHBOARD'] },
   {
     label: '가공',
     menuids: ['AI_ORDER_RECOGNITION', 'AI_ORDER_MANAGEMENT', 'AI_OPTIMIZATION', 'ITEM_PROCESS_REGISTER', 'ITEM_PROCESS_SEARCH', 'ITEM_PROCESS_MASTER'],
@@ -60,11 +60,11 @@ const MENU_SECTIONS = [
   { label: '결재', menuids: ['EAPPROVAL', 'EAPPROVAL_FORM'] },
   { label: '소통', menuids: ['CUSTOMER_SUPPORT'] },
   { label: '설정', menuids: ['DATA_CODE', 'DATA_ITEM', 'DATA_CUSTOMER', 'WORKPLACE_MANAGEMENT', 'MONTH_CLOSING'] },
-  {
-    label: '관리',
-    menuids: ['COMPANY_REGISTRATION', 'COMPANY_USER_MANAGEMENT', 'USER_MENU_PERMISSION', 'CONTROL_MANAGEMENT', 'LICENSE_REVENUE', 'SHARED_STOCK', 'AI_COST'],
-  },
+  { label: '관리', menuids: ['COMPANY_USER_MANAGEMENT', 'USER_MENU_PERMISSION', 'CONTROL_MANAGEMENT'] },
+  // 모스코 운영 메뉴 (모스코 전용 · 모스코(001) 직원을 고를 때만 보임). 홈의 AI 업무비서처럼 다른 묶음의 모스코 전용 메뉴는 제자리에 두고 '모스코 전용' 표시만
+  { label: '모스코 관리', menuids: ['COMPANY_REGISTRATION', 'LICENSE_REVENUE', 'SHARED_STOCK', 'AI_COST'], platform: true },
 ];
+const PLATFORM_SECTION = MENU_SECTIONS.findIndex((section) => section.platform);
 const MENU_SECTION_BY_ID = Object.fromEntries(
   MENU_SECTIONS.flatMap((section, index) => section.menuids.map((menuid) => [menuid, index])),
 );
@@ -515,7 +515,7 @@ export default function UserMenu() {
                         title={menu.useyn === 'Y' ? undefined : '전역 메뉴 운영상태가 사용중지입니다. 사용자 권한과 별도로 유지됩니다.'}
                       >
                         <Table.Td className={classes.nameCell} title={menu.menuname}><span className={classes.treeMark}>└</span>{menu.menuname}
-                          {menu.access_scope === 'PLATFORM' && <span className={classes.platformTag}>모스코 전용</span>}</Table.Td>
+                          {menu.access_scope === 'PLATFORM' && group.key !== PLATFORM_SECTION && <span className={classes.platformTag}>모스코 전용</span>}</Table.Td>
                         <Table.Td className={classes.checkColumn}>
                           <Checkbox size="xs" color="red" radius={3}
                             checked={selectedMenuSet.has(menu.menuid)}

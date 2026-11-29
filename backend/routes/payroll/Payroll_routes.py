@@ -52,7 +52,7 @@ class BulkInput(BaseModel):
 
 
 class ItemsInput(BaseModel):
-    keys: list[str] = Field(default_factory=list, max_length=50)
+    items: list[dict] = Field(default_factory=list, max_length=60)   # 쓰는 지급항목 (화면 순서) [{key?, label, limit, fixed}]
 
 
 @router.put("/slips/bulk")
@@ -60,9 +60,14 @@ def save_bulk(data: BulkInput, user: dict = Depends(security_module.get_current_
     return _call(payroll_module.save_bulk, user, data.payym, data.paydate, data.rows)
 
 
+@router.get("/items")
+def get_items(user: dict = Depends(security_module.get_current_user)):
+    return _call(payroll_module.get_items, user)
+
+
 @router.put("/items")
 def save_items(data: ItemsInput, user: dict = Depends(security_module.get_current_user)):
-    return _call(payroll_module.save_items, user, data.keys)
+    return _call(payroll_module.save_items, user, data.items)
 
 
 @router.get("/slips")

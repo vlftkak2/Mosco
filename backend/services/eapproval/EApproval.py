@@ -435,6 +435,7 @@ def _lock_doc(cursor, companyid: str, docno: str):
 
 
 def approve(user: dict, docno: str, comment: str = "") -> dict:
+    _require(user, MENU_DOC, "전자결재")   # 권한을 회수한 결재자는 결재할 수 없다 (결재설정 › 진행 문서에서 '결재 멈춤'으로 보이는 것과 같게)
     companyid, email = user["companyid"], user.get("email")
     with _db.connect() as connection, connection.cursor() as cursor:
         status, step, _writer = _lock_doc(cursor, companyid, docno)
@@ -461,6 +462,7 @@ def approve(user: dict, docno: str, comment: str = "") -> dict:
 
 
 def reject(user: dict, docno: str, comment: str) -> dict:
+    _require(user, MENU_DOC, "전자결재")
     companyid, email = user["companyid"], user.get("email")
     comment = (comment or "").strip()
     if not comment:
@@ -489,6 +491,7 @@ def reject(user: dict, docno: str, comment: str) -> dict:
 
 def withdraw(user: dict, docno: str) -> dict:
     """회수: 아직 아무도(신청자 본인 단계 제외) 결재하지 않았을 때만, 임시저장으로 되돌린다."""
+    _require(user, MENU_DOC, "전자결재")
     companyid, email = user["companyid"], user.get("email")
     with _db.connect() as connection, connection.cursor() as cursor:
         status, _step, writer = _lock_doc(cursor, companyid, docno)
@@ -595,6 +598,8 @@ def list_docs(user: dict, box: str = "mine", status: str = "", formcode: str = "
 
 
 def get_doc(user: dict, docno: str) -> dict:
+    if not (_has(user, MENU_DOC) or _has(user, MENU_FORM)):   # 전자결재 또는 결재설정(진행 문서 보기) 권한
+        raise PermissionError("전자결재 권한이 없습니다.")
     companyid, email = user["companyid"], user.get("email")
     with _db.connect() as connection, connection.cursor() as cursor:
         names = _user_names(cursor, companyid)

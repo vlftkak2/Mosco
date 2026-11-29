@@ -104,6 +104,7 @@ cd backend; venv\Scripts\python.exe scripts\migrate.py --status
 | `DB_POOL_MAX_PER_COMPANY` | 10 | 한 회사가 동시에 쓸 수 있는 연결 수 (한 회사의 대기가 다른 회사를 막지 않게) |
 | `API_THREADPOOL_SIZE` | 100 | 동기 API 실행 스레드 수 |
 | `DB_REPORT_WORK_MEM` | 64MB | 매출이익 · 원장 집계 트랜잭션에만 쓰는 정렬 메모리 |
+| `REPORT_CACHE_SECONDS` | 60 | 무거운 집계 · 목록 건수의 결과 캐시 보관 시간. 그 회사에서 저장 · 수정 · 삭제가 있으면 즉시 비워진다. 0 이면 끔. 백엔드를 여러 개 띄우면 다른 프로세스의 저장은 이 시간 뒤에 반영되므로 짧게 둔다 |
 
 ## DB 백업
 

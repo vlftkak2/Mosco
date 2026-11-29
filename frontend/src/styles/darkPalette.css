@@ -3,6 +3,11 @@
    인쇄할 때는 다크여도 원래 색으로 (screen 에서만). 값을 손볼 때는 이 파일만 고치면 모든 화면에 반영된다. */
 @media screen {
   [data-steel-theme='dark'] {
+    /* 손으로 추가 (색표에 없던 값: 과거 매입이력 · 선택 창) */
+    --dk-ln-eceef3: #2a2f38;
+    --dk-ln-f4f5f7: #262a31;
+    --dk-tx-5b6472: #aeb5c0;
+    --dk-tx-a3abb7: #8590a0;
     --dk-bg-34d399: #004931;
     --dk-bg-9fd3b4: #15482f;
     --dk-bg-aab6c4: #343e4a;

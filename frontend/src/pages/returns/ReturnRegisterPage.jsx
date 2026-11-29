@@ -1,0 +1,644 @@
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import axios from 'axios';
+import { ActionIcon, Badge, Box, Button, Group, Loader, Pagination, Paper, Select, Stack, Table, Text, TextInput } from '@mantine/core';
+import { notifications } from '@mantine/notifications';
+import { IconCopy, IconDeviceFloppy, IconFileImport, IconFileSpreadsheet, IconFilter, IconPlus, IconPrinter, IconSearch, IconTrash, IconX } from '@tabler/icons-react';
+import { PageRibbonContext } from '../../components/layout/MainLayout';
+import ErpDateInput from '../../components/common/ErpDateInput';
+import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
+import usePageReactivated from '../../components/common/usePageReactivated';
+import sharedClasses from '../../styles/pages/ManagementShared.module.css';
+import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
+import codeClasses from '../../styles/pages/CodeMasterPage.module.css';
+import classes from '../../styles/pages/InboundRegister.module.css';
+import own from '../../styles/pages/ReturnRegister.module.css';
+import outboundClasses from '../../styles/pages/OutboundRegister.module.css';
+import { cachedDateFormat, kstDate, todayKST } from '../../utils/dateFormat';
+import { apiErrorMessage } from '../../utils/apiError';
+import { isApprovalPending, notifyApprovalPending } from '../../utils/approval';
+import { useUnsavedChanges } from '../../utils/dirtyRegistry';
+import { useRequestKey } from '../../utils/requestKey';
+import ReturnOriginalPicker from './ReturnOriginalPicker';
+import { amountShare, returnableOf, decimalText, formatAmount, formatNumber, roundTo } from './returnMath';
+
+// 매입반품 · 매출반품 공용 화면. 원전표(매입 · 매출)의 줄을 불러와 반품 수량 · 중량만 입력한다.
+// 금액 · 원가 · 재고는 서버가 원 줄 기준으로 계산하고(화면 금액은 미리보기), 저장 후에는 수정 없이 삭제만 할 수 있다.
+export const RETURN_CONFIGS = {
+  inbound: {
+    kind: 'inbound', api: '/api/inbound-return', menu: '매입', title: '매입반품', party: '매입처', orgTitle: '원 매입전표',
+    orgDate: '매입일자', orgQty: '매입', listTitle: '매입반품 목록', detailTitle: '매입반품 상세',
+    newHint: '오른쪽 [원전표 불러오기]로 반품할 매입전표를 고르세요. 그 매입 재고를 매출 · 가공 · 재고이동에 쓴 줄은 반품할 수 없습니다.',
+    effect: '저장하면 그 매입 재고가 줄고 매입처 미지급금이 반품 공급가만큼 줄어듭니다.',
+    lookupHint: '반품일자를 입력한 뒤 돌려보낼 매입전표와 줄을 선택합니다.',
+  },
+  outbound: {
+    kind: 'outbound', api: '/api/outbound-return', menu: '매출', title: '매출반품', party: '매출처', orgTitle: '원 매출전표',
+    orgDate: '매출일자', orgQty: '판매', listTitle: '매출반품 목록', detailTitle: '매출반품 상세',
+    newHint: '오른쪽 [원전표 불러오기]로 반품받을 매출전표를 고르세요. 판 양 안에서 언제든(수금 뒤에도) 반품할 수 있습니다.',
+    effect: '저장하면 원래 재고로 되돌아오고 매출처 미수금이 반품 공급가만큼 줄어듭니다. 반품이 붙은 매출은 수정 · 삭제할 수 없습니다.',
+    lookupHint: '반품일자를 입력한 뒤 돌려받을 매출전표와 줄을 선택합니다.',
+  },
+};
+
+const PAGE_SIZE_OPTIONS = [{ value: '15', label: '15개씩' }, { value: '50', label: '50개씩' }, { value: '100', label: '100개씩' }];
+const authConfig = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } });
+const dateText = (value) => (value ? String(value).slice(0, 10) : '');
+const dateTimeText = (value) => {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  const parts = cachedDateFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
+  const get = (type) => parts.find((part) => part.type === type)?.value || '';
+  return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}`;
+};
+const spec = (row) => [row.thickness, row.width, row.length].filter((value) => Number(value) > 0).map((value) => formatNumber(value)).join(' × ');
+const monthStart = () => { const today = kstDate(); return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-01`; };
+const makeFilters = () => ({ date_from: monthStart(), date_to: todayKST(), q: '' });
+const emptyHeader = () => ({ receptdate: todayKST(), orgreceiptno: '', orgreceptdate: '', customcode: '', customname: '', manager: '', description: '' });
+
+const LIST_COLUMNS = [
+  ['receptdate', '반품일자', 100], ['receiptno', '반품번호', 150], ['customname', '거래처', 130], ['orgreceiptno', '원전표', 155],
+  ['first_item', '품명', 150], ['total_qty', '수량', 70], ['total_weight', '중량', 90], ['supply_amount', '공급가', 105],
+  ['vat_amount', '부가세', 90], ['total_amount', '합계금액', 110], ['description', '반품 사유', 180], ['created_by', '등록자', 80],
+  ['created_at', '등록일시', 130],
+];
+
+export default function ReturnRegisterPage({ kind }) {
+  const config = RETURN_CONFIGS[kind];
+  const pageLayout = useContext(PageRibbonContext);
+  const registerPageRibbon = pageLayout?.registerPageRibbon;
+
+  const [filterInputs, setFilterInputs] = useState(makeFilters);
+  const [filters, setFilters] = useState(makeFilters);
+  const [filterOpen, setFilterOpen] = useState(true);
+  const [receipts, setReceipts] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
+  const [loading, setLoading] = useState(false);
+  const focusRef = useRef('');
+  const requestIdRef = useRef(0);
+  const subtotalRef = useRef(null);   // 목록 소계 줄 (목록을 가로로 넘기면 같이 넘긴다)
+
+  const [mode, setMode] = useState('new');            // new = 새 반품 입력 · saved = 저장된 반품 보기
+  const [saved, setSaved] = useState(null);           // 저장된 반품 (머리 + 줄 + edit_lock)
+  const [header, setHeader] = useState(emptyHeader);
+  const [lines, setLines] = useState([]);             // 새 반품: 원 줄 + 입력 (qty · weight · description 문자열)
+  const [checked, setChecked] = useState([]);         // 새 반품에서 뺄 줄 (원 순번)
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteBlocked, setDeleteBlocked] = useState('');
+
+  const drafting = mode === 'new' && lines.length > 0;
+  useUnsavedChanges(drafting);
+  const requestKey = useRequestKey(drafting);
+
+  // ── 목록 ────────────────────────────────────────────────────────
+  const loadList = useCallback(async (requestedPage, requestedFilters, requestedPageSize) => {
+    const requestId = ++requestIdRef.current;
+    setLoading(true);
+    try {
+      const params = { page: requestedPage, page_size: requestedPageSize };
+      Object.entries(requestedFilters).forEach(([key, value]) => { if (String(value || '').trim()) params[key] = String(value).trim(); });
+      if (focusRef.current) params.focus_receiptno = focusRef.current;
+      const { data } = await axios.get(`${config.api}/receipts`, { ...authConfig(), params });
+      if (requestId !== requestIdRef.current) return;
+      setReceipts(data.items || []);
+      setTotal(data.total || 0);
+      if (focusRef.current && data.page && data.page !== requestedPage) setPage(data.page);
+      focusRef.current = '';
+    } catch (error) {
+      if (requestId === requestIdRef.current) {
+        notifications.show({ title: `${config.title} 조회 실패`, message: apiErrorMessage(error, '목록을 불러오지 못했습니다.'), color: 'red' });
+      }
+    } finally {
+      if (requestId === requestIdRef.current) setLoading(false);
+    }
+  }, [config]);
+
+  useEffect(() => { void loadList(page, filters, pageSize); }, [loadList, page, filters, pageSize]);
+  usePageReactivated(() => { void loadList(page, filters, pageSize); });
+
+  const runSearch = useCallback(() => {
+    if (filterInputs.date_from && filterInputs.date_to && filterInputs.date_from > filterInputs.date_to) {
+      notifications.show({ title: '조회 조건 확인', message: '시작일은 종료일보다 뒤일 수 없습니다.', color: 'orange' });
+      return;
+    }
+    setFilters({ ...filterInputs, q: filterInputs.q.trim() });
+    setPage(1);
+  }, [filterInputs]);
+
+  // ── 상세 ────────────────────────────────────────────────────────
+  const resetEditor = useCallback(() => {
+    setMode('new');
+    setSaved(null);
+    setHeader(emptyHeader());
+    setLines([]);
+    setChecked([]);
+  }, []);
+
+  const confirmDiscard = useCallback(() => !drafting || window.confirm('입력 중인 반품이 저장되지 않았습니다. 버리고 계속할까요?'), [drafting]);
+
+  const openReturn = useCallback(async (receiptno) => {
+    if (!receiptno) return;
+    if (!confirmDiscard()) return;
+    setDetailLoading(true);
+    try {
+      const { data } = await axios.get(`${config.api}/receipts/${encodeURIComponent(receiptno)}`, authConfig());
+      const receipt = data.receipt;
+      setSaved(receipt);
+      setMode('saved');
+      setHeader({ receptdate: dateText(receipt.receptdate), orgreceiptno: receipt.orgreceiptno, orgreceptdate: dateText(receipt.orgreceptdate),
+        customcode: receipt.customcode, customname: receipt.customname, manager: receipt.manager || '', description: receipt.description || '' });
+      setLines([]);
+      setChecked([]);
+    } catch (error) {
+      notifications.show({ title: '반품 전표 조회 실패', message: apiErrorMessage(error, '반품 전표를 불러오지 못했습니다.'), color: 'red' });
+    } finally {
+      setDetailLoading(false);
+    }
+  }, [config, confirmDiscard]);
+
+  const openPicker = useCallback(() => {
+    if (mode !== 'new') {
+      if (!confirmDiscard()) return;
+      resetEditor();
+    }
+    setPickerOpen(true);
+  }, [mode, confirmDiscard, resetEditor]);
+
+  const startNew = useCallback(() => {
+    if (!confirmDiscard()) return;
+    resetEditor();
+    setPickerOpen(true);
+  }, [confirmDiscard, resetEditor]);
+
+  const applyOriginal = useCallback((original, pickedLines) => {
+    setMode('new');
+    setSaved(null);
+    setHeader((current) => ({
+      ...current, orgreceiptno: original.receiptno, orgreceptdate: dateText(original.receptdate),
+      customcode: original.customcode, customname: original.customname,
+      receptdate: current.receptdate < dateText(original.receptdate) ? dateText(original.receptdate) : current.receptdate,
+    }));
+    setLines(pickedLines.map((line) => {
+      const { qty, weight } = returnableOf(line);
+      return { ...line, input_qty: decimalText(qty), input_weight: decimalText(weight), input_description: '' };
+    }));
+    setChecked([]);
+    setPickerOpen(false);
+  }, []);
+
+  const changeLine = useCallback((lineno, field, value) => {
+    const clean = field === 'input_description' ? value : value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');
+    setLines((current) => current.map((line) => {
+      if (line.lineno !== lineno) return line;
+      const next = { ...line, [field]: clean };
+      if (field === 'input_qty') {
+        // 수량을 바꾸면 중량은 남은 양 비율로 (전부면 남은 중량 전부) — 직접 고칠 수 있다
+        const { qty, weight } = returnableOf(line);
+        const q = Number(clean);
+        if (Number.isFinite(q) && q > 0 && qty > 0) next.input_weight = decimalText(q >= qty ? weight : roundTo(weight * q / qty, 3));
+      }
+      return next;
+    }));
+  }, []);
+
+  const lineState = useCallback((line) => {
+    const { qty: maxQty, weight: maxWeight } = returnableOf(line);
+    const qty = Number(line.input_qty);
+    const weight = Number(line.input_weight);
+    let error = '';
+    if (!(qty > 0) || !(weight > 0)) error = '반품 수량 · 중량은 0보다 커야 합니다.';
+    else if (qty > maxQty + 1e-9 || weight > maxWeight + 1e-9) error = `반품할 수 있는 양(수량 ${formatNumber(maxQty)} · 중량 ${formatNumber(maxWeight)}kg)을 넘었습니다.`;
+    else if ((Math.abs(qty - maxQty) < 1e-9) !== (Math.abs(weight - maxWeight) < 1e-9)) error = '수량을 전부 반품하면 중량도 남은 양 전부여야 합니다 (반대도 같음).';
+    const amounts = error ? { supply: 0, vat: 0 } : amountShare(line, qty, weight, kind);
+    return { error, qty, weight, ...amounts };
+  }, [kind]);
+
+  const computed = useMemo(() => lines.map((line) => ({ line, ...lineState(line) })), [lines, lineState]);
+  const firstError = useMemo(() => computed.find((row) => row.error) || null, [computed]);
+  const totals = useMemo(() => {
+    if (mode === 'saved') {
+      const items = saved?.items || [];
+      return items.reduce((sum, item) => ({ qty: sum.qty + Number(item.qty || 0), weight: sum.weight + Number(item.weight || 0),
+        supply: sum.supply + Number(item.supplyamt || 0), vat: sum.vat + Number(item.vat || 0), cost: sum.cost + Number(item.costamt || 0) }),
+      { qty: 0, weight: 0, supply: 0, vat: 0, cost: 0 });
+    }
+    return computed.reduce((sum, row) => ({ qty: sum.qty + (row.qty || 0), weight: sum.weight + (row.weight || 0),
+      supply: sum.supply + row.supply, vat: sum.vat + row.vat, cost: 0 }), { qty: 0, weight: 0, supply: 0, vat: 0, cost: 0 });
+  }, [mode, saved, computed]);
+
+  // ── 저장 · 삭제 ─────────────────────────────────────────────────
+  const save = useCallback(async () => {
+    if (mode !== 'new') {
+      notifications.show({ title: '저장된 반품은 수정할 수 없습니다', message: '잘못 넣었다면 삭제한 뒤 다시 등록해 주세요.', color: 'orange' });
+      return;
+    }
+    if (!header.orgreceiptno || !lines.length) {
+      notifications.show({ title: '반품할 줄이 없습니다', message: '[원전표 불러오기]로 반품할 줄을 먼저 넣어 주세요.', color: 'orange' });
+      return;
+    }
+    if (!header.receptdate) {
+      notifications.show({ title: '반품일자를 입력해 주세요', message: '반품일자는 필수입니다.', color: 'orange' });
+      return;
+    }
+    if (header.orgreceptdate && header.receptdate < header.orgreceptdate) {
+      notifications.show({ title: '반품일자 확인', message: `반품일자는 ${config.orgDate}(${header.orgreceptdate})보다 앞설 수 없습니다.`, color: 'orange' });
+      return;
+    }
+    const bad = computed.find((row) => row.error);
+    if (bad) {
+      notifications.show({ title: `${bad.line.lineno}행 ${bad.line.itemname || ''}`, message: bad.error, color: 'orange' });
+      return;
+    }
+    setSaving(true);
+    try {
+      const payload = {
+        receptdate: header.receptdate, orgreceiptno: header.orgreceiptno, manager: header.manager.trim(), description: header.description.trim(),
+        items: lines.map((line) => ({ orglineno: line.lineno, qty: line.input_qty, weight: line.input_weight, description: (line.input_description || '').trim() })),
+        request_key: requestKey.take(),
+      };
+      const { data } = await axios.post(`${config.api}/receipts`, payload, authConfig());
+      requestKey.reset();
+      if (isApprovalPending(data)) {
+        notifyApprovalPending(data);
+        resetEditor();
+        void loadList(page, filters, pageSize);
+        return;
+      }
+      notifications.show({ title: `${config.title} 저장 완료`, message: `${data.receiptno} · 공급가 ${formatAmount(data.supply_amount)}원`, color: 'teal' });
+      setLines([]);
+      focusRef.current = data.receiptno;
+      setFilters((current) => ({ ...current }));
+      void openReturnAfterSave(data.receiptno);
+    } catch (error) {
+      notifications.show({ title: `${config.title} 저장 실패`, message: apiErrorMessage(error, '반품을 저장하지 못했습니다.'), color: 'red', autoClose: 8000 });
+    } finally {
+      setSaving(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, header, lines, computed, config, requestKey, resetEditor, loadList, page, filters, pageSize]);
+
+  // 저장 직후에는 입력 중인 내용이 없으므로 확인 없이 연다
+  const openReturnAfterSave = async (receiptno) => {
+    setDetailLoading(true);
+    try {
+      const { data } = await axios.get(`${config.api}/receipts/${encodeURIComponent(receiptno)}`, authConfig());
+      const receipt = data.receipt;
+      setSaved(receipt);
+      setMode('saved');
+      setHeader({ receptdate: dateText(receipt.receptdate), orgreceiptno: receipt.orgreceiptno, orgreceptdate: dateText(receipt.orgreceptdate),
+        customcode: receipt.customcode, customname: receipt.customname, manager: receipt.manager || '', description: receipt.description || '' });
+    } catch { /* 목록에서 다시 열면 된다 */ } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const requestDelete = useCallback(() => {
+    if (mode === 'new') {
+      if (!checked.length) {
+        notifications.show({ title: '삭제할 줄을 선택해 주세요', message: '새 반품에서는 체크한 줄을 뺍니다. 저장된 반품은 목록에서 열어 삭제합니다.', color: 'orange' });
+        return;
+      }
+      setLines((current) => current.filter((line) => !checked.includes(line.lineno)));
+      setChecked([]);
+      return;
+    }
+    setDeleteBlocked(saved?.edit_lock || '');
+    setDeleteOpen(true);
+  }, [mode, checked, saved]);
+
+  const confirmDelete = useCallback(async () => {
+    if (!saved) return;
+    setSaving(true);
+    try {
+      const { data } = await axios.delete(`${config.api}/receipts/${encodeURIComponent(saved.receiptno)}`, authConfig());
+      setDeleteOpen(false);
+      if (isApprovalPending(data)) {
+        notifyApprovalPending(data);
+        void openReturnAfterSave(saved.receiptno);
+        return;
+      }
+      notifications.show({ title: `${config.title} 삭제 완료`, message: `${saved.receiptno} 을(를) 삭제했습니다. 재고가 반품 전으로 돌아갔습니다.`, color: 'teal' });
+      resetEditor();
+      void loadList(page, filters, pageSize);
+    } catch (error) {
+      setDeleteBlocked(apiErrorMessage(error, '삭제하지 못했습니다.'));
+    } finally {
+      setSaving(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saved, config, resetEditor, loadList, page, filters, pageSize]);
+
+  // ── 리본 ────────────────────────────────────────────────────────
+  const actionsRef = useRef({});
+  actionsRef.current = { runSearch, startNew, save, requestDelete };
+  const invoke = useCallback((name) => actionsRef.current[name]?.(), []);
+  useEffect(() => {
+    if (!registerPageRibbon) return undefined;
+    registerPageRibbon(
+      <Group className={classes.commandRibbon} justify="flex-start" wrap="nowrap" gap={2}>
+        <Button className={classes.ribbonTool} variant="subtle" size="sm" leftSection={<IconSearch size={15} />} onClick={() => invoke('runSearch')} loading={loading}>조회</Button>
+        <span className={classes.ribbonSeparator} />
+        <Button className={classes.ribbonTool} variant="subtle" size="sm" leftSection={<IconPlus size={15} />} onClick={() => invoke('startNew')} disabled={saving}>추가</Button>
+        <Button className={classes.ribbonTool} variant="subtle" size="sm" leftSection={<IconCopy size={15} />} disabled>복사</Button>
+        <Button className={classes.ribbonTool} variant="subtle" size="sm" leftSection={<IconDeviceFloppy size={15} />} onClick={() => invoke('save')} loading={saving && mode === 'new'} disabled={mode !== 'new' || !lines.length || saving}>저장</Button>
+        <Button className={classes.ribbonTool} variant="subtle" size="sm" leftSection={<IconTrash size={15} />} onClick={() => invoke('requestDelete')} disabled={saving || (mode === 'new' ? !checked.length : !saved)}>삭제</Button>
+        <Button className={classes.ribbonTool} variant="subtle" size="sm" leftSection={<IconFileSpreadsheet size={15} />} disabled>엑셀</Button>
+        <Button className={classes.ribbonTool} variant="subtle" size="sm" leftSection={<IconPrinter size={15} />} disabled>인쇄</Button>
+      </Group>,
+    );
+    return () => registerPageRibbon(null);
+  }, [registerPageRibbon, invoke, loading, saving, mode, lines.length, checked.length, saved]);
+
+  // ── 화면 ────────────────────────────────────────────────────────
+  const isNew = mode === 'new';
+  const lockText = !isNew ? (saved?.edit_lock || '') : '';
+  const allChecked = isNew && lines.length > 0 && checked.length === lines.length;
+
+  // 목록 소계 (이 쪽에 보이는 전표 합계 · 매출등록 목록과 같은 줄)
+  const listTotals = receipts.reduce((sum, row) => ({
+    total_qty: sum.total_qty + Number(row.total_qty || 0), total_weight: sum.total_weight + Number(row.total_weight || 0),
+    supply_amount: sum.supply_amount + Number(row.supply_amount || 0), vat_amount: sum.vat_amount + Number(row.vat_amount || 0),
+    total_amount: sum.total_amount + Number(row.total_amount || 0),
+  }), { total_qty: 0, total_weight: 0, supply_amount: 0, vat_amount: 0, total_amount: 0 });
+
+  const listPanel = (
+    <Paper className={`${sharedClasses.panel} ${classes.topReceiptPanel}`} withBorder>
+      <Group className={classes.topReceiptToolbar} justify="space-between" wrap="nowrap">
+        <Group gap={8}><Text className={classes.sectionTitle} fw={700}>{config.listTitle}</Text><Badge color="gray" variant="light">{total.toLocaleString()}건</Badge></Group>
+        <Text className={own.hint}>행을 누르면 아래에 열립니다 · 반품 금액은 마이너스로 원장 · 현황에 반영됩니다</Text>
+      </Group>
+      <Box className={`${classes.topReceiptTable} ${own.listScroll}`}
+        onScroll={(event) => { if (subtotalRef.current) subtotalRef.current.scrollLeft = event.currentTarget.scrollLeft; }}>
+        <Table className={classes.receiptFinderTable} stickyHeader highlightOnHover withTableBorder withColumnBorders
+          style={{ width: '100%', minWidth: LIST_COLUMNS.reduce((sum, column) => sum + column[2], 0), tableLayout: 'fixed' }}>
+          <colgroup>{LIST_COLUMNS.map(([key, , width]) => <col key={key} style={{ width }} />)}</colgroup>
+          <Table.Thead><Table.Tr>{LIST_COLUMNS.map(([key, label]) => <Table.Th key={key}>{label}</Table.Th>)}</Table.Tr></Table.Thead>
+          <Table.Tbody>
+            {receipts.map((row) => (
+              <Table.Tr key={row.receiptno} className={`${classes.receiptFinderRow} ${saved?.receiptno === row.receiptno ? classes.receiptFinderRowActive : ''}`}
+                onClick={() => { void openReturn(row.receiptno); }}>
+                <Table.Td>{dateText(row.receptdate)}</Table.Td>
+                <Table.Td title={row.receiptno}>{row.receiptno}</Table.Td>
+                <Table.Td title={row.customname || ''}>{row.customname}</Table.Td>
+                <Table.Td title={row.orgreceiptno}>{row.orgreceiptno}</Table.Td>
+                <Table.Td title={row.first_item || ''}>{row.first_item}{row.line_count > 1 ? ` 외 ${row.line_count - 1}건` : ''}</Table.Td>
+                <Table.Td ta="right">{formatNumber(row.total_qty)}</Table.Td>
+                <Table.Td ta="right">{formatNumber(row.total_weight)}</Table.Td>
+                <Table.Td ta="right">{formatAmount(row.supply_amount)}</Table.Td>
+                <Table.Td ta="right">{formatAmount(row.vat_amount)}</Table.Td>
+                <Table.Td ta="right" className={classes.receiptFinderAmount}>{formatAmount(row.total_amount)}</Table.Td>
+                <Table.Td title={row.description || ''}>{row.description}</Table.Td>
+                <Table.Td title={row.created_by || ''}>{row.created_by}</Table.Td>
+                <Table.Td>{dateTimeText(row.created_at)}</Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+        {!receipts.length && <Box className={classes.topReceiptEmptyMessage}>{loading ? '조회 중입니다.' : `조회된 ${config.title} 전표가 없습니다.`}</Box>}
+      </Box>
+      <Box className={classes.topReceiptBottom}>
+        {!!receipts.length && <Box ref={subtotalRef} className={classes.topReceiptSubtotalViewport}>
+          <Table className={`${classes.receiptFinderTable} ${classes.receiptSubtotalTable}`} withTableBorder withColumnBorders
+            style={{ width: '100%', minWidth: LIST_COLUMNS.reduce((sum, column) => sum + column[2], 0), tableLayout: 'fixed' }}>
+            <colgroup>{LIST_COLUMNS.map(([key, , width]) => <col key={key} style={{ width }} />)}</colgroup>
+            <Table.Tbody><Table.Tr>
+            {LIST_COLUMNS.map(([key], index) => {
+              const numeric = key in listTotals;
+              return <Table.Td key={key} className={`${classes.topReceiptSubtotalCell} ${numeric ? classes.topReceiptSubtotalNumber : ''}`}>
+                {index === 0 ? '소계' : numeric ? (key === 'total_qty' || key === 'total_weight' ? formatNumber(listTotals[key]) : formatAmount(listTotals[key])) : ''}
+              </Table.Td>;
+            })}
+          </Table.Tr></Table.Tbody>
+          </Table>
+        </Box>}
+      </Box>
+      <Group className={classes.topReceiptPagination} justify="space-between">
+        <Group className={classes.topReceiptPageSize} gap="xs">
+          <Select aria-label="페이지당 표시 건수" data={PAGE_SIZE_OPTIONS} value={String(pageSize)} w={100} size="xs"
+            onChange={(value) => { if (value) { setPageSize(Number(value)); setPage(1); } }} />
+        </Group>
+        <Pagination size="sm" total={Math.max(1, Math.ceil(total / pageSize))} value={page} onChange={setPage} withEdges color="red" disabled={loading || !total} />
+      </Group>
+    </Paper>
+  );
+
+  const headerFields = (
+    <Box className={classes.sharedReceiptFields} style={{ gridTemplateColumns: '130px 150px minmax(110px, 150px) 100px minmax(90px, 140px) minmax(140px, 280px)' }}>
+      <Box className={classes.sharedReceiptField}>
+        <Text size="xs" fw={700} mb={4}>반품일자 <span className={codeClasses.required}>*</span></Text>
+        <ErpDateInput type="date" aria-label="반품일자" value={header.receptdate || ''} disabled={!isNew || saving}
+          onChange={(event) => { const { value } = event.currentTarget; setHeader((current) => ({ ...current, receptdate: value })); }} />
+      </Box>
+      <Box className={classes.sharedReceiptField}>
+        <Text size="xs" fw={700} mb={4}>{config.orgTitle} <span className={codeClasses.required}>*</span></Text>
+        <TextInput aria-label={config.orgTitle} value={header.orgreceiptno} placeholder="오른쪽 원전표 불러오기" readOnly disabled
+          title={header.orgreceiptno || undefined} />
+      </Box>
+      <Box className={classes.sharedReceiptField}>
+        <Text size="xs" fw={700} mb={4}>{config.party}</Text>
+        <TextInput aria-label={config.party} value={header.customname} readOnly disabled title={header.customname || undefined} />
+      </Box>
+      <Box className={classes.sharedReceiptField}>
+        <Text size="xs" fw={700} mb={4}>{config.orgDate}</Text>
+        <TextInput aria-label={config.orgDate} value={header.orgreceptdate} readOnly disabled />
+      </Box>
+      <Box className={classes.sharedReceiptField}>
+        <Text size="xs" fw={700} mb={4}>담당자</Text>
+        <TextInput aria-label="담당자" value={header.manager} maxLength={100} disabled={!isNew || saving}
+          onChange={(event) => { const { value } = event.currentTarget; setHeader((current) => ({ ...current, manager: value })); }} />
+      </Box>
+      <Box className={classes.sharedReceiptField}>
+        <Text size="xs" fw={700} mb={4}>반품 사유</Text>
+        <TextInput aria-label="반품 사유" value={header.description} maxLength={500} disabled={!isNew || saving} placeholder="예) 규격 불량, 주문 착오"
+          title={header.description || undefined}
+          onChange={(event) => { const { value } = event.currentTarget; setHeader((current) => ({ ...current, description: value })); }} />
+      </Box>
+    </Box>
+  );
+
+  const newTable = (
+    <table className={own.linesTable} style={{ width: '100%', minWidth: 1430 }}>
+      <colgroup>
+        <col style={{ width: 36 }} /><col style={{ width: 58 }} /><col style={{ width: 140 }} /><col style={{ width: 76 }} /><col style={{ width: 56 }} />
+        <col style={{ width: 120 }} /><col style={{ width: 64 }} /><col style={{ width: 80 }} /><col style={{ width: 64 }} /><col style={{ width: 80 }} />
+        <col style={{ width: 72 }} /><col style={{ width: 86 }} /><col style={{ width: 78 }} /><col style={{ width: 96 }} />
+        <col style={{ width: 84 }} /><col style={{ width: 100 }} /><col style={{ width: 80 }} /><col style={{ width: 64 }} /><col style={{ width: 120 }} />
+      </colgroup>
+      <thead>
+        <tr>
+          <th rowSpan={2} className={own.center}><input type="checkbox" className={own.checkbox} aria-label="전체 선택" checked={allChecked} disabled={!lines.length}
+            onChange={(event) => setChecked(event.currentTarget.checked ? lines.map((line) => line.lineno) : [])} /></th>
+          <th rowSpan={2}>원순번</th><th rowSpan={2}>품명</th><th rowSpan={2}>강종</th><th rowSpan={2}>표면</th><th rowSpan={2}>규격</th>
+          <th colSpan={2} className={own.group}>{config.orgQty}</th>
+          <th colSpan={2} className={own.group}>반품 가능</th>
+          <th colSpan={2} className={own.group}>반품할 양 *</th>
+          <th rowSpan={2}>단가</th><th rowSpan={2}>공급가(예상)</th><th rowSpan={2}>부가세</th><th rowSpan={2}>합계</th><th rowSpan={2}>창고</th>
+          <th rowSpan={2}>단가기준</th><th rowSpan={2}>비고</th>
+        </tr>
+        <tr><th>수량</th><th>중량</th><th>수량</th><th>중량</th><th>수량</th><th>중량</th></tr>
+      </thead>
+      <tbody>
+        {computed.map(({ line, error, supply, vat }) => {
+          const { qty: maxQty, weight: maxWeight } = returnableOf(line);
+          return (
+            <tr key={line.lineno} className={checked.includes(line.lineno) ? own.selected : ''} title={error || undefined}>
+              <td className={own.center}><input type="checkbox" className={own.checkbox} aria-label={`${line.lineno}행 선택`} checked={checked.includes(line.lineno)}
+                onChange={(event) => { const on = event.currentTarget.checked; setChecked((current) => (on ? [...current, line.lineno] : current.filter((no) => no !== line.lineno))); }} /></td>
+              <td className={own.center}>{line.lineno}</td>
+              <td title={line.itemname}>{line.itemname}{line.productname ? <span className={own.muted}> · {line.productname}</span> : null}</td>
+              <td>{line.materialname}</td><td>{line.surfacename}</td><td title={spec(line)}>{spec(line)}</td>
+              <td className={own.num}>{formatNumber(line.qty)}</td><td className={own.num}>{formatNumber(line.weight)}</td>
+              <td className={own.num}>{formatNumber(maxQty)}</td><td className={own.num}>{formatNumber(maxWeight)}</td>
+              <td className={own.inputCol}><input className={`${own.cellInput} ${error ? own.invalid : ''}`} inputMode="decimal" aria-label={`${line.lineno}행 반품 수량`}
+                value={line.input_qty} disabled={saving} onChange={(event) => changeLine(line.lineno, 'input_qty', event.currentTarget.value)} /></td>
+              <td className={own.inputCol}><input className={`${own.cellInput} ${error ? own.invalid : ''}`} inputMode="decimal" aria-label={`${line.lineno}행 반품 중량`}
+                value={line.input_weight} disabled={saving} onChange={(event) => changeLine(line.lineno, 'input_weight', event.currentTarget.value)} /></td>
+              <td className={own.num}>{formatAmount(line.unitprice)}</td>
+              <td className={own.num}>{error ? '' : formatAmount(supply)}</td>
+              <td className={own.num}>{error ? '' : formatAmount(vat)}</td>
+              <td className={own.num}>{error ? '' : formatAmount(supply + vat)}</td>
+              <td title={line.warehousecodename}>{line.warehousecodename}</td>
+              <td>{line.unit_name || line.unit}</td>
+              <td className={own.inputCol}><input className={`${own.cellInput} ${own.text}`} aria-label={`${line.lineno}행 비고`} maxLength={500}
+                value={line.input_description} disabled={saving} onChange={(event) => changeLine(line.lineno, 'input_description', event.currentTarget.value)} /></td>
+            </tr>
+          );
+        })}
+      </tbody>
+      {lines.length > 0 && <tfoot><tr>
+        <td colSpan={10}>합계 {lines.length}줄</td>
+        <td className={own.num}>{formatNumber(totals.qty)}</td><td className={own.num}>{formatNumber(totals.weight)}</td><td />
+        <td className={own.num}>{formatAmount(totals.supply)}</td><td className={own.num}>{formatAmount(totals.vat)}</td>
+        <td className={own.num}>{formatAmount(totals.supply + totals.vat)}</td><td colSpan={3} />
+      </tr></tfoot>}
+    </table>
+  );
+
+  const savedTable = (
+    <table className={own.linesTable} style={{ width: '100%', minWidth: 1180 }}>
+      <colgroup>
+        <col style={{ width: 40 }} /><col style={{ width: 56 }} /><col style={{ width: 140 }} /><col style={{ width: 76 }} /><col style={{ width: 56 }} />
+        <col style={{ width: 120 }} /><col style={{ width: 70 }} /><col style={{ width: 78 }} /><col style={{ width: 76 }} /><col style={{ width: 96 }} />
+        <col style={{ width: 84 }} /><col style={{ width: 100 }} /><col style={{ width: 96 }} /><col style={{ width: 80 }} /><col style={{ width: 64 }} /><col style={{ width: 110 }} />
+      </colgroup>
+      <thead><tr>
+        <th>No.</th><th>원순번</th><th>품명</th><th>강종</th><th>표면</th><th>규격</th><th>반품 수량</th><th>반품 중량</th><th>단가</th>
+        <th>공급가</th><th>부가세</th><th>합계금액</th><th title={kind === 'inbound' ? '재고에서 빠진 원가 (매입 기타비용 몫 포함)' : '원래 재고로 되돌아온 원가'}>{kind === 'inbound' ? '빠진 원가' : '되돌린 원가'}</th>
+        <th>창고</th><th>단가기준</th><th>비고</th>
+      </tr></thead>
+      <tbody>
+        {(saved?.items || []).map((item) => (
+          <tr key={item.lineno}>
+            <td className={own.center}>{item.lineno}</td><td className={own.center}>{item.orglineno}</td>
+            <td title={item.itemname}>{item.itemname}{item.productname ? <span className={own.muted}> · {item.productname}</span> : null}</td>
+            <td>{item.materialname}</td><td>{item.surfacename}</td><td title={spec(item)}>{spec(item)}</td>
+            <td className={own.num}>{formatNumber(item.qty)}</td><td className={own.num}>{formatNumber(item.weight)}</td>
+            <td className={own.num}>{formatAmount(item.unitprice)}</td><td className={own.num}>{formatAmount(item.supplyamt)}</td>
+            <td className={own.num}>{formatAmount(item.vat)}</td><td className={own.num}>{formatAmount(item.unitamt)}</td>
+            <td className={own.num} title={Number(item.expamt) ? `그중 매입 부대비 ${formatAmount(item.expamt)}원` : undefined}>{formatAmount(item.costamt)}</td>
+            <td title={item.warehousecodename}>{item.warehousecodename}</td><td>{item.unit}</td>
+            <td title={item.description || ''}>{item.description}</td>
+          </tr>
+        ))}
+      </tbody>
+      {(saved?.items || []).length > 0 && <tfoot><tr>
+        <td colSpan={6}>합계 {saved.items.length}줄</td>
+        <td className={own.num}>{formatNumber(totals.qty)}</td><td className={own.num}>{formatNumber(totals.weight)}</td><td />
+        <td className={own.num}>{formatAmount(totals.supply)}</td><td className={own.num}>{formatAmount(totals.vat)}</td>
+        <td className={own.num}>{formatAmount(totals.supply + totals.vat)}</td><td className={own.num}>{formatAmount(totals.cost)}</td><td colSpan={3} />
+      </tr></tfoot>}
+    </table>
+  );
+
+  const editorPanel = (
+    <Box className={classes.workspace}>
+      <Paper className={`${sharedClasses.panel} ${codeClasses.codePanel} ${classes.editorPanel}`} withBorder>
+        <Group className={codeClasses.codeHeader} justify="space-between" align="center" wrap="wrap" gap="sm">
+          <Group gap={9} align="center">
+            <Text className={classes.sectionTitle} fw={700}>{config.detailTitle}</Text>
+            {isNew ? <Badge color="gray" variant="light">신규</Badge> : <Badge color="gray" variant="light">{saved?.receiptno}</Badge>}
+            {isNew && lines.length > 0 && <Badge color="gray" variant="light">{lines.length}줄</Badge>}
+          </Group>
+          {isNew
+            ? <span className={own.statusText}>{config.effect}</span>
+            : <span className={lockText ? own.statusLock : own.statusText}>{lockText || '저장됨 · 수정 불가 (잘못 넣었으면 삭제 후 다시 등록)'}</span>}
+        </Group>
+        {headerFields}
+        <Box className={own.linesWrap}>
+          {detailLoading ? <Box className={classes.receiptLoading}><Loader size="sm" color="red" /></Box>
+            : isNew ? (lines.length ? newTable : <Box className={own.emptyLines}>{config.newHint}<br />원전표를 불러오면 줄마다 반품 가능한 양이 채워지고, 반품할 수량 · 중량만 고치면 됩니다.</Box>)
+              : savedTable}
+        </Box>
+        <Box className={own.linesFooter}>
+          {isNew && firstError
+            ? <span className={own.statusLock}>{`${firstError.line.lineno}행 ${firstError.line.itemname || ''}: ${firstError.error}`}</span>
+            : <span className={own.hint} title={isNew ? '공급가 · 부가세 = 원 줄 금액 × 반품 비율 (마지막 반품은 남은 금액 전부). 저장할 때 서버가 같은 규칙으로 확정합니다.' : undefined}>{isNew ? '금액은 미리보기 · 저장할 때 확정됩니다'
+              : `${dateTimeText(saved?.created_at)} · ${saved?.created_by || ''} 등록`}</span>}
+          <span>공급가 <strong>{formatAmount(totals.supply)}</strong> · 부가세 <strong>{formatAmount(totals.vat)}</strong> · 합계 <strong>{formatAmount(totals.supply + totals.vat)}</strong>원</span>
+        </Box>
+      </Paper>
+    </Box>
+  );
+
+  const filterSidebar = (
+    <Paper component="aside" className={`${classes.receiptFilterSidebar} ${outboundClasses.outboundFilterSidebar}`} withBorder>
+      <Group className={classes.receiptFilterHeader} justify="space-between" align="center">
+        <Text fw={700}>조회조건</Text>
+        <ActionIcon variant="subtle" color="gray" aria-label="조회조건 닫기" onClick={() => setFilterOpen(false)}><IconX size={16} /></ActionIcon>
+      </Group>
+      <Stack gap="sm" className={classes.receiptFilterFields}>
+        <Box>
+          <Text size="xs" fw={700} mb={5}>반품기간</Text>
+          <Stack gap={6}>
+            <ErpDateInput type="date" aria-label="반품기간 시작일" value={filterInputs.date_from}
+              onChange={(event) => { const { value } = event.currentTarget; setFilterInputs((current) => ({ ...current, date_from: value })); }} />
+            <ErpDateInput type="date" aria-label="반품기간 종료일" value={filterInputs.date_to}
+              onChange={(event) => { const { value } = event.currentTarget; setFilterInputs((current) => ({ ...current, date_to: value })); }} />
+          </Stack>
+        </Box>
+        <TextInput label="검색어" placeholder={`반품번호 · 원전표 · ${config.party}`} value={filterInputs.q}
+          onChange={(event) => { const { value } = event.currentTarget; setFilterInputs((current) => ({ ...current, q: value })); }}
+          onKeyDown={(event) => { if (event.key === 'Enter') runSearch(); }} />
+      </Stack>
+      <Box className={outboundClasses.outboundStockLookup}>
+        <Text fw={700} size="sm">원전표 불러오기</Text>
+        <Text size="xs" c="dimmed">{config.lookupHint}</Text>
+        <Button fullWidth color="red" leftSection={<IconFileImport size={15} />} onClick={openPicker} disabled={saving}>
+          원전표 불러오기
+        </Button>
+      </Box>
+    </Paper>
+  );
+
+  return (
+    <Box className={`${sharedClasses.pageShell} ${classes.page} ${simpleTheme.simple}`}>
+      <Box component="nav" aria-label="현재 위치" className={classes.pageBreadcrumb}>
+        <Group className={classes.breadcrumbTrail} gap={7}>
+          <Text component="span" className={classes.breadcrumbParent}>{config.menu}</Text>
+          <Text component="span" className={classes.breadcrumbChevron}>›</Text>
+          <Text component="span" className={classes.breadcrumbCurrent}>{config.title}</Text>
+        </Group>
+        {!filterOpen && <Button className={classes.receiptFilterToggle} variant="subtle" size="xs" leftSection={<IconFilter size={15} />} onClick={() => setFilterOpen(true)}>조회조건</Button>}
+      </Box>
+      <Box className={`${classes.inboundWorkspace} ${!filterOpen ? classes.inboundWorkspaceExpanded : ''}`}>
+        <Box className={classes.inboundPrimaryColumn}>
+          {listPanel}
+          {editorPanel}
+        </Box>
+        {filterOpen && filterSidebar}
+      </Box>
+
+      <ReturnOriginalPicker opened={pickerOpen} config={config} onClose={() => setPickerOpen(false)} onApply={applyOriginal}
+        currentNo={header.orgreceiptno} />
+      <ConfirmDeleteModal opened={deleteOpen} onClose={() => { setDeleteOpen(false); setDeleteBlocked(''); }} onConfirm={confirmDelete} loading={saving}
+        blocked={deleteBlocked} title={`${config.title} 전표를 삭제할까요?`} target={saved?.receiptno}
+        message={config.kind === 'inbound' ? '반품한 재고가 원래 매입 재고로 돌아오고 미지급금이 다시 늘어나며' : '되돌렸던 재고가 다시 빠지고 미수금이 다시 늘어나며'}
+        note="삭제한 반품은 복구할 수 없습니다." />
+    </Box>
+  );
+}

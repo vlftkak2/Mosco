@@ -131,3 +131,30 @@ def test_guides_have_no_sensitive_topics():
         text = guide["summary"] + guide["detail"]
         assert "급여" not in text and "휴가" not in text and "연차" not in text, menuid
     assert not {"PAYROLL", "PAYROLL_MY", "PAYROLL_LEDGER", "USER_MANAGEMENT", "EAPPROVAL_LEAVE"} & set(GUIDES)
+
+
+def test_return_documents_and_stock_direction(api):
+    """반품 전표: 메뉴권한별 전표 종류 + 수불 방향 (매입반품 = 나감, 매출반품 = 들어옴)."""
+    from helpers import create_inbound, create_outbound, inbound_line, ok, outbound_line
+
+    user = _user({"INBOUND_RETURN"})
+    specs = {t["name"]: t for t in tools.openai_tools(tools.tools_for(user), user)}
+    assert specs["document_search"]["parameters"]["properties"]["kind"]["enum"] == ["inbound_return"]
+    assert "권한이 없어" in tools.run_tool(user, "document_detail", {"kind": "outbound_return", "receiptno": "RO1"})["error"]
+
+    inno, (key,) = create_inbound(api, "2026-11-02", lines=[inbound_line(itemname="테스트시트", qty="10", weight="1000")])
+    outno = create_outbound(api, "2026-11-05", [outbound_line(key, 4, 400)])
+    back = ok(api.post("/api/outbound-return/receipts", json={"receptdate": "2026-11-06", "orgreceiptno": outno,
+                                                              "items": [{"orglineno": 1, "qty": "1", "weight": "100"}]}))["receiptno"]
+    t01 = {"companyid": "T01", "authority": "USER", "menuids": frozenset({"STOCK_HISTORY", "OUTBOUND_RETURN"}), "email": "chat@test.local"}
+    moved = tools.run_tool(t01, "stock_movement_summary", {"date_from": "2026-11-01", "date_to": "2026-11-30", "group_by": "month",
+                                                  "item_search": None, "warehouse_search": None, "thickness": None,
+                                                  "width": None, "length": None})
+    assert "groups" in moved, moved
+    month = next(g for g in moved["groups"] if g["month"] == "2026-11")
+    assert (month["in_weight"], month["out_weight"]) == (1100, 400), month   # 매입 1000 + 매출반품 100 / 매출 400
+    found = tools.run_tool(t01, "document_detail", {"kind": "outbound_return", "receiptno": back})
+    assert found["header"]["orgreceiptno"] == outno and found["items"][0]["weight"] == 100
+    ok(api.delete(f"/api/outbound-return/receipts/{back}"))
+    ok(api.delete(f"/api/outbound-register/receipts/{outno}"))
+    ok(api.delete(f"/api/inbound-register/receipts/{inno}"))

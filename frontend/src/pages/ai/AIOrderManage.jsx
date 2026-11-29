@@ -200,7 +200,7 @@ const prefetchOrderDetail = (orderid) => {
   if (!orderid || orderid === DRAFT_ID || detailCache().has(orderid) || detailInflight.has(orderid)) return;
   fetchOrderDetail(orderid).catch(() => { /* 누를 때 다시 받는다 */ });
 };
-const PREFETCH_DETAIL_COUNT = 10;
+const PREFETCH_DETAIL_COUNT = 4;   // 많이 받으면 사용자가 바로 누른 상세가 그 뒤에 줄을 선다 (나머지는 행에 마우스를 올릴 때 받음)
 const buildItemDrafts = (orderid, detail) => (detail?.header?.orderid === orderid && Array.isArray(detail.items)
   ? detail.items.map((item, index) => ({ ...toItemDraft(item), _rowKey: item.lineno ? `saved-${orderid}-${item.lineno}` : `draft-${index}` }))
   : []);

@@ -47,15 +47,17 @@ RULES: list[tuple[str, str]] = [
                                                   WHEN 'TRANSFER' THEN 'MOVE_IN' WHEN 'PROCESS' THEN 'PROCESS_IN' END)"""),
     ("every IN/ST ledger row created a lot",
      """SELECT i.iniotype, i.iniokind, i.receiptno, i.lineno FROM iniop01t i
-        WHERE i.companyid = %(c)s AND i.iniotype IN ('IN', 'ST')
+        WHERE i.companyid = %(c)s AND i.iniotype IN ('IN', 'ST') AND i.iniokind <> 'SAL_RET'
           AND NOT EXISTS (SELECT 1 FROM currentstock01t s WHERE s.companyid = i.companyid AND s.sourceno = i.receiptno
                           AND s.sourceline = i.lineno AND s.sourcetype = CASE WHEN i.iniotype = 'ST' THEN 'OPENING' ELSE 'INBOUND' END)"""),
-    ("lot consumption == outbound + transfer + process usage",
+    ("lot consumption == outbound + transfer + process + purchase return - sales return",
      """WITH used AS (
             SELECT stocksourcetype t, stocksourceno n, stocksourceline l, qty, weight FROM outbound02t WHERE companyid = %(c)s
             UNION ALL SELECT stocksourcetype, stocksourceno, stocksourceline, qty, weight FROM inoutmove02t WHERE companyid = %(c)s
             UNION ALL SELECT stocksourcetype, stocksourceno, stocksourceline, qty, weight FROM process02t
                       WHERE companyid = %(c)s AND linetype = 'SOURCE'
+            UNION ALL SELECT stocksourcetype, stocksourceno, stocksourceline, qty, weight FROM inboundreturn02t WHERE companyid = %(c)s
+            UNION ALL SELECT stocksourcetype, stocksourceno, stocksourceline, -qty, -weight FROM outboundreturn02t WHERE companyid = %(c)s
         ), u AS (SELECT t, n, l, SUM(qty) qty, SUM(weight) weight FROM used GROUP BY 1, 2, 3)
         SELECT s.sourcetype, s.sourceno, s.sourceline, s.originalqty - s.qty AS consumed_qty, COALESCE(u.qty, 0) AS used_qty,
                s.originalweight - s.weight AS consumed_weight, COALESCE(u.weight, 0) AS used_weight
@@ -101,7 +103,78 @@ RULES: list[tuple[str, str]] = [
                  AND d.lineno = i.lineno AND d.linetype = 'SOURCE'))
          OR (i.iniokind = 'PROCESS_IN' AND EXISTS (SELECT 1 FROM process02t d WHERE d.companyid = i.companyid AND d.processno = i.receiptno
                  AND d.lineno = i.lineno AND d.linetype = 'PRODUCT'))
+         OR (i.iniokind = 'PUR_RET' AND i.iniotype = 'OUT' AND EXISTS (SELECT 1 FROM inboundreturn02t d WHERE d.companyid = i.companyid
+                 AND d.receiptno = i.receiptno AND d.lineno = i.lineno))
+         OR (i.iniokind = 'SAL_RET' AND i.iniotype = 'IN' AND EXISTS (SELECT 1 FROM outboundreturn02t d WHERE d.companyid = i.companyid
+                 AND d.receiptno = i.receiptno AND d.lineno = i.lineno))
         )"""),
+    # ── returns ──────────────────────────────────────────────────────────────
+    ("return line == ledger PUR_RET / SAL_RET row (qty/weight/amounts/date/customer/lot warehouse)",
+     """SELECT 'purchase return' k, d.receiptno, d.lineno, d.qty, i.qty lq, d.weight, i.weight lw, d.supplyamt, i.supplyamt ls
+        FROM inboundreturn02t d JOIN inboundreturn01t h ON h.companyid = d.companyid AND h.receiptno = d.receiptno
+        JOIN currentstock01t s ON s.companyid = d.companyid AND s.sourcetype = d.stocksourcetype AND s.sourceno = d.stocksourceno
+             AND s.sourceline = d.stocksourceline
+        LEFT JOIN iniop01t i ON i.companyid = d.companyid AND i.iniotype = 'OUT' AND i.iniokind = 'PUR_RET'
+             AND i.receiptno = d.receiptno AND i.lineno = d.lineno
+        WHERE d.companyid = %(c)s AND (i.companyid IS NULL OR i.qty <> d.qty OR i.weight <> d.weight
+              OR i.supplyamt IS DISTINCT FROM d.supplyamt OR i.vat IS DISTINCT FROM d.vat OR i.unitamt IS DISTINCT FROM d.unitamt
+              OR i.iniodate <> h.receptdate OR i.itemcode <> d.itemcode OR i.customcode IS DISTINCT FROM h.customcode
+              OR i.warehousecode <> s.warehousecode)
+        UNION ALL
+        SELECT 'sales return', d.receiptno, d.lineno, d.qty, i.qty, d.weight, i.weight, d.supplyamt, i.supplyamt
+        FROM outboundreturn02t d JOIN outboundreturn01t h ON h.companyid = d.companyid AND h.receiptno = d.receiptno
+        JOIN currentstock01t s ON s.companyid = d.companyid AND s.sourcetype = d.stocksourcetype AND s.sourceno = d.stocksourceno
+             AND s.sourceline = d.stocksourceline
+        LEFT JOIN iniop01t i ON i.companyid = d.companyid AND i.iniotype = 'IN' AND i.iniokind = 'SAL_RET'
+             AND i.receiptno = d.receiptno AND i.lineno = d.lineno
+        WHERE d.companyid = %(c)s AND (i.companyid IS NULL OR i.qty <> d.qty OR i.weight <> d.weight
+              OR i.supplyamt IS DISTINCT FROM d.supplyamt OR i.vat IS DISTINCT FROM d.vat OR i.unitamt IS DISTINCT FROM d.unitamt
+              OR i.iniodate <> h.receptdate OR i.itemcode <> d.itemcode OR i.customcode IS DISTINCT FROM h.customcode
+              OR i.warehousecode <> s.warehousecode)"""),
+    ("return matches its original document (same customer, same lot, date not before, item copied)",
+     """SELECT 'purchase return' k, d.receiptno, d.lineno, d.orgreceiptno, d.orglineno FROM inboundreturn02t d
+        JOIN inboundreturn01t h ON h.companyid = d.companyid AND h.receiptno = d.receiptno
+        JOIN inbound01t oh ON oh.companyid = d.companyid AND oh.receiptno = d.orgreceiptno
+        JOIN inbound02t o ON o.companyid = d.companyid AND o.receiptno = d.orgreceiptno AND o.lineno = d.orglineno
+        WHERE d.companyid = %(c)s AND (h.orgreceiptno <> d.orgreceiptno OR h.customcode <> oh.customcode OR h.receptdate < oh.receptdate
+              OR d.stocksourcetype <> 'INBOUND' OR d.stocksourceno <> d.orgreceiptno OR d.stocksourceline <> d.orglineno
+              OR d.itemcode <> o.itemcode OR d.unitprice <> o.unitprice)
+        UNION ALL
+        SELECT 'sales return', d.receiptno, d.lineno, d.orgreceiptno, d.orglineno FROM outboundreturn02t d
+        JOIN outboundreturn01t h ON h.companyid = d.companyid AND h.receiptno = d.receiptno
+        JOIN outbound01t oh ON oh.companyid = d.companyid AND oh.receiptno = d.orgreceiptno
+        JOIN outbound02t o ON o.companyid = d.companyid AND o.receiptno = d.orgreceiptno AND o.lineno = d.orglineno
+        WHERE d.companyid = %(c)s AND (h.orgreceiptno <> d.orgreceiptno OR h.customcode <> oh.customcode OR h.receptdate < oh.receptdate
+              OR d.stocksourcetype <> o.stocksourcetype OR d.stocksourceno <> o.stocksourceno OR d.stocksourceline <> o.stocksourceline
+              OR d.itemcode <> o.itemcode OR d.unitprice <> o.unitprice)"""),
+    ("returned total within the original line (qty/weight/supply/vat/cost)",
+     """SELECT 'purchase return' k, o.receiptno, o.lineno, o.qty, SUM(d.qty) rq, o.weight, SUM(d.weight) rw, o.supplyamt, SUM(d.supplyamt) rs
+        FROM inboundreturn02t d JOIN inbound02t o ON o.companyid = d.companyid AND o.receiptno = d.orgreceiptno AND o.lineno = d.orglineno
+        WHERE d.companyid = %(c)s GROUP BY o.receiptno, o.lineno, o.qty, o.weight, o.supplyamt, o.vat
+        HAVING SUM(d.qty) > o.qty OR SUM(d.weight) > o.weight OR SUM(d.supplyamt) > o.supplyamt OR SUM(d.vat) > o.vat
+            OR ((SUM(d.qty) = o.qty) <> (SUM(d.weight) = o.weight))
+            OR (SUM(d.qty) = o.qty AND (SUM(d.supplyamt) <> o.supplyamt OR SUM(d.vat) <> o.vat))
+        UNION ALL
+        SELECT 'sales return', o.receiptno, o.lineno, o.qty, SUM(d.qty), o.weight, SUM(d.weight), o.supplyamt, SUM(d.supplyamt)
+        FROM outboundreturn02t d JOIN outbound02t o ON o.companyid = d.companyid AND o.receiptno = d.orgreceiptno AND o.lineno = d.orglineno
+        JOIN iniop01t so ON so.companyid = o.companyid AND so.iniotype = 'OUT' AND so.receiptno = o.receiptno AND so.lineno = o.lineno
+        JOIN iniop01t ri ON ri.companyid = d.companyid AND ri.iniotype = 'IN' AND ri.iniokind = 'SAL_RET' AND ri.receiptno = d.receiptno
+             AND ri.lineno = d.lineno
+        WHERE d.companyid = %(c)s GROUP BY o.receiptno, o.lineno, o.qty, o.weight, o.supplyamt, o.vat, so.costamt, so.expamt, so.feeamt
+        HAVING SUM(d.qty) > o.qty OR SUM(d.weight) > o.weight OR SUM(d.supplyamt) > o.supplyamt OR SUM(d.vat) > o.vat
+            OR SUM(ri.costamt) > so.costamt OR SUM(ri.expamt) > so.expamt OR SUM(ri.feeamt) > so.feeamt
+            OR ((SUM(d.qty) = o.qty) <> (SUM(d.weight) = o.weight))
+            OR (SUM(d.qty) = o.qty AND (SUM(d.supplyamt) <> o.supplyamt OR SUM(d.vat) <> o.vat
+                                        OR SUM(ri.costamt) <> so.costamt OR SUM(ri.expamt) <> so.expamt OR SUM(ri.feeamt) <> so.feeamt))"""),
+    ("purchase return only from a lot not used by sales / process / transfer before it",
+     """SELECT d.receiptno, d.lineno, d.stocksourceno, d.stocksourceline FROM inboundreturn02t d
+        WHERE d.companyid = %(c)s AND (
+              EXISTS (SELECT 1 FROM outbound02t o WHERE o.companyid = d.companyid AND o.stocksourcetype = d.stocksourcetype
+                      AND o.stocksourceno = d.stocksourceno AND o.stocksourceline = d.stocksourceline AND o.created_at < d.created_at)
+           OR EXISTS (SELECT 1 FROM process02t p WHERE p.companyid = d.companyid AND p.linetype = 'SOURCE' AND p.stocksourcetype = d.stocksourcetype
+                      AND p.stocksourceno = d.stocksourceno AND p.stocksourceline = d.stocksourceline AND p.createdat < d.created_at)
+           OR EXISTS (SELECT 1 FROM inoutmove02t m WHERE m.companyid = d.companyid AND m.stocksourcetype = d.stocksourcetype
+                      AND m.stocksourceno = d.stocksourceno AND m.stocksourceline = d.stocksourceline AND m.created_at < d.created_at))"""),
     # ── document lines vs ledger rows ─────────────────────────────────────────
     ("inbound line == ledger IN row (qty/weight/amounts/date/item/warehouse)",
      """SELECT d.receiptno, d.lineno, d.qty, i.qty lq, d.weight, i.weight lw, d.supplyamt, i.supplyamt ls, d.unitamt, i.unitamt lu,
@@ -177,7 +250,11 @@ RULES: list[tuple[str, str]] = [
         UNION ALL SELECT 'process w/o product', processno FROM process01t h WHERE companyid = %(c)s
               AND NOT EXISTS (SELECT 1 FROM process02t d WHERE d.companyid = h.companyid AND d.processno = h.processno AND d.linetype = 'PRODUCT')
         UNION ALL SELECT 'receipt/payment header w/o lines', receiptno FROM receiptpayment01t h WHERE companyid = %(c)s
-              AND NOT EXISTS (SELECT 1 FROM receiptpayment02t d WHERE d.companyid = h.companyid AND d.receiptno = h.receiptno)"""),
+              AND NOT EXISTS (SELECT 1 FROM receiptpayment02t d WHERE d.companyid = h.companyid AND d.receiptno = h.receiptno)
+        UNION ALL SELECT 'purchase return header w/o lines', receiptno FROM inboundreturn01t h WHERE companyid = %(c)s
+              AND NOT EXISTS (SELECT 1 FROM inboundreturn02t d WHERE d.companyid = h.companyid AND d.receiptno = h.receiptno)
+        UNION ALL SELECT 'sales return header w/o lines', receiptno FROM outboundreturn01t h WHERE companyid = %(c)s
+              AND NOT EXISTS (SELECT 1 FROM outboundreturn02t d WHERE d.companyid = h.companyid AND d.receiptno = h.receiptno)"""),
     ("detail company name / document customer exists in this company",
      """SELECT 'inbound' k, receiptno, customcode FROM inbound01t h WHERE companyid = %(c)s
               AND NOT EXISTS (SELECT 1 FROM customer01t c WHERE c.companyid = h.companyid AND c.customercode = h.customcode)
@@ -200,7 +277,11 @@ RULES: list[tuple[str, str]] = [
         UNION ALL SELECT 'iniop01t', receiptno, lineno, supplyamt, vat, unitamt FROM iniop01t WHERE companyid = %(c)s
               AND unitamt IS DISTINCT FROM supplyamt + vat AND supplyamt IS NOT NULL
         UNION ALL SELECT 'inbound03t', receiptno, lineno, supplyamt, vat, totalamt FROM inbound03t WHERE companyid = %(c)s AND totalamt <> supplyamt + vat
-        UNION ALL SELECT 'outbound03t', receiptno, lineno, supplyamt, vat, totalamt FROM outbound03t WHERE companyid = %(c)s AND totalamt <> supplyamt + vat"""),
+        UNION ALL SELECT 'outbound03t', receiptno, lineno, supplyamt, vat, totalamt FROM outbound03t WHERE companyid = %(c)s AND totalamt <> supplyamt + vat
+        UNION ALL SELECT 'inboundreturn02t', receiptno, lineno, supplyamt, vat, unitamt FROM inboundreturn02t WHERE companyid = %(c)s
+              AND unitamt <> supplyamt + vat
+        UNION ALL SELECT 'outboundreturn02t', receiptno, lineno, supplyamt, vat, unitamt FROM outboundreturn02t WHERE companyid = %(c)s
+              AND unitamt <> supplyamt + vat"""),
     ("outbound vat == round(supply * 10%)",
      """SELECT receiptno, lineno, supplyamt, vat FROM outbound02t WHERE companyid = %(c)s AND vat <> ROUND(supplyamt * 0.1, 2)"""),
     ("receipt/payment line total == cash + instrument + bank + card; instrument rows consistent",
@@ -235,11 +316,14 @@ RULES += [
                    (SELECT COALESCE(SUM(supplyamt), 0) FROM process02t WHERE companyid = %(c)s AND linetype = 'PRODUCT') AS fee
         ), outgoing AS (
             SELECT (SELECT COALESCE(SUM(costamt), 0) FROM currentstock01t WHERE companyid = %(c)s)
-                 + (SELECT COALESCE(SUM(costamt), 0) FROM iniop01t WHERE companyid = %(c)s AND iniokind = 'OUT') AS cost,
+                 + (SELECT COALESCE(SUM(CASE WHEN iniokind = 'SAL_RET' THEN -costamt ELSE costamt END), 0) FROM iniop01t
+                    WHERE companyid = %(c)s AND iniokind IN ('OUT', 'PUR_RET', 'SAL_RET')) AS cost,
                    (SELECT COALESCE(SUM(expamt), 0) FROM currentstock01t WHERE companyid = %(c)s)
-                 + (SELECT COALESCE(SUM(expamt), 0) FROM iniop01t WHERE companyid = %(c)s AND iniokind = 'OUT') AS exp,
+                 + (SELECT COALESCE(SUM(CASE WHEN iniokind = 'SAL_RET' THEN -expamt ELSE expamt END), 0) FROM iniop01t
+                    WHERE companyid = %(c)s AND iniokind IN ('OUT', 'PUR_RET', 'SAL_RET')) AS exp,
                    (SELECT COALESCE(SUM(feeamt), 0) FROM currentstock01t WHERE companyid = %(c)s)
-                 + (SELECT COALESCE(SUM(feeamt), 0) FROM iniop01t WHERE companyid = %(c)s AND iniokind = 'OUT') AS fee
+                 + (SELECT COALESCE(SUM(CASE WHEN iniokind = 'SAL_RET' THEN -feeamt ELSE feeamt END), 0) FROM iniop01t
+                    WHERE companyid = %(c)s AND iniokind IN ('OUT', 'PUR_RET', 'SAL_RET')) AS fee
         )
         SELECT i.cost AS cost_in, o.cost AS cost_out, i.exp AS exp_in, o.exp AS exp_out, i.fee AS fee_in, o.fee AS fee_out
         FROM incoming i, outgoing o WHERE i.cost <> o.cost OR i.exp <> o.exp OR i.fee <> o.fee"""),
@@ -258,11 +342,18 @@ def _gross_profit_violations(companyid: str) -> list[str]:
     total = result["total"]
     with db.connect() as connection, connection.cursor() as cursor:
         cursor.execute(
-            """SELECT (SELECT COALESCE(SUM(supplyamt), 0) FROM outbound02t WHERE companyid = %(c)s),
-                      (SELECT COALESCE(SUM(costamt), 0) FROM iniop01t WHERE companyid = %(c)s AND iniokind = 'OUT'),
+            # 매출반품 = 반품한 달 매출 − · 매출원가 −(되돌린 원가), 매입반품 = 빠진 재고원가 − 돌려받은 공급가 (부대비용 몫 손실)
+            """SELECT (SELECT COALESCE(SUM(supplyamt), 0) FROM outbound02t WHERE companyid = %(c)s)
+                    - (SELECT COALESCE(SUM(supplyamt), 0) FROM outboundreturn02t WHERE companyid = %(c)s),
+                      (SELECT COALESCE(SUM(costamt), 0) FROM iniop01t WHERE companyid = %(c)s AND iniokind = 'OUT')
+                    - (SELECT COALESCE(SUM(costamt), 0) FROM iniop01t WHERE companyid = %(c)s AND iniokind = 'SAL_RET')
+                    + (SELECT COALESCE(SUM(costamt), 0) FROM iniop01t WHERE companyid = %(c)s AND iniokind = 'PUR_RET')
+                    - (SELECT COALESCE(SUM(supplyamt), 0) FROM inboundreturn02t WHERE companyid = %(c)s),
                       (SELECT COALESCE(SUM(supplyamt), 0) FROM outbound03t WHERE companyid = %(c)s AND purchaseyn = 'Y'),
                       (SELECT COALESCE(SUM(supplyamt), 0) FROM outbound03t WHERE companyid = %(c)s AND purchaseyn <> 'Y'),
-                      (SELECT COUNT(*) FROM outbound02t WHERE companyid = %(c)s)""",
+                      (SELECT COUNT(*) FROM outbound02t WHERE companyid = %(c)s)
+                    + (SELECT COUNT(*) FROM outboundreturn02t WHERE companyid = %(c)s)
+                    + (SELECT COUNT(*) FROM inboundreturn02t WHERE companyid = %(c)s)""",
             {"c": companyid},
         )
         sales, cost, minus, plus, lines = cursor.fetchone()
@@ -298,6 +389,10 @@ WITH moves AS (
                      CASE WHEN h.transactiontype = 'PAYMENT' THEN d.instrumentamt ELSE 0 END
               FROM receiptpayment02t d JOIN receiptpayment01t h USING (companyid, receiptno)
               WHERE d.companyid = %(c)s AND d.instrumentstatus = 'DISHONORED' AND d.processdate IS NOT NULL AND d.instrumentamt > 0
+    UNION ALL SELECT h.customcode, -d.supplyamt, 0 FROM outboundreturn02t d JOIN outboundreturn01t h USING (companyid, receiptno)
+              WHERE d.companyid = %(c)s
+    UNION ALL SELECT h.customcode, 0, -d.supplyamt FROM inboundreturn02t d JOIN inboundreturn01t h USING (companyid, receiptno)
+              WHERE d.companyid = %(c)s
     UNION ALL SELECT customercode, openingreceivable, openingpayable FROM customer01t WHERE companyid = %(c)s
 )
 SELECT code, SUM(recv) recv, SUM(pay) pay FROM moves GROUP BY code

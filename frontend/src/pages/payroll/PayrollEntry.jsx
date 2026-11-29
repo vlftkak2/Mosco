@@ -3,7 +3,7 @@
 // 위: 월 이동 · 지급일 · 단계 · 월 동작(전월 불러오기 · 마감) + 그달 합계
 // 왼쪽: 직원 목록(전체 · 미입력 · 입력완료) / 오른쪽: 선택한 직원 지급 | 공제, 아래 고정 줄에 실지급액 · 저장
 // [목록 입력]: 표에서 여러 명 금액을 엑셀처럼 바로 입력(Enter · ↑↓ 로 위아래 이동) → [일괄 저장] 한 번
-// [지급항목 설정]: 회사가 쓰는 지급항목만 보이게
+// 지급항목: 메뉴 '지급항목 설정'에서 정한 항목만 입력칸으로 보인다. 삭제된 항목도 금액이 있는 급여에서는 그대로 보인다.
 // 버튼 색: 저장(주 동작) 빨강 · 월 동작(전월 불러오기 · 마감) 남색 · 삭제 · 마감취소 · 이전/다음 회색
 // 서버: backend/services/payroll/Payroll.py (자기 회사 급여만)
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -17,21 +17,24 @@ import ErpDateInput from '../../components/common/ErpDateInput';
 import { ColumnResizeHandle, pickerClasses, useResizableColumns } from '../../components/common/PickerModal';
 import { apiErrorMessage } from '../../utils/apiError';
 import { useUnsavedChanges } from '../../utils/dirtyRegistry';
-import { ItemSettingsModal } from './PayrollTools';
 import sharedClasses from '../../styles/pages/ManagementShared.module.css';
 import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import classes from '../../styles/pages/User.module.css';
 import pc from '../../styles/pages/Payroll.module.css';
 import dk from '../../styles/components/DashboardKit.module.css';   // 지급일 칸: 대시보드 조회기간 칸과 같은 모양
 import {
-  DED_ITEMS, PAY_ITEMS, authConfig, defaultPaydate, kstToday, sumOf, won, ymLabel,
+  DED_ITEMS, authConfig, defaultPaydate, kstToday, payItemsFrom, shownPayItems, sumOf, won, ymLabel,
 } from './payrollCommon';
 
 const EMPTY_SLIP = {
   base_monthly: 0, family_cnt: 1, child_cnt: 0, tax_rate: 100, bankname: '', accountno: '', remark: '',
-  ...Object.fromEntries([...PAY_ITEMS, ...DED_ITEMS].map((item) => [item.key, 0])),
+  ...Object.fromEntries(DED_ITEMS.map((item) => [item.key, 0])),
 };
-const toDraft = (item) => Object.fromEntries(Object.keys(EMPTY_SLIP).map((key) => [key, item?.[key] ?? EMPTY_SLIP[key]]));
+// 입력 중인 급여: 기본 칸 + 회사 지급항목(삭제된 항목 포함 — 남은 금액을 지우지 않게) 칸
+const toDraft = (item, payItems) => ({
+  ...Object.fromEntries(Object.keys(EMPTY_SLIP).map((key) => [key, item?.[key] ?? EMPTY_SLIP[key]])),
+  ...Object.fromEntries(payItems.map((i) => [i.key, item?.[i.key] ?? 0])),
+});
 const isEntered = (item) => item.pay_total > 0;   // 지급액이 있으면 입력완료
 const FILTERS = [{ key: 'all', label: '전체' }, { key: 'todo', label: '미입력' }, { key: 'done', label: '입력완료' }];
 const STEPS = ['급여 만들기', '입력 · 확인', '마감'];
@@ -100,7 +103,6 @@ export default function PayrollEntry() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [view, setView] = useState('detail');      // detail 상세 입력 · grid 목록 입력
   const [gridEdits, setGridEdits] = useState({});  // 목록 입력에서 바꾼 직원: { email: 급여 }
-  const [itemsOpen, setItemsOpen] = useState(false);   // 지급항목 설정 창
   const gridTimers = useRef({});
   const loadSeq = useRef(0);
   const calcSeq = useRef(0);
@@ -122,9 +124,9 @@ export default function PayrollEntry() {
   const step = !items.length ? 0 : closed ? 2 : 1;
   const gridDirty = Object.keys(gridEdits).length > 0;
   const anyDirty = dirty || gridDirty;
-  // 회사가 쓰는 지급항목 (설정이 없으면 모두) — 이미 금액이 있는 항목은 설정과 상관없이 보인다
-  const enabledKeys = useMemo(() => data?.pay_items || PAY_ITEMS.map((i) => i.key), [data]);
-  const gridPayItems = useMemo(() => PAY_ITEMS.filter((i) => enabledKeys.includes(i.key) || items.some((r) => Number(r[i.key] || 0) !== 0)), [enabledKeys, items]);
+  // 회사 지급항목 (지급항목 설정 메뉴) — 삭제된 항목도 이미 금액이 있으면 보인다
+  const payItems = useMemo(() => payItemsFrom(data?.pay_items), [data]);
+  const gridPayItems = useMemo(() => shownPayItems(payItems, items), [payItems, items]);
   const cols = useResizableColumns(LIST_COLUMNS);
 
   // keepPaydate: 지급일을 골라 달을 옮긴 경우 그 날짜를 그대로 둔다
@@ -140,7 +142,7 @@ export default function PayrollEntry() {
       // 처음 열 때는 첫 직원을 바로 보여 준다
       const keep = result.items.find((item) => item.useremail === keepEmail) || (keepEmail === null ? null : result.items[0]);
       setSelected(keep?.useremail || '');
-      setDraft(keep ? toDraft(keep) : null);
+      setDraft(keep ? toDraft(keep, payItemsFrom(result.pay_items)) : null);
       setNewEmail(null);
       setDirty(false);
       setGridEdits({});
@@ -164,13 +166,13 @@ export default function PayrollEntry() {
   // ── 목록 입력 ──
   const changeView = (next) => {
     if (next === view) return;
-    withLeave(() => { setView(next); setGridEdits({}); setDirty(false); if (current) setDraft(toDraft(current)); });
+    withLeave(() => { setView(next); setGridEdits({}); setDirty(false); if (current) setDraft(toDraft(current, payItems)); });
   };
   const gridRow = (item) => ({ ...item, ...(gridEdits[item.useremail] || {}) });
   const setGridField = (item, key, value) => {
     const email = item.useremail;
     setGridEdits((cur) => {
-      const row = { ...toDraft(item), ...(cur[email] || {}), [key]: value };
+      const row = { ...toDraft(item, payItems), ...(cur[email] || {}), [key]: value };
       // 공제는 직원마다 잠시 뒤 서버 계산 (기타공제는 그대로)
       window.clearTimeout(gridTimers.current[email]);
       gridPending.current.add(email);
@@ -239,7 +241,7 @@ export default function PayrollEntry() {
     ++calcSeq.current;
     setSelected(item.useremail);
     setNewEmail(null);
-    setDraft(toDraft(item));
+    setDraft(toDraft(item, payItems));
     setDirty(false);
   };
   const select = (item) => {
@@ -291,10 +293,10 @@ export default function PayrollEntry() {
     withLeave(() => {
       setSelected('');
       setNewEmail('');
-      setDraft(toDraft(null));
+      setDraft(toDraft(null, payItems));
       setDirty(false);
     });
-  }, [closed, data, dirty]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [closed, data, dirty, payItems]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const save = useCallback(async () => {
     const email = adding ? newEmail : selected;
@@ -385,7 +387,7 @@ export default function PayrollEntry() {
     useSaveColor: false,
   });
 
-  const payTotal = draft ? sumOf(draft, PAY_ITEMS) : 0;
+  const payTotal = draft ? sumOf(draft, payItems) : 0;
   const dedTotal = draft ? sumOf(draft, DED_ITEMS) : 0;
   const person = adding ? data?.candidates?.find((c) => c.email === newEmail) : current;
   const locked = closed;
@@ -424,7 +426,7 @@ export default function PayrollEntry() {
 
         <div className={pc.monthActions}>
           {!closed && <button type="button" className={`${pc.btn} ${pc.btnNavy}`} onClick={generate} disabled={busy || loading}
-            title="그달 재직자 중 급여가 없는 직원을 만들고, 지난 급여의 고정값을 복사합니다">전월 불러오기</button>}
+            title="그달 재직자 중 급여가 없는 직원을 만들고, 지난 급여에서 전월 복사 항목 · 계좌를 복사합니다">전월 불러오기</button>}
           {items.length > 0 && <button type="button" className={`${pc.btn} ${closed ? pc.btnGray : pc.btnNavy}`} onClick={toggleClose} disabled={busy}>
             {closed ? '마감취소' : '마감'}
           </button>}
@@ -454,7 +456,6 @@ export default function PayrollEntry() {
           <span className={pc.filterGap} />
           {view === 'detail' && !closed && candidates.length > 0 && <button type="button" className={`${pc.btn} ${pc.btnNavy} ${pc.btnSmall}`} onClick={startAdd}
             title="이 달 급여가 없는 재직자를 추가합니다">직원 추가 {candidates.length}</button>}
-          <button type="button" className={`${pc.btn} ${pc.btnGray} ${pc.btnSmall}`} onClick={() => setItemsOpen(true)}>지급항목 설정</button>
           {items.length > 0 && <div className={`${pc.slideSeg} ${view === 'grid' ? pc.slideSegRight : ''}`} role="radiogroup" aria-label="입력 방식">
             <span className={pc.slideThumb} aria-hidden="true" />
             {[['detail', '상세 입력'], ['grid', '목록 입력']].map(([key, label]) => <button key={key} type="button" role="radio" aria-checked={view === key}
@@ -465,12 +466,12 @@ export default function PayrollEntry() {
           {items.length > 0 && view === 'grid' ? <table className={`${pc.grid} ${pc.editGrid}`} style={{ minWidth: 380 + gridPayItems.length * 118 + 330 }}>
             <colgroup><col style={{ width: 86 }} /><col style={{ width: 84 }} />{gridPayItems.map((i) => <col key={i.key} style={{ width: 118 }} />)}
               <col style={{ width: 110 }} /><col style={{ width: 104 }} /><col style={{ width: 116 }} /></colgroup>
-            <thead><tr><th>사원번호</th><th>사원명</th>{gridPayItems.map((i) => <th key={i.key} title={i.nontax ? (i.hint || '비과세 20만') : undefined}>{i.label}</th>)}
+            <thead><tr><th>사원번호</th><th>사원명</th>{gridPayItems.map((i) => <th key={i.key} title={[i.hint, i.use ? '' : '삭제된 항목'].filter(Boolean).join(' · ') || undefined}>{i.label}</th>)}
               <th>지급 합계</th><th>공제 합계</th><th>실지급액</th></tr></thead>
             <tbody>
               {shown.map((item, rowIndex) => {
                 const row = gridRow(item);
-                const pay = sumOf(row, PAY_ITEMS);
+                const pay = sumOf(row, payItems);
                 const ded = sumOf(row, DED_ITEMS);
                 return <tr key={item.useremail} className={gridEdits[item.useremail] ? pc.editedRow : ''}>
                   <td className={pc.center}>{item.empno}</td>
@@ -506,7 +507,7 @@ export default function PayrollEntry() {
             : <div className={pc.startBox}>
               {loading ? <p>조회 중...</p> : <>
                 <h4>{ymLabel(payym)} 급여가 아직 없습니다</h4>
-                <p>지급일을 확인하고 <b>전월 불러오기</b>를 누르면 재직자 급여가 만들어집니다.<br />지난 급여가 있으면 기본급 · 고정수당 · 계좌가 그대로 복사됩니다.</p>
+                <p>지급일을 확인하고 <b>전월 불러오기</b>를 누르면 재직자 급여가 만들어집니다.<br />지난 급여가 있으면 기본급 · 계좌와 지급항목 설정에서 <b>전월 복사</b>로 정한 항목이 그대로 복사됩니다.</p>
                 <button type="button" className={`${pc.btn} ${pc.btnRed}`} onClick={generate} disabled={busy || closed}>전월 불러오기</button>
               </>}
             </div>}
@@ -544,8 +545,8 @@ export default function PayrollEntry() {
             <div className={pc.pair}>
               <div className={pc.itemBox}>
                 <div className={pc.itemHead}><h4>지급</h4><span>{won(payTotal)}원</span></div>
-                {PAY_ITEMS.filter((item) => enabledKeys.includes(item.key) || Number(draft[item.key] || 0) !== 0).map((item) => <label key={item.key} className={pc.itemRow}>
-                  <span>{item.label}{item.nontax && <small>{item.hint || '비과세 20만'}</small>}</span>
+                {shownPayItems(payItems, [draft, current]).map((item) => <label key={item.key} className={pc.itemRow}>
+                  <span>{item.label}{(item.hint || !item.use) && <small>{[item.hint, item.use ? '' : '삭제된 항목'].filter(Boolean).join(' · ')}</small>}</span>
                   <MoneyInput label={item.label} value={draft[item.key]} signed={item.signed} disabled={locked} onChange={(v) => setField(item.key, v, true)} />
                 </label>)}
               </div>
@@ -603,8 +604,6 @@ export default function PayrollEntry() {
       </section>}
     </div>
 
-    {itemsOpen && <ItemSettingsModal opened onClose={() => setItemsOpen(false)} enabled={enabledKeys}
-      onSaved={(keys) => setData((cur) => (cur ? { ...cur, pay_items: keys } : cur))} />}
     <ConfirmDeleteModal opened={deleteOpen} onClose={() => setDeleteOpen(false)} onConfirm={remove} loading={busy}
       title="급여를 삭제할까요?" target={`${ymLabel(payym)} · ${current?.username || ''}`} message="이 직원의 이 달 급여가 삭제되며" />
     <ConfirmDeleteModal opened={Boolean(ask)} onClose={() => setAsk(null)}

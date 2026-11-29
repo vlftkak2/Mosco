@@ -9,10 +9,12 @@ from zoneinfo import ZoneInfo
 
 from psycopg2 import IntegrityError
 import idempotency
+import report_cache
 import db as _shared_db
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from services.inventory import CurrentStock as current_stock_module
+from services.outbound import OutboundReturn as outbound_return_module
 
 logger = logging.getLogger(__name__)
 
@@ -465,6 +467,11 @@ def _edit_state(cursor, companyid: str, receiptno: str, header: dict) -> dict:
         row = cursor.fetchone()
         if row:
             lock = f"승인 대기 중인 요청({row[0]})이 있어 수정할 수 없습니다."
+    if not lock:
+        try:
+            outbound_return_module.ensure_no_returns(cursor, companyid, receiptno, "수정 · 삭제")
+        except ValueError as error:
+            lock = str(error)
     stock_dates = [item.get("receiptdate") for item in header.get("items") or [] if item.get("receiptdate")]
     floor = [d for d in (max(stock_dates) if stock_dates else None, (through + timedelta(days=1)) if through else None) if d]
     return {"edit_lock": lock, "min_receptdate": max(floor).isoformat() if floor else None}
@@ -567,7 +574,9 @@ def list_available_stock(
     own_receipt = receiptno.strip()
 
     with _connect() as connection, connection.cursor() as cursor:
-        cursor.execute(
+        # 전체 건수는 쪽을 넘겨도 같으므로 캐시 (그 회사에서 저장 · 수정 · 삭제 · 승인요청이 있으면 즉시 무효 — report_cache.py)
+        total = report_cache.count_rows(
+            companyid,
             f"""WITH own_allocation AS (
                     SELECT stocksourcetype, stocksourceno, stocksourceline,
                            SUM(qty) AS qty, SUM(weight) AS weight
@@ -590,7 +599,6 @@ def list_available_stock(
                        OR stock.weight + COALESCE(own.weight, 0) > 0)""",
             (companyid, own_receipt, companyid, *params),
         )
-        total = cursor.fetchone()[0]
         cursor.execute(
             f"""WITH own_allocation AS (
                     SELECT stocksourcetype, stocksourceno, stocksourceline,
@@ -1037,6 +1045,8 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                 raise ValueError(f"이미 등록된 매출전표번호입니다: {receiptno}")
             if not payload.get("is_new") and not existing:
                 raise ValueError("수정할 매출전표가 없습니다. 목록을 새로고침해 주세요.")
+            if existing:
+                outbound_return_module.ensure_no_returns(cursor, companyid, receiptno, "수정")
 
             # 원래 전표에 있던 원천 재고 (주문 연결 검사에서 제외) — 상세를 지우기 전에 읽는다
             existing_sources = set()
@@ -1205,6 +1215,7 @@ def update_receipt_sales_fields(companyid: str, receiptno: str, data: OutboundSa
     with _connect() as connection, connection.cursor() as cursor:
         # 기초재고 재계산처럼 수불장을 다시 쓰는 작업과 겹치지 않게 담당자 수정과 같은 공유 잠금을 잡는다.
         cursor.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))", (f"stand-stock:{companyid}",))
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"outbound:{companyid}:{receiptno}",))
         cursor.execute(
             """SELECT COALESCE(subulyn, 'N'), receptdate FROM Outbound01t
                WHERE companyid = %s AND receiptno = %s FOR UPDATE""",
@@ -1249,6 +1260,14 @@ def update_receipt_sales_fields(companyid: str, receiptno: str, data: OutboundSa
         changes = []
         if data.prices:
             requested = {price.lineno: price.unitprice for price in data.prices}
+            # 반품이 붙은 매출의 단가를 바꾸면 반품 금액 기준이 달라진다 → 단가가 실제로 바뀌는 줄이 있으면 막는다
+            cursor.execute(
+                """SELECT d.lineno, d.unitprice FROM Outbound02t d
+                   WHERE d.companyid = %s AND d.receiptno = %s AND d.lineno = ANY(%s)""",
+                (companyid, receiptno, list(requested)),
+            )
+            if any(old is None or Decimal(str(old)) != requested[int(no)] for no, old in cursor.fetchall()):
+                outbound_return_module.ensure_no_returns(cursor, companyid, receiptno, "단가 수정")
             cursor.execute(
                 """SELECT lineno, qty, weight, length, unit, unitprice FROM Outbound02t
                    WHERE companyid = %s AND receiptno = %s AND lineno = ANY(%s)
@@ -1371,6 +1390,8 @@ def delete_receipt(companyid: str, receiptno: str, actor: str | None = None):
         # (stock rows are row-locked), while opening stock / transfer / processing still take
         # the exclusive lock and therefore never overlap with them (same as before).
         cursor.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))", (f"stand-stock:{companyid}",))
+        # 매출 수정 · 매출반품 저장과 같은 전표 잠금 (행 잠금보다 먼저 → 서로 기다리다 멈추지 않는다)
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"outbound:{companyid}:{receiptno}",))
         cursor.execute(
             "SELECT COALESCE(subulyn, 'N'), receptdate FROM Outbound01t WHERE companyid = %s AND receiptno = %s FOR UPDATE",
             (companyid, receiptno),
@@ -1381,6 +1402,7 @@ def delete_receipt(companyid: str, receiptno: str, actor: str | None = None):
         month_close_module.ensure_open(cursor, companyid, [row[1]], "삭제")
         if str(row[0] or "N").strip().upper() in {"Y", "YES", "확정"}:
             raise ValueError("수불 확정된 매출전표는 삭제할 수 없습니다.")
+        outbound_return_module.ensure_no_returns(cursor, companyid, receiptno, "삭제")
         current_stock_module.reverse_document(cursor, companyid, "OUT", receiptno, actor=actor)
         cursor.execute("DELETE FROM Outbound02t WHERE companyid = %s AND receiptno = %s", (companyid, receiptno))
         cursor.execute("DELETE FROM Outbound01t WHERE companyid = %s AND receiptno = %s", (companyid, receiptno))

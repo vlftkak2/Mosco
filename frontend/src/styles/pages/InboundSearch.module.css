@@ -203,6 +203,8 @@
 .typeOutbound { background: var(--dk-bg-e7f0ff, #e7f0ff); color: var(--dk-tx-1f5fd1, #1f5fd1); }
 .typeProcess { background: var(--dk-bg-f2ecff, #f2ecff); color: var(--dk-tx-6a3fc8, #6a3fc8); }
 .typeMove { background: var(--dk-bg-e6f6ee, #e6f6ee); color: var(--dk-tx-18794e, #18794e); }
+.typeReturn { background: #fdeef4; color: #c2255c; }
+:global([data-steel-theme='dark']) .typeReturn { background: #3a2230; color: #f783ac; }
 .columnResizeHandle {
   position: absolute;
   z-index: 4;

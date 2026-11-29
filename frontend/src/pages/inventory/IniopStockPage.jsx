@@ -13,6 +13,7 @@ import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import classes from '../../styles/pages/InboundSearch.module.css';
 import { cachedDateFormat, kstDate } from '../../utils/dateFormat';
 import { apiErrorMessage } from '../../utils/apiError';
+import { createPageCache, pageKey } from '../../utils/pageCache';
 
 const monthFilters = () => {
   const now = kstDate(); const y = now.getFullYear(); const m = now.getMonth(); const pad = (v) => String(v).padStart(2, '0');
@@ -20,7 +21,8 @@ const monthFilters = () => {
 };
 const PAGE_OPTIONS = [{ value: '15', label: '15개씩' }, { value: '50', label: '50개씩' }, { value: '100', label: '100개씩' }, { value: '200', label: '200개씩' }];
 // 수불 상세구분: 가공·창고이동도 수불유형은 입고/출고라서 전표 종류로 나눠 보여준다
-const TYPE_NAMES = { ST: "기초", IN: "매입입고", OUT: "매출출고", PROCESS_OUT: "가공투입", PROCESS_IN: "가공입고", MOVE_OUT: "이동출고", MOVE_IN: "이동입고" };
+const TYPE_NAMES = { ST: "기초", IN: "매입입고", OUT: "매출출고", PROCESS_OUT: "가공투입", PROCESS_IN: "가공입고", MOVE_OUT: "이동출고", MOVE_IN: "이동입고",
+  PUR_RET: "매입반품", SAL_RET: "매출반품" };
 const TYPE_OPTIONS = [{ value: "ALL", label: "전체" }, ...Object.entries(TYPE_NAMES).map(([value, label]) => ({ value, label }))];
 const authConfig = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } });
 const numberText = (value) => value === null || value === undefined ? '' : Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -32,7 +34,8 @@ const timestampText = (value) => { if (!value) return ''; const d = new Date(val
 const num = (value) => <span className={classes.cellNum}>{value}</span>;
 const center = (value) => <span className={classes.cellCenter}>{value}</span>;
 const text = (value) => (value === '' || value === null || value === undefined ? '' : <span className={classes.cellText} title={String(value)}>{value}</span>);
-const TYPE_BADGE = { ST: classes.typeOpening, IN: classes.typeInbound, OUT: classes.typeOutbound, PROCESS_OUT: classes.typeProcess, PROCESS_IN: classes.typeProcess, MOVE_OUT: classes.typeMove, MOVE_IN: classes.typeMove };
+const TYPE_BADGE = { ST: classes.typeOpening, IN: classes.typeInbound, OUT: classes.typeOutbound, PROCESS_OUT: classes.typeProcess, PROCESS_IN: classes.typeProcess, MOVE_OUT: classes.typeMove, MOVE_IN: classes.typeMove,
+  PUR_RET: classes.typeReturn, SAL_RET: classes.typeReturn };
 const typeBadge = (value) => {
   const name = TYPE_NAMES[value] || value;
   return name ? center(<span className={`${classes.typeBadge} ${TYPE_BADGE[value] || ''}`}>{name}</span>) : '';
@@ -82,11 +85,32 @@ export default function IniopStockPage() {
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const requestId = useRef(0);
-  const load = useCallback(async () => { const id = ++requestId.current; setLoading(true); try { const params = { page, page_size: pageSize, ...Object.fromEntries(Object.entries(filters).filter(([, value]) => value)) }; const { data } = await axios.get('/api/iniop-stock/items', { ...authConfig(), params }); if (id !== requestId.current) return; setItems(data.items || []); setTotal(data.total || 0); } catch (error) { if (id === requestId.current) notifications.show({ title: '수불장 조회 실패', message: apiErrorMessage(error, '수불 내역을 조회하지 못했습니다.'), color: 'red' }); } finally { if (id === requestId.current) setLoading(false); } }, [page, pageSize, filters]);
-  // 탭에 돌아오면 지금 조건 그대로 다시 불러온다 (다른 탭에서 데이터가 바뀌었을 수 있음)
-  usePageReactivated(() => { void load(); });
+  // 쪽 캐시: 받은 쪽은 잠깐 기억하고 앞뒤 쪽은 미리 받아 둔다 → 쪽 번호를 누르자마자 바뀜 (utils/pageCache.js)
+  const cacheRef = useRef(null);
+  if (!cacheRef.current) cacheRef.current = createPageCache();
+  const load = useCallback(async ({ fresh = false } = {}) => {
+    const cache = cacheRef.current;
+    if (fresh) cache.clear();
+    const id = ++requestId.current;
+    const base = { page_size: pageSize, ...Object.fromEntries(Object.entries(filters).filter(([, value]) => value)) };
+    const keyOf = (target) => pageKey({ ...base, page: target });
+    const fetchPage = (target) => () => axios.get('/api/iniop-stock/items', { ...authConfig(), params: { ...base, page: target } }).then(({ data }) => data);
+    const hit = cache.get(keyOf(page));
+    if (hit) { setItems(hit.items || []); setTotal(hit.total || 0); setLoading(false); } else setLoading(true);
+    try {
+      const data = hit || await cache.fetch(keyOf(page), fetchPage(page));
+      if (id !== requestId.current) return;
+      if (!hit) { setItems(data.items || []); setTotal(data.total || 0); }
+      const pageCount = Math.ceil((data.total || 0) / pageSize);
+      [page + 1, page - 1].forEach((target) => { if (target >= 1 && target <= pageCount) cache.prefetch(keyOf(target), fetchPage(target)); });
+    } catch (error) {
+      if (id === requestId.current) notifications.show({ title: '수불장 조회 실패', message: apiErrorMessage(error, '수불 내역을 조회하지 못했습니다.'), color: 'red' });
+    } finally { if (id === requestId.current) setLoading(false); }
+  }, [page, pageSize, filters]);
+  // 탭에 돌아오면 지금 조건 그대로 다시 불러온다 (다른 탭에서 데이터가 바뀌었을 수 있음 → 쪽 캐시도 버림)
+  usePageReactivated(() => { void load({ fresh: true }); });
   useEffect(() => { void load(); }, [load]);
-  const search = () => { if (inputs.date_from && inputs.date_to && inputs.date_from > inputs.date_to) { notifications.show({ title: "조회 조건 확인", message: "수불 시작일은 종료일보다 뒤일 수 없습니다.", color: "orange" }); return; } setFilters(Object.fromEntries(Object.entries(inputs).map(([key, value]) => [key, String(value || "").trim()]))); setPage(1); };
+  const search = () => { if (inputs.date_from && inputs.date_to && inputs.date_from > inputs.date_to) { notifications.show({ title: "조회 조건 확인", message: "수불 시작일은 종료일보다 뒤일 수 없습니다.", color: "orange" }); return; } cacheRef.current.clear(); setFilters(Object.fromEntries(Object.entries(inputs).map(([key, value]) => [key, String(value || "").trim()]))); setPage(1); };
   const exportExcel = async () => { if (!total || exporting) return; setExporting(true); try { const params = Object.fromEntries(Object.entries(filters).filter(([, value]) => value)); const { data } = await axios.get('/api/iniop-stock/items/export', { ...authConfig(), params, responseType: 'blob' }); const url = URL.createObjectURL(data); const link = document.createElement('a'); link.href = url; link.download = `재고수불현황_${new Date().toISOString().slice(0, 10).replaceAll('-', '')}.xlsx`; document.body.appendChild(link); link.click(); link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000); } catch { notifications.show({ title: '엑셀 다운로드 실패', message: '재고수불 현황을 엑셀로 저장하지 못했습니다.', color: 'red' }); } finally { setExporting(false); } };
   const fields = [["customname", "거래처명"], ["item_search", "품목"], ["thickness", "두께"], ["width", "폭"], ["length", "길이"], ["product_search", "제품번호"], ["warehouse_search", "창고"], ["receiptno", "전표"]];
   const placeholders = { receiptno: "전표 검색", customname: "거래처명 검색", item_search: "품목코드 또는 품목명", product_search: "제품번호 검색", warehouse_search: "창고코드 또는 창고명", thickness: "두께 검색", width: "폭 검색", length: "길이 검색" };

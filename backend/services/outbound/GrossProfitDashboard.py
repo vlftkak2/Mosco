@@ -13,6 +13,7 @@
 import calendar
 from datetime import date
 
+import report_cache
 from services.outbound import GrossProfit as gross_profit
 
 _MEASURES = """
@@ -59,6 +60,7 @@ def _finish(entry: dict) -> dict:
 _EMPTY = {"sales": 0, "profit": 0, "cost_of_goods": 0, "selling_cost": 0, "weight": 0, "line_count": 0}
 
 
+@report_cache.cached("gross-profit-dashboard")
 def dashboard(companyid: str, date_from: date, date_to: date, customcode: str | None = None,
               include_last_year: bool = True):
     """customcode 가 있으면 그 거래처 하나만 (매출이익분석의 그 거래처와 같은 숫자).

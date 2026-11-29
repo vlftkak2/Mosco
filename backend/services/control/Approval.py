@@ -37,12 +37,18 @@ MENU_ID = "CONTROL_MANAGEMENT"
 TARGETS = [
     ("CUSTOMER", "거래처등록"),
     ("INBOUND", "매입등록"),
+    ("INBOUND_RETURN", "매입반품"),
     ("OUTBOUND", "매출등록"),
+    ("OUTBOUND_RETURN", "매출반품"),
     ("RECEIPT_PAYMENT", "수금/지급등록"),
 ]
-AMOUNT_TARGETS = {"INBOUND", "OUTBOUND", "RECEIPT_PAYMENT"}   # 금액 기준을 쓸 수 있는 대상
+AMOUNT_TARGETS = {"INBOUND", "OUTBOUND", "RECEIPT_PAYMENT", "INBOUND_RETURN", "OUTBOUND_RETURN"}   # 금액 기준을 쓸 수 있는 대상
+# 반품: 등록 · 삭제만 (저장 후 수정 없음). 칸 이름이 매입 · 매출과 같아 표마다 테이블 이름만 다르다
+RETURN_TARGETS = {"INBOUND_RETURN": ("inboundreturn01t", "inboundreturn02t", "inbound"),
+                  "OUTBOUND_RETURN": ("outboundreturn01t", "outboundreturn02t", "outbound")}
 # 요청 · 알림에 쓰는 짧은 이름 ("매출 등록", "거래처 삭제")
-TARGET_LABEL = {"CUSTOMER": "거래처", "INBOUND": "매입", "OUTBOUND": "매출", "RECEIPT_PAYMENT": "수금/지급"}
+TARGET_LABEL = {"CUSTOMER": "거래처", "INBOUND": "매입", "OUTBOUND": "매출", "RECEIPT_PAYMENT": "수금/지급",
+                "INBOUND_RETURN": "매입반품", "OUTBOUND_RETURN": "매출반품"}
 ACTION_LABEL = {"CREATE": "등록", "UPDATE": "수정", "DELETE": "삭제"}
 STATUS_LABEL = {"PENDING": "대기", "PROCESSING": "처리 중", "APPROVED": "승인", "REJECTED": "반려", "CANCELED": "취소"}
 ZERO = Decimal("0")
@@ -128,14 +134,57 @@ def _payload_amounts(cursor, companyid: str, target: str, item: dict) -> tuple[D
     if target == "RECEIPT_PAYMENT":
         keys = ("cashamt", "instrumentamt", "bankamt", "cardamt", "offsetamt")
         return sum((sum((_num(row.get(k)) for k in keys), ZERO) for row in item.get("items") or []), ZERO), ZERO
+    if target in RETURN_TARGETS:
+        return _return_amount(cursor, companyid, target, item), ZERO
     units = _price_units(cursor, companyid)
     goods = sum((_line_amount(line, units) for line in item.get("items") or []), ZERO)
     expenses = sum((_num(row.get("supplyamt")) for row in item.get("expenses") or []), ZERO)
     return goods, expenses
 
 
+def _return_lines(cursor, companyid: str, target: str, item: dict) -> list[dict]:
+    """반품 요청 줄 + 원 줄 (품명 · 규격 · 단가 · 금액 · 로트). 원 줄이 없으면 빠진다."""
+    org_table = RETURN_TARGETS[target][2] + "02t"
+    lines = item.get("items") or []
+    linenos = [int(line.get("orglineno") or 0) for line in lines]
+    lot = ("stocksourcetype, stocksourceno, stocksourceline" if target == "OUTBOUND_RETURN"
+           else "'INBOUND'::varchar, receiptno, lineno")
+    cursor.execute(
+        f"""SELECT lineno, itemname, thickness, width, length, qty, weight, unit, unitprice, supplyamt, {lot}
+            FROM {org_table} WHERE companyid = %s AND receiptno = %s AND lineno = ANY(%s)""",
+        (companyid, str(item.get("orgreceiptno") or "").strip(), linenos),
+    )
+    org = {int(r[0]): r for r in cursor.fetchall()}
+    units = _price_units(cursor, companyid)
+    names = {name: code for code, name in units.items()}
+    result = []
+    for line in lines:
+        row = org.get(int(line.get("orglineno") or 0))
+        if not row:
+            continue
+        _n, name, th, wd, ln, qty, weight, unit, price, supply, st, sn, sl = row
+        code = names.get(str(unit or "").strip(), str(unit or "").strip())
+        token = f"{code} {units.get(code, unit or '')}".upper()
+        by_qty = any(word in token for word in ("수량", "QTY", "길이", "LENGTH", "COUNT")) or token.strip() in {"EA", "PCS", "M", "METER"}
+        base, this = (_num(qty), _num(line.get("qty"))) if by_qty else (_num(weight), _num(line.get("weight")))
+        amount = (_num(supply) * this / base).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if base > 0 else ZERO
+        result.append({"orglineno": int(line.get("orglineno") or 0), "itemname": name, "thickness": th, "width": wd,
+                       "length": ln, "qty": line.get("qty"), "weight": line.get("weight"), "unitprice": price,
+                       "supply": amount, "key": (str(st).upper(), sn, int(sl))})
+    return result
+
+
+def _return_amount(cursor, companyid: str, target: str, item: dict) -> Decimal:
+    """반품 요청의 공급가 (원 줄 금액 × 반품 비율, 저장 때와 같은 기준량)."""
+    return sum((line["supply"] for line in _return_lines(cursor, companyid, target, item)), ZERO)
+
+
 def _stored_amounts(cursor, companyid: str, target: str, receiptno: str) -> tuple[Decimal, Decimal]:
     """수정(담당자 · 단가) · 삭제 요청: 저장된 전표의 (물품 공급가, 기타비용 공급가)."""
+    if target in RETURN_TARGETS:
+        cursor.execute(f"SELECT COALESCE(SUM(supplyamt), 0) FROM {RETURN_TARGETS[target][1]} WHERE companyid = %s AND receiptno = %s",
+                       (companyid, receiptno))
+        return _num(cursor.fetchone()[0]), ZERO
     if target in ("INBOUND", "OUTBOUND"):
         table = "inbound" if target == "INBOUND" else "outbound"
         cursor.execute(
@@ -307,7 +356,8 @@ def _credit_check(cursor, companyid: str, op: str, data: dict, ref_no: str | Non
             rows = cursor.fetchall()
             code = rows[0][0] if len(rows) == 1 else ""
     elif ref_no:
-        cursor.execute("SELECT customcode FROM outbound01t WHERE companyid = %s AND receiptno = %s", (companyid, ref_no))
+        table = "outboundreturn01t" if op == "delete" else "outbound01t"   # 매출반품 삭제 = 미수금이 다시 늘어남
+        cursor.execute(f"SELECT customcode FROM {table} WHERE companyid = %s AND receiptno = %s", (companyid, ref_no))
         row = cursor.fetchone()
         code = str((row and row[0]) or "").strip()
     if not code:
@@ -319,8 +369,12 @@ def _credit_check(cursor, companyid: str, op: str, data: dict, ref_no: str | Non
     limit = _num(row[1]) if row and row[1] is not None else ZERO
     if limit <= 0:
         return None
-    existing = ref_no or None   # 수정 · 단가 수정: 그 전표의 지금 금액은 빼고 새 금액으로 본다 (등록은 ref_no 없음)
-    if op == "save":
+    existing = (ref_no or None) if op != "delete" else None   # 수정 · 단가 수정: 그 전표의 지금 금액은 빼고 새 금액으로 본다 (등록은 ref_no 없음)
+    if op == "delete":   # 매출반품 삭제: 반품 금액만큼 미수가 다시 생긴다
+        cursor.execute("SELECT COALESCE(SUM(supplyamt), 0) FROM outboundreturn02t WHERE companyid = %s AND receiptno = %s",
+                       (companyid, ref_no))
+        this = _num(cursor.fetchone()[0])
+    elif op == "save":
         units = _price_units(cursor, companyid)
         this = sum((_line_amount(line, units) for line in item.get("items") or []), ZERO) + sum(
             (_num(exp.get("supplyamt")) for exp in item.get("expenses") or [] if str(exp.get("purchaseyn") or "N").strip().upper() != "Y"), ZERO)
@@ -333,7 +387,8 @@ def _credit_check(cursor, companyid: str, op: str, data: dict, ref_no: str | Non
     cursor.execute(
         """SELECT COALESCE(SUM(COALESCE(NULLIF(q.payload#>>'{credit,delta}', '')::numeric, q.amount, 0)), 0)
            FROM approval_request01t q
-           WHERE q.companyid = %s AND q.target = 'OUTBOUND' AND q.op IN ('save', 'sales_fields') AND q.status IN ('PENDING', 'PROCESSING')
+           WHERE q.companyid = %s AND q.status IN ('PENDING', 'PROCESSING')
+             AND ((q.target = 'OUTBOUND' AND q.op IN ('save', 'sales_fields')) OR (q.target = 'OUTBOUND_RETURN' AND q.op = 'delete'))
              AND COALESCE(q.payload#>>'{credit,customcode}', q.payload#>>'{data,item,customcode}') = %s
              AND q.requestno IS DISTINCT FROM NULLIF(current_setting('mosco.approval_request', true), '')""",
         (companyid, code),
@@ -354,9 +409,11 @@ def _lines_and_weight(cursor, companyid: str, target: str, op: str, data: dict, 
         return (len(rows) if rows else 1), None
     if op == "save":
         lines = item.get("items") or []
-        weight = sum((_num(line.get("weight")) for line in lines), ZERO) if target in ("INBOUND", "OUTBOUND") else None
+        weight = (sum((_num(line.get("weight")) for line in lines), ZERO)
+                  if target in ("INBOUND", "OUTBOUND") or target in RETURN_TARGETS else None)
         return len(lines), weight
-    table = {"INBOUND": "inbound02t", "OUTBOUND": "outbound02t", "RECEIPT_PAYMENT": "receiptpayment02t"}.get(target)
+    table = {"INBOUND": "inbound02t", "OUTBOUND": "outbound02t", "RECEIPT_PAYMENT": "receiptpayment02t",
+             "INBOUND_RETURN": "inboundreturn02t", "OUTBOUND_RETURN": "outboundreturn02t"}.get(target)
     if not table or not ref_no:
         return None, None
     weight_sql = "COALESCE(SUM(weight), 0)" if target != "RECEIPT_PAYMENT" else "NULL"
@@ -366,7 +423,8 @@ def _lines_and_weight(cursor, companyid: str, target: str, op: str, data: dict, 
 
 
 _HEADER_TABLE = {"INBOUND": ("inbound01t", "receptdate"), "OUTBOUND": ("outbound01t", "receptdate"),
-                 "RECEIPT_PAYMENT": ("receiptpayment01t", "receiptdate")}
+                 "RECEIPT_PAYMENT": ("receiptpayment01t", "receiptdate"),
+                 "INBOUND_RETURN": ("inboundreturn01t", "receptdate"), "OUTBOUND_RETURN": ("outboundreturn01t", "receptdate")}
 
 # ── 수정 요청: 무엇을 바꾸는지 (변경 전 → 변경 후) ─────────────────────────
 _CUSTOMER_FIELDS = [
@@ -572,6 +630,11 @@ def _party_and_date(cursor, companyid: str, target: str, op: str, data: dict, re
             first = str(rows[0].get("customername") or "")
             return (f"{first} 외 {len(rows) - 1}곳" if len(rows) > 1 else first), ""
         return str(item.get("customername") or ""), ""
+    if op == "save" and target in RETURN_TARGETS:   # 반품 등록: 거래처 = 원전표 거래처
+        cursor.execute(f"SELECT customname FROM {RETURN_TARGETS[target][2]}01t WHERE companyid = %s AND receiptno = %s",
+                       (companyid, str(item.get("orgreceiptno") or "").strip()))
+        row = cursor.fetchone()
+        return str((row and row[0]) or ""), str(item.get("receptdate") or "")[:10]
     if op == "save":
         lines = item.get("items") or []
         party = item.get("customname") or (lines[0].get("customname") if lines else "") or ""
@@ -650,7 +713,51 @@ def _inbound_reservations(cursor, companyid: str, receiptno: str) -> list[dict]:
     return [{"sourcetype": t, "sourceno": n, "sourceline": int(l), "qty": str(q), "weight": str(w)} for t, n, l, q, w in rows]
 
 
+def _return_reservations(cursor, companyid: str, target: str, op: str, data: dict, ref_no: str | None) -> list[dict]:
+    """반품 요청이 승인될 때 재고에서 빠질 양을 예약한다 (그 사이 다른 곳에서 써서 승인이 실패하지 않게).
+      매입반품 등록 = 반품할 로트의 반품 수량 · 중량, 매출반품 삭제 = 되돌렸던 로트의 그 수량 · 중량.
+      매입반품 삭제 · 매출반품 등록은 재고가 늘어나는 쪽이라 예약하지 않는다."""
+    if target == "INBOUND_RETURN" and op == "save":
+        need = {}
+        for line in _return_lines(cursor, companyid, target, data.get("item") or {}):
+            qty, weight = need.get(line["key"], (ZERO, ZERO))
+            need[line["key"]] = (qty + _num(line["qty"]), weight + _num(line["weight"]))
+    elif target == "OUTBOUND_RETURN" and op == "delete" and ref_no:
+        cursor.execute(
+            """SELECT UPPER(stocksourcetype), stocksourceno, stocksourceline, SUM(qty), SUM(weight) FROM outboundreturn02t
+               WHERE companyid = %s AND receiptno = %s GROUP BY 1, 2, 3""",
+            (companyid, ref_no),
+        )
+        need = {(t, n, int(l)): (_num(q), _num(w)) for t, n, l, q, w in cursor.fetchall()}
+    else:
+        return []
+    if not need:
+        return []
+    keys = sorted(need)
+    cursor.execute(
+        """SELECT UPPER(s.sourcetype), s.sourceno, s.sourceline, COALESCE(s.qty, 0), COALESCE(s.weight, 0)
+           FROM currentstock01t s
+           JOIN unnest(%s::varchar[], %s::varchar[], %s::integer[]) AS k(t, n, l)
+             ON UPPER(s.sourcetype) = k.t AND s.sourceno = k.n AND s.sourceline = k.l
+           WHERE s.companyid = %s ORDER BY 1, 2, 3 FOR UPDATE OF s""",
+        ([k[0] for k in keys], [k[1] for k in keys], [k[2] for k in keys], companyid),
+    )
+    stock = {(t, n, int(l)): (_num(q), _num(w)) for t, n, l, q, w in cursor.fetchall()}
+    taken = reservation_module.reserved_by_others(cursor, companyid, keys)
+    if taken:
+        key, requests = next(iter(taken.items()))
+        raise ValueError(f"재고 {key[1]} / 순번 {key[2]}은(는) 승인 대기 중인 요청({requests})에 예약되어 있어 요청할 수 없습니다.")
+    for key, (qty, weight) in need.items():
+        have_qty, have_weight = stock.get(key, (ZERO, ZERO))
+        if qty > have_qty or weight > have_weight:
+            raise ValueError(f"재고 {key[1]} / 순번 {key[2]}: 남은 재고가 부족합니다 (수량 {have_qty:,} · 중량 {have_weight:,}kg).")
+    return [{"sourcetype": k[0], "sourceno": k[1], "sourceline": k[2], "qty": str(need[k][0]), "weight": str(need[k][1])}
+            for k in keys]
+
+
 _FINGERPRINT_SQL = {
+    "INBOUND_RETURN": [("inboundreturn01t", "receiptno"), ("inboundreturn02t", "receiptno")],
+    "OUTBOUND_RETURN": [("outboundreturn01t", "receiptno"), ("outboundreturn02t", "receiptno")],
     "INBOUND": [("inbound01t", "receiptno"), ("inbound02t", "receiptno"), ("inbound03t", "receiptno")],
     "OUTBOUND": [("outbound01t", "receiptno"), ("outbound02t", "receiptno"), ("outbound03t", "receiptno")],
     "RECEIPT_PAYMENT": [("receiptpayment01t", "receiptno"), ("receiptpayment02t", "receiptno")],
@@ -721,7 +828,8 @@ def intercept(user: dict, target: str, action: str, op: str, data: dict, summary
         on, min_amount = _policy(cursor, companyid, target, action)
         if ref_no and (on or target == "OUTBOUND"):
             _ensure_exists(cursor, companyid, target, ref_no)   # 없는 전표 · 거래처로는 요청을 만들지 않는다
-        credit_on = (target == "OUTBOUND" and op in ("save", "sales_fields") and action in ("CREATE", "UPDATE")
+        credit_on = (((target == "OUTBOUND" and op in ("save", "sales_fields") and action in ("CREATE", "UPDATE"))
+                      or (target == "OUTBOUND_RETURN" and op == "delete"))   # 매출반품 삭제 = 미수 증가
                      and _credit_on(cursor, companyid))
         if not on and not credit_on:
             return None
@@ -752,7 +860,7 @@ def intercept(user: dict, target: str, action: str, op: str, data: dict, summary
             return None   # 금액 기준 미만 · 여신 한도 안: 바로 저장
         # 수정 · 삭제할 수 없는 건(수불 확정 · 사용된 재고 · 주문 연결 · 증권 처리 · 재고 부족 …)은 요청을 만들지 않는다:
         #  승인 때 할 저장을 시험 실행하고 되돌린다 (이 연결은 아직 잠금을 잡지 않아 시험 실행과 서로 기다리지 않는다)
-        if action in ("UPDATE", "DELETE"):
+        if action in ("UPDATE", "DELETE") or target in RETURN_TARGETS:   # 반품은 등록도 (사용된 재고 · 반품 가능 양)
             _trial_run(target, op, companyid, user.get("companyname") or companyid, data, user.get("email"))
         actor = user.get("email")
         # 월마감: 승인해도 반영될 수 없는 요청은 만들지 않는다
@@ -769,6 +877,8 @@ def intercept(user: dict, target: str, action: str, op: str, data: dict, summary
             reservations = _outbound_reservations(cursor, companyid, data.get("item") or {})
         elif target == "INBOUND" and op in ("save", "delete") and action in ("UPDATE", "DELETE") and ref_no:
             reservations = _inbound_reservations(cursor, companyid, ref_no)   # 매입 수정 · 삭제: 그 매입 재고를 잠근다
+        elif target in RETURN_TARGETS:
+            reservations = _return_reservations(cursor, companyid, target, op, data, ref_no)
         else:
             reservations = []
         party, doc_date = _party_and_date(cursor, companyid, target, op, data, ref_no)
@@ -931,6 +1041,8 @@ _PARTY_SQL = """COALESCE(NULLIF(q.payload->>'party', ''), NULLIF(q.payload#>>'{d
     (SELECT c.customername FROM customer01t c WHERE c.companyid = q.companyid AND c.customercode = q.payload#>>'{data,item,customcode}'),
     (SELECT h.customname FROM outbound01t h WHERE q.target = 'OUTBOUND' AND h.companyid = q.companyid AND h.receiptno = q.ref_no),
     (SELECT h.customname FROM inbound01t h WHERE q.target = 'INBOUND' AND h.companyid = q.companyid AND h.receiptno = q.ref_no),
+    (SELECT h.customname FROM inboundreturn01t h WHERE q.target = 'INBOUND_RETURN' AND h.companyid = q.companyid AND h.receiptno = q.ref_no),
+    (SELECT h.customname FROM outboundreturn01t h WHERE q.target = 'OUTBOUND_RETURN' AND h.companyid = q.companyid AND h.receiptno = q.ref_no),
     (SELECT h.customname FROM receiptpayment01t h WHERE q.target = 'RECEIPT_PAYMENT' AND h.companyid = q.companyid AND h.receiptno = q.ref_no),
     (SELECT c.customername FROM customer01t c WHERE q.target = 'CUSTOMER' AND c.companyid = q.companyid AND c.customercode = q.ref_no),
     '')"""
@@ -1121,12 +1233,13 @@ def _stored_lines(cursor, companyid: str, target: str, receiptno: str) -> list[d
         )
         cols = [d[0] for d in cursor.description]
         return [_rp_line(dict(zip(cols, row))) for row in cursor.fetchall()]
-    if target not in ("INBOUND", "OUTBOUND") or not receiptno:
+    if target not in ("INBOUND", "OUTBOUND") and target not in RETURN_TARGETS or not receiptno:
         return []
-    src = "stocksourceno, stocksourceline" if target == "OUTBOUND" else "NULL, NULL"
+    src = "stocksourceno, stocksourceline" if target in ("OUTBOUND", "INBOUND_RETURN", "OUTBOUND_RETURN") else "NULL, NULL"
+    table = RETURN_TARGETS[target][1] if target in RETURN_TARGETS else f"{target.lower()}02t"
     cursor.execute(
         f"""SELECT itemname, thickness, width, length, qty, weight, unitprice, supplyamt, {src}
-            FROM {target.lower()}02t WHERE companyid = %s AND receiptno = %s ORDER BY lineno""",
+            FROM {table} WHERE companyid = %s AND receiptno = %s ORDER BY lineno""",
         (companyid, receiptno),
     )
     q0 = lambda v: str(v) if v is not None else None   # noqa: E731
@@ -1139,6 +1252,8 @@ def _stored_lines(cursor, companyid: str, target: str, receiptno: str) -> list[d
 def _stored_header(cursor, companyid: str, target: str, receiptno: str) -> dict | None:
     """저장된 전표 머리: 전표일자 · 거래처 · 담당자 · 착지 · 비고 · 구분 (번호만 오는 요청의 공용 양식용, 요청에 같이 보관)."""
     cols = {"INBOUND": ("inbound01t", "receptdate", "NULL", "NULL"),
+            "INBOUND_RETURN": ("inboundreturn01t", "receptdate", "NULL", "orgreceiptno"),
+            "OUTBOUND_RETURN": ("outboundreturn01t", "receptdate", "NULL", "orgreceiptno"),
             "OUTBOUND": ("outbound01t", "receptdate", "destination", "NULL"),
             "RECEIPT_PAYMENT": ("receiptpayment01t", "receiptdate", "NULL", "transactiontype")}.get(target)
     if not cols or not receiptno:
@@ -1152,14 +1267,24 @@ def _stored_header(cursor, companyid: str, target: str, receiptno: str) -> dict 
     row = cursor.fetchone()
     if not row:
         return None
+    if target in RETURN_TARGETS:   # 반품: 마지막 칸 = 원전표 번호
+        return {"date": str(row[0] or "")[:10], "party": row[1] or "", "manager": row[2] or "", "destination": "",
+                "description": row[4] or "", "transactiontype": "", "orgreceiptno": row[5] or ""}
     return {"date": str(row[0] or "")[:10], "party": row[1] or "", "manager": row[2] or "", "destination": row[3] or "",
             "description": row[4] or "", "transactiontype": row[5] or ""}
 
 
 def _detail_lines(cursor, companyid: str, item: dict) -> list[dict]:
     """매입 · 매출 요청의 품목 줄: 품명 · 규격 · 수량 · 중량 · 단가 · 공급가 (원천 재고는 툴팁용)."""
-    if item.get("target") not in ("INBOUND", "OUTBOUND", "RECEIPT_PAYMENT"):
+    if item.get("target") not in ("INBOUND", "OUTBOUND", "RECEIPT_PAYMENT") and item.get("target") not in RETURN_TARGETS:
         return []
+    if item.get("target") in RETURN_TARGETS and item.get("op") == "save":   # 반품 등록: 원 줄 품명 · 규격 · 단가 + 반품 양
+        return [{"itemname": line["itemname"] or "", "thickness": line["thickness"], "width": line["width"], "length": line["length"],
+                 "qty": line["qty"], "weight": line["weight"], "unitprice": line["unitprice"],
+                 "supply": str(line["supply"].quantize(Decimal("1"), rounding=ROUND_HALF_UP)),
+                 "source": f"{line['key'][1]} / {line['key'][2]}", "sourceno": line["key"][1], "sourceline": line["key"][2],
+                 "orglineno": line["orglineno"]}
+                for line in _return_lines(cursor, companyid, item["target"], (item.get("data") or {}).get("item") or {})]
     if item.get("target") == "RECEIPT_PAYMENT" and item.get("op") == "save":
         return [_rp_line(line) for line in ((item.get("data") or {}).get("item") or {}).get("items") or []]
     if item.get("op") != "save":   # 삭제 · 담당자 변경 · 단가 수정: 요청 때 보관한 품목 (없으면 지금 전표)
@@ -1278,7 +1403,7 @@ def save_settings(user: dict, policies: list[dict], approvers: list[str] | None 
                 value = policy.get(key) if target in AMOUNT_TARGETS else None
                 return int(value) if value not in (None, "") and int(value) > 0 else None
             row = ("Y" if policy.get("on_create") else "N", amount("create_min"),
-                   "Y" if policy.get("on_update") else "N", amount("update_min"),
+                   "Y" if policy.get("on_update") and target not in RETURN_TARGETS else "N", amount("update_min"),   # 반품은 수정 기능 없음
                    "Y" if policy.get("on_delete") and target != "CUSTOMER" else "N", amount("delete_min"))   # 거래처는 삭제 기능 없음
             cursor.execute(
                 """INSERT INTO control_policy01t (companyid, companyname, target, on_create, create_min, on_update, update_min,

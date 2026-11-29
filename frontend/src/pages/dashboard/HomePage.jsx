@@ -83,10 +83,10 @@ function RecentTable({ title, rows, kind, onMore, loading }) {
     {rows.length ? <div className={classes.tableScroll}>
       <table className={classes.table}>
         <thead><tr><th>일자</th><th>거래처</th><th>품명</th><th className={classes.num}>두께</th><th className={classes.num}>폭</th><th className={classes.num}>길이</th><th className={classes.num}>중량(kg)</th><th className={classes.num}>{kind === 'in' ? '매입' : '매출'}금액</th></tr></thead>
-        <tbody>{rows.map((row) => <tr key={row.receiptno} title={row.receiptno}>
+        <tbody>{rows.map((row) => <tr key={row.receiptno} title={row.is_return ? `${row.receiptno} (${kind === 'in' ? '매입' : '매출'}반품)` : row.receiptno}>
           <td className={classes.dateCell}>{shortDate(row.receptdate)}</td>
           <td className={classes.nameCell}>{row.customname || '-'}</td>
-          <td className={classes.itemCell}>{row.itemname || '-'}{row.line_count > 1 && <span className={classes.more}> 외 {row.line_count - 1}건</span>}</td>
+          <td className={classes.itemCell}>{row.is_return && <span className={classes.returnTag}>반품</span>}{row.itemname || '-'}{row.line_count > 1 && <span className={classes.more}> 외 {row.line_count - 1}건</span>}</td>
           <td className={classes.num}>{specNum(row.thickness)}</td>
           <td className={classes.num}>{specNum(row.width)}</td>
           <td className={classes.num}>{specNum(row.length)}</td>
@@ -298,14 +298,18 @@ export default function HomePage() {
   const breakdowns = {};
   if (data) {
     breakdowns.sales = { title: '매출 구성', rows: [
-      { op: '', label: '판매 (매출 공급가)', hint: '매출등록 품목 공급가', value: won(sales.total.sales_goods) },
+      { op: '', label: '판매 (매출 공급가)', hint: '매출등록 품목 공급가 − 매출반품 (반품한 날 기준)', value: won(sales.total.sales_goods) },
       { op: '+', label: '매출비용(+)', hint: "매출 기타비용 중 비용여부 '아니오' (매출처 부담)", value: won(sales.total.sales_plus) },
       { op: '=', label: '매출', value: won(sales.total.sales), strong: true },
       { op: '', label: '판매중량', value: kgWeight(sales.total.weight) },
       { op: '', label: '매출 전표', value: `${toNumber(sales.total.slips)}장` },
     ], note: '부가세 제외 · 공급가 기준 · 누르면 매출현황' };
     breakdowns.purchase = { title: '매입 구성', rows: [
-      { op: '=', label: '매입 (품목 공급가)', hint: '매입등록 품목 공급가', value: won(purchase.total.amount), strong: true },
+      ...(toNumber(purchase.total.return?.amount) ? [
+        { op: '', label: '매입 공급가', hint: '매입등록 품목 공급가', value: won(purchase.total.gross_amount) },
+        { op: '−', label: '매입반품', hint: `${toNumber(purchase.total.return?.count)}장 · 반품한 날 기준`, value: won(purchase.total.return?.amount) },
+      ] : []),
+      { op: '=', label: '매입 (품목 공급가)', hint: '매입등록 품목 공급가 − 매입반품', value: won(purchase.total.amount), strong: true },
       { op: '', label: '매입 기타비용', hint: `${toNumber(purchase.total.expense?.count)}건 · 카드 금액과 별도 (재고 원가에 포함)`, value: won(purchase.total.expense?.amount) },
       { op: '', label: '매입중량', value: kgWeight(purchase.total.weight) },
       { op: '', label: '매입 전표', value: `${toNumber(purchase.total.count)}장` },

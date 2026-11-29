@@ -26,6 +26,7 @@ from datetime import date
 from decimal import Decimal
 
 import db as _shared_db
+import report_cache
 
 _connect = _shared_db.connect
 
@@ -87,45 +88,21 @@ def _build_query(filters: dict, cursor):
     elif filters.get("profit") == "LOSS":
         line_where.append("r.profit_amt < 0")
 
-    sql = f"""
-WITH lines AS MATERIALIZED (
-    -- 출고 전표 안에서의 누적 비율 (매출비용을 중량 비율로 배분, 끝전은 마지막 행에 맞춰 합계가 정확히 일치)
-    SELECT d.receiptno, d.lineno, h.receptdate, h.customcode, h.customname, h.manager,
-           d.stocksourcetype, d.stocksourceno, d.stocksourceline,
-           d.itemcode, d.itemname, d.productname, d.materialname, d.surfacename, d.myrtle,
-           d.thickness, d.width, d.length, d.qty, d.weight, d.unit, d.unitprice,
-           COALESCE(d.supplyamt, 0) AS sales_amt, d.warehousecode, d.warehousecodename,
-           COALESCE(d.weight, 0) AS w, COALESCE(d.supplyamt, 0) AS a,
-           SUM(COALESCE(d.weight, 0)) OVER doc AS doc_w,
-           SUM(COALESCE(d.weight, 0)) OVER doc_cum AS cum_w,
-           SUM(COALESCE(d.supplyamt, 0)) OVER doc AS doc_a,
-           SUM(COALESCE(d.supplyamt, 0)) OVER doc_cum AS cum_a,
-           COUNT(*) OVER doc AS doc_n,
-           ROW_NUMBER() OVER doc_cum AS rn
-    FROM Outbound01t h
-    JOIN Outbound02t d ON d.companyid = h.companyid AND d.receiptno = h.receiptno
-    WHERE {" AND ".join(head_where)}
-    WINDOW doc AS (PARTITION BY d.receiptno),
-           doc_cum AS (PARTITION BY d.receiptno ORDER BY d.lineno ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
-),
-price_units AS MATERIALIZED (
-    SELECT code, code_name, UPPER(BTRIM(code) || ' ' || COALESCE(BTRIM(code_name), '')) AS token
-    FROM CodeMaster01t WHERE companyid = %(companyid)s AND groupcode = 'PRICE_UNIT'
-),
-origin AS MATERIALIZED (
-    -- 출고 행의 출처 재고 → 단가·단가기준·원래 출처 (조인 한 번)
+    head_sql = " AND ".join(head_where)
+
+    def origin_cte(name: str, lines: str, ledger_joins: str, ledger_cols: str) -> str:
+        """출고(반품) 행의 출처 재고 → 단가 · 단가기준 · 원래 출처 + 수불장 원가 (조인 한 번)."""
+        return f"""{name} AS MATERIALIZED (
     SELECT l.receiptno, l.lineno, s.unitprice, s.length AS stock_length, s.originalqty AS stock_originalqty,
            COALESCE(os.stockkind, s.stockkind) AS origin_stockkind,
-           io.costamt AS ledger_cost, io.expamt AS ledger_exp, io.feeamt AS ledger_fee,
+           {ledger_cols},
            {_kind_sql("COALESCE(pu.token, UPPER(BTRIM(COALESCE(s.unit, l.unit, ''))))")} AS cost_unit,
            COALESCE(s.originno, l.stocksourceno) AS sn,
            COALESCE(s.originline, l.stocksourceline) AS sl
-    FROM lines l
+    FROM {lines} l
     LEFT JOIN CurrentStock01t s ON s.companyid = %(companyid)s AND s.sourcetype = l.stocksourcetype
                                 AND s.sourceno = l.stocksourceno AND s.sourceline = l.stocksourceline
-    -- 출고 수불 행에 적힌 원가금액 = 이 출고 줄의 매입원가
-    LEFT JOIN Iniop01t io ON io.companyid = %(companyid)s AND io.iniotype = 'OUT'
-                         AND io.receiptno = l.receiptno AND io.lineno = l.lineno
+{ledger_joins}
     -- 재고이전으로 생긴 재고면 원래 출처 재고의 구분(입고/기초/가공)을 따른다
     LEFT JOIN CurrentStock01t os ON s.originno IS NOT NULL AND os.companyid = s.companyid
                                 AND os.sourcetype = s.origintype AND os.sourceno = s.originno AND os.sourceline = s.originline
@@ -135,7 +112,89 @@ origin AS MATERIALIZED (
         ORDER BY (BTRIM(code) = BTRIM(COALESCE(s.unit, l.unit))) DESC
         LIMIT 1
     ) pu ON TRUE
+)"""
+
+    calc_cols = """l.*, o.sn AS origin_no, o.cost_unit,
+           CASE WHEN o.origin_stockkind IN ('OPENING', 'INBOUND', 'PROCESS') THEN o.origin_stockkind
+                ELSE 'UNKNOWN' END AS origin_kind,
+           COALESCE(o.unitprice, 0) AS purchase_price,
+           CASE WHEN COALESCE(l.weight, 0) <> 0 THEN ROUND(COALESCE(o.ledger_cost, 0) / l.weight, 2) END AS costprice,
+           COALESCE(o.ledger_cost, 0) AS cost_total,
+           CASE o.cost_unit
+                WHEN 'TON' THEN COALESCE(l.weight, 0) / 1000
+                WHEN 'QTY' THEN COALESCE(l.qty, 0)
+                WHEN 'LENGTH' THEN COALESCE(o.stock_length, l.length, 0)
+                                   * CASE WHEN COALESCE(o.stock_originalqty, 0) > 0
+                                          THEN COALESCE(l.qty, 0) / o.stock_originalqty ELSE 1 END
+                ELSE COALESCE(l.weight, 0) END AS cost_qty,
+           COALESCE(o.ledger_exp, 0) AS cost_exp,
+           COALESCE(o.ledger_fee, 0) AS cost_fee"""
+    return_line = """d.receiptno, d.lineno, h.receptdate, h.customcode, h.customname, h.manager,
+           d.stocksourcetype, d.stocksourceno, d.stocksourceline,
+           d.itemcode, d.itemname, d.productname, d.materialname, d.surfacename, d.myrtle,
+           d.thickness, d.width, d.length"""
+    origin_sql = origin_cte(
+        "origin", "lines",
+        "    -- 출고 수불 행에 적힌 원가금액 = 이 출고 줄의 매입원가\n"
+        "    LEFT JOIN Iniop01t io ON io.companyid = %(companyid)s AND io.iniotype = 'OUT'\n"
+        "                         AND io.receiptno = l.receiptno AND io.lineno = l.lineno",
+        "io.costamt AS ledger_cost, io.expamt AS ledger_exp, io.feeamt AS ledger_fee")
+    ret_origin_sql = origin_cte(
+        "ret_origin", "ret_lines",
+        "    -- 매입반품 = 빠진 원가 (OUT · PUR_RET 행), 매출반품 = 되돌린 원가 (IN · SAL_RET 행 → 마이너스)\n"
+        "    LEFT JOIN Iniop01t io ON io.companyid = %(companyid)s AND io.iniokind = 'PUR_RET' AND l.doc_kind = 'PURCHASE_RETURN'\n"
+        "                         AND io.receiptno = l.receiptno AND io.lineno = l.lineno\n"
+        "    LEFT JOIN Iniop01t ir ON ir.companyid = %(companyid)s AND ir.iniokind = 'SAL_RET' AND l.doc_kind = 'SALES_RETURN'\n"
+        "                         AND ir.receiptno = l.receiptno AND ir.lineno = l.lineno",
+        "l.sign * COALESCE(io.costamt, ir.costamt) AS ledger_cost, l.sign * COALESCE(io.expamt, ir.expamt) AS ledger_exp, "
+        "l.sign * COALESCE(io.feeamt, ir.feeamt) AS ledger_fee")
+    sql = f"""
+WITH lines AS MATERIALIZED (
+    -- 출고 전표 안에서의 누적 비율 (매출비용을 중량 비율로 배분, 끝전은 마지막 행에 맞춰 합계가 정확히 일치)
+    SELECT 'SALES'::varchar AS doc_kind, 1 AS sign,
+           d.receiptno, d.lineno, h.receptdate, h.customcode, h.customname, h.manager,
+           d.stocksourcetype, d.stocksourceno, d.stocksourceline,
+           d.itemcode, d.itemname, d.productname, d.materialname, d.surfacename, d.myrtle,
+           d.thickness, d.width, d.length, d.qty, d.weight, d.unit, d.unitprice,
+           COALESCE(d.supplyamt, 0) AS sales_amt, 0::numeric AS refund_amt, d.warehousecode, d.warehousecodename,
+           COALESCE(d.weight, 0) AS w, COALESCE(d.supplyamt, 0) AS a,
+           SUM(COALESCE(d.weight, 0)) OVER doc AS doc_w,
+           SUM(COALESCE(d.weight, 0)) OVER doc_cum AS cum_w,
+           SUM(COALESCE(d.supplyamt, 0)) OVER doc AS doc_a,
+           SUM(COALESCE(d.supplyamt, 0)) OVER doc_cum AS cum_a,
+           COUNT(*) OVER doc AS doc_n,
+           ROW_NUMBER() OVER doc_cum AS rn
+    FROM Outbound01t h
+    JOIN Outbound02t d ON d.companyid = h.companyid AND d.receiptno = h.receiptno
+    WHERE {head_sql}
+    WINDOW doc AS (PARTITION BY d.receiptno),
+           doc_cum AS (PARTITION BY d.receiptno ORDER BY d.lineno ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
 ),
+ret_lines AS MATERIALIZED (
+    -- 반품 줄: 매출반품 = 반품한 날 매출 − (수량 · 중량 −, 원가 = 되돌린 원가 −)
+    --          매입반품 = 매출 0, 돌려받은 공급가(refund_amt)보다 재고에서 빠진 원가가 크면 그 차이(매입 부대비 몫)가 손실
+    --          반품 전표에는 기타비용이 없어 배분 비율은 쓰지 않는다 (칸 모양만 맞춘다)
+    SELECT 'SALES_RETURN'::varchar AS doc_kind, -1 AS sign, {return_line}, -d.qty AS qty, -d.weight AS weight, d.unit, d.unitprice,
+           -COALESCE(d.supplyamt, 0) AS sales_amt, 0::numeric AS refund_amt, d.warehousecode, d.warehousecodename,
+           0::numeric AS w, 0::numeric AS a, 0::numeric AS doc_w, 0::numeric AS cum_w, 0::numeric AS doc_a, 0::numeric AS cum_a,
+           1::bigint AS doc_n, 1::bigint AS rn
+    FROM outboundreturn01t h
+    JOIN outboundreturn02t d ON d.companyid = h.companyid AND d.receiptno = h.receiptno
+    WHERE {head_sql}
+    UNION ALL
+    SELECT 'PURCHASE_RETURN', 1, {return_line}, 0, 0, d.unit, d.unitprice,
+           0, COALESCE(d.supplyamt, 0), d.warehousecode, d.warehousecodename,
+           0, 0, 0, 0, 0, 0, 1, 1
+    FROM inboundreturn01t h
+    JOIN inboundreturn02t d ON d.companyid = h.companyid AND d.receiptno = h.receiptno
+    WHERE {head_sql}
+),
+price_units AS MATERIALIZED (
+    SELECT code, code_name, UPPER(BTRIM(code) || ' ' || COALESCE(BTRIM(code_name), '')) AS token
+    FROM CodeMaster01t WHERE companyid = %(companyid)s AND groupcode = 'PRICE_UNIT'
+),
+{origin_sql},
+{ret_origin_sql},
 doc_list AS MATERIALIZED (SELECT DISTINCT receiptno FROM lines),
 sales_cost AS MATERIALIZED (
     -- 출고 기타비용: 비용여부 예 = 매출비용(−), 아니오 = 매출비용(+)
@@ -147,32 +206,23 @@ sales_cost AS MATERIALIZED (
     GROUP BY receiptno
 ),
 calc AS MATERIALIZED (
-    SELECT l.*, o.sn AS origin_no, o.cost_unit,
-           CASE WHEN o.origin_stockkind IN ('OPENING', 'INBOUND', 'PROCESS') THEN o.origin_stockkind
-                ELSE 'UNKNOWN' END AS origin_kind,
-           COALESCE(o.unitprice, 0) AS purchase_price,
-           CASE WHEN COALESCE(l.weight, 0) > 0 THEN ROUND(COALESCE(o.ledger_cost, 0) / l.weight, 2) END AS costprice,
-           COALESCE(o.ledger_cost, 0) AS cost_total,
-           CASE o.cost_unit
-                WHEN 'TON' THEN COALESCE(l.weight, 0) / 1000
-                WHEN 'QTY' THEN COALESCE(l.qty, 0)
-                WHEN 'LENGTH' THEN COALESCE(o.stock_length, l.length, 0)
-                                   * CASE WHEN COALESCE(o.stock_originalqty, 0) > 0
-                                          THEN COALESCE(l.qty, 0) / o.stock_originalqty ELSE 1 END
-                ELSE COALESCE(l.weight, 0) END AS cost_qty,
-           COALESCE(o.ledger_exp, 0) AS cost_exp,
-           COALESCE(o.ledger_fee, 0) AS cost_fee,
+    SELECT {calc_cols},
            COALESCE(sc.cost_minus, 0) AS doc_cost_minus, COALESCE(sc.cost_plus, 0) AS doc_cost_plus,
            CASE WHEN l.doc_w > 0 THEN l.cum_w / l.doc_w WHEN l.doc_a > 0 THEN l.cum_a / l.doc_a ELSE l.rn::numeric / l.doc_n END AS frac_cum,
            CASE WHEN l.doc_w > 0 THEN (l.cum_w - l.w) / l.doc_w WHEN l.doc_a > 0 THEN (l.cum_a - l.a) / l.doc_a ELSE (l.rn - 1)::numeric / l.doc_n END AS frac_prev
     FROM lines l
     JOIN origin o ON o.receiptno = l.receiptno AND o.lineno = l.lineno
     LEFT JOIN sales_cost sc ON sc.receiptno = l.receiptno
+    UNION ALL
+    SELECT {calc_cols}, 0, 0, 1, 0
+    FROM ret_lines l
+    JOIN ret_origin o ON o.receiptno = l.receiptno AND o.lineno = l.lineno
 ),
 amounts AS (
     SELECT c.*,
            -- 네 칸 합계 = 매입원가. 기타비용·가공비 몫은 출고 수불 행 기록 그대로, 나머지 실제원가는 원가구분에 따라 한 칸에
-           CASE WHEN c.origin_kind = 'PROCESS' THEN 0 ELSE c.cost_total - c.cost_exp - c.cost_fee END AS purchase_amt,
+           -- (매입반품은 돌려받은 공급가를 매입가액에서 뺀다 → 남는 것은 돌려받지 못한 매입 부대비 몫)
+           CASE WHEN c.origin_kind = 'PROCESS' THEN 0 ELSE c.cost_total - c.cost_exp - c.cost_fee END - c.refund_amt AS purchase_amt,
            c.cost_fee AS process_amt,
            CASE WHEN c.origin_kind = 'PROCESS' THEN c.cost_total - c.cost_exp - c.cost_fee ELSE 0 END AS material_amt,
            c.cost_exp AS purchase_cost,
@@ -205,9 +255,10 @@ def _build_summary_query(filters: dict):
     }
     sql = """
 WITH lines AS MATERIALIZED (
-    SELECT d.receiptno, d.lineno, h.receptdate, h.customcode, h.customname, d.weight,
+    SELECT 'SALES'::varchar AS doc_kind, 'OUT'::varchar AS io_type, 1 AS sign,
+           d.receiptno, d.lineno, h.receptdate, h.customcode, h.customname, d.weight,
            d.stocksourcetype, d.stocksourceno, d.stocksourceline,
-           COALESCE(d.supplyamt, 0) AS sales_amt,
+           COALESCE(d.supplyamt, 0) AS sales_amt, 0::numeric AS refund_amt,
            COALESCE(d.weight, 0) AS w, COALESCE(d.supplyamt, 0) AS a,
            SUM(COALESCE(d.weight, 0)) OVER doc AS doc_w,
            SUM(COALESCE(d.weight, 0)) OVER doc_cum AS cum_w,
@@ -220,6 +271,22 @@ WITH lines AS MATERIALIZED (
     WHERE h.companyid = %(companyid)s AND h.receptdate BETWEEN %(date_from)s AND %(date_to)s
     WINDOW doc AS (PARTITION BY d.receiptno),
            doc_cum AS (PARTITION BY d.receiptno ORDER BY d.lineno ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+    UNION ALL
+    SELECT 'SALES_RETURN', 'IN', -1, d.receiptno, d.lineno, h.receptdate, h.customcode, h.customname, -d.weight,
+           d.stocksourcetype, d.stocksourceno, d.stocksourceline, -COALESCE(d.supplyamt, 0), 0,
+           0::numeric AS w, 0::numeric AS a, 0::numeric AS doc_w, 0::numeric AS cum_w, 0::numeric AS doc_a, 0::numeric AS cum_a,
+           1::bigint AS doc_n, 1::bigint AS rn
+    FROM outboundreturn01t h
+    JOIN outboundreturn02t d ON d.companyid = h.companyid AND d.receiptno = h.receiptno
+    WHERE h.companyid = %(companyid)s AND h.receptdate BETWEEN %(date_from)s AND %(date_to)s
+    UNION ALL
+    SELECT 'PURCHASE_RETURN', 'OUT', 1, d.receiptno, d.lineno, h.receptdate, h.customcode, h.customname, 0,
+           d.stocksourcetype, d.stocksourceno, d.stocksourceline, 0, COALESCE(d.supplyamt, 0),
+           0::numeric AS w, 0::numeric AS a, 0::numeric AS doc_w, 0::numeric AS cum_w, 0::numeric AS doc_a, 0::numeric AS cum_a,
+           1::bigint AS doc_n, 1::bigint AS rn
+    FROM inboundreturn01t h
+    JOIN inboundreturn02t d ON d.companyid = h.companyid AND d.receiptno = h.receiptno
+    WHERE h.companyid = %(companyid)s AND h.receptdate BETWEEN %(date_from)s AND %(date_to)s
 ),
 sales_cost AS MATERIALIZED (
     SELECT x.receiptno,
@@ -231,27 +298,29 @@ sales_cost AS MATERIALIZED (
     GROUP BY x.receiptno
 ),
 calc AS (
-    SELECT l.receiptno, l.receptdate, l.customcode, l.customname, l.weight, l.sales_amt,
+    SELECT l.doc_kind, l.receiptno, l.receptdate, l.customcode, l.customname, l.weight, l.sales_amt, l.refund_amt,
            CASE WHEN COALESCE(os.stockkind, s.stockkind) IN ('OPENING', 'INBOUND', 'PROCESS')
                 THEN COALESCE(os.stockkind, s.stockkind) ELSE 'UNKNOWN' END AS origin_kind,
-           COALESCE(io.costamt, 0) AS cost_total,
-           COALESCE(io.expamt, 0) AS cost_exp,
-           COALESCE(io.feeamt, 0) AS cost_fee,
+           l.sign * COALESCE(io.costamt, ir.costamt, 0) AS cost_total,
+           l.sign * COALESCE(io.expamt, ir.expamt, 0) AS cost_exp,
+           l.sign * COALESCE(io.feeamt, ir.feeamt, 0) AS cost_fee,
            COALESCE(sc.cost_minus, 0) AS doc_cost_minus, COALESCE(sc.cost_plus, 0) AS doc_cost_plus,
            CASE WHEN l.doc_w > 0 THEN l.cum_w / l.doc_w WHEN l.doc_a > 0 THEN l.cum_a / l.doc_a ELSE l.rn::numeric / l.doc_n END AS frac_cum,
            CASE WHEN l.doc_w > 0 THEN (l.cum_w - l.w) / l.doc_w WHEN l.doc_a > 0 THEN (l.cum_a - l.a) / l.doc_a ELSE (l.rn - 1)::numeric / l.doc_n END AS frac_prev
     FROM lines l
     LEFT JOIN CurrentStock01t s ON s.companyid = %(companyid)s AND s.sourcetype = l.stocksourcetype
                                 AND s.sourceno = l.stocksourceno AND s.sourceline = l.stocksourceline
-    LEFT JOIN Iniop01t io ON io.companyid = %(companyid)s AND io.iniotype = 'OUT'
+    LEFT JOIN Iniop01t io ON io.companyid = %(companyid)s AND io.iniotype = 'OUT' AND l.io_type = 'OUT'
                          AND io.receiptno = l.receiptno AND io.lineno = l.lineno
+    LEFT JOIN Iniop01t ir ON ir.companyid = %(companyid)s AND ir.iniokind = 'SAL_RET' AND l.io_type = 'IN'
+                         AND ir.receiptno = l.receiptno AND ir.lineno = l.lineno
     LEFT JOIN CurrentStock01t os ON s.originno IS NOT NULL AND os.companyid = s.companyid
                                 AND os.sourcetype = s.origintype AND os.sourceno = s.originno AND os.sourceline = s.originline
     LEFT JOIN sales_cost sc ON sc.receiptno = l.receiptno
 ),
 amounts AS (
-    SELECT c.receiptno, c.receptdate, c.customcode, c.customname, c.weight, c.sales_amt,
-           CASE WHEN c.origin_kind = 'PROCESS' THEN 0 ELSE c.cost_total - c.cost_exp - c.cost_fee END AS purchase_amt,
+    SELECT c.doc_kind, c.receiptno, c.receptdate, c.customcode, c.customname, c.weight, c.sales_amt,
+           CASE WHEN c.origin_kind = 'PROCESS' THEN 0 ELSE c.cost_total - c.cost_exp - c.cost_fee END - c.refund_amt AS purchase_amt,
            c.cost_fee AS process_amt,
            CASE WHEN c.origin_kind = 'PROCESS' THEN c.cost_total - c.cost_exp - c.cost_fee ELSE 0 END AS material_amt,
            c.cost_exp AS purchase_cost,
@@ -289,6 +358,7 @@ def materialize(cursor, filters: dict, table: str = "gp_filtered") -> str:
     return f"pg_temp.{table}"
 
 
+@report_cache.cached("gross-profit-analysis")
 def analyze(companyid: str, date_from: date, date_to: date, customer: str = "", keyword: str = "",
             material: str = "", warehouse: str = "", origin: str = "", profit: str = ""):
     filters = {"companyid": companyid, "date_from": date_from, "date_to": date_to, "customer": customer.strip(),
@@ -298,7 +368,7 @@ def analyze(companyid: str, date_from: date, date_to: date, customer: str = "", 
     with _connect() as connection, connection.cursor() as cursor:
         table = materialize(cursor, filters)
         cursor.execute(
-            f"""SELECT receiptno, lineno, receptdate, customcode, customname, manager,
+            f"""SELECT doc_kind, receiptno, lineno, receptdate, customcode, customname, manager,
                    itemcode, itemname, productname, materialname, surfacename, myrtle,
                    thickness, width, length, qty, weight, unit, unitprice AS sales_price,
                    purchase_price, costprice, cost_unit, ROUND(cost_qty, 3) AS cost_qty,
@@ -335,4 +405,6 @@ def analyze(companyid: str, date_from: date, date_to: date, customer: str = "", 
         {"line_count": 0, "qty": 0, "weight": 0, **{field: 0 for field in AMOUNT_FIELDS}})
     for row in rows:
         with_margin(row)
+        if row.get("doc_kind") != "SALES":
+            row["margin_rate"] = None   # 반품 줄은 마진율을 따로 보이지 않는다 (소계 · 합계 마진에만 반영)
     return {"items": rows, "groups": groups, "total": total, "truncated": truncated, "max_rows": MAX_ROWS}

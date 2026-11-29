@@ -38,11 +38,16 @@ const MenuName = ({ item }) => <span className={classes.lbl}>
 </span>;
 // AI 배지 정렬: 배지 달린 메뉴 중 가장 긴 이름을 굵은 글자(700 · 13px)로 재서 --ai-nm 에 넣는다
 // (굵은 글자 기준이라 메뉴를 골라 글자가 굵어져도 배지가 움직이지 않는다)
-function alignAI(root, items) {
-  if (!root) return;
+// AI 배지 달린 메뉴 이름들 (글자 하나로 — 바뀌었는지 비교용)
+function aiLabelsOf(items) {
   const labels = [];
   const walk = (list) => list.forEach((item) => { if (item.links) walk(item.links); else if (item.ai) labels.push(item.label); });
-  walk(items);
+  walk(items || []);
+  return labels.join('|');
+}
+function alignAI(root, aiLabels) {
+  if (!root) return;
+  const labels = aiLabels ? aiLabels.split('|') : [];
   if (!labels.length) { root.style.removeProperty('--ai-nm'); return; }
   const probe = document.createElement('span');
   probe.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap;font-size:13px;font-weight:700;letter-spacing:normal';
@@ -118,7 +123,11 @@ function MenuGroup({ group, open, onToggle, pathname, navigate, favorites, onTog
         <div className={classes.subs}>
           {group.links.map((section) => (Array.isArray(section.links) ? (
             <div key={section.label}>
-              <div className={classes.hd}>{section.label}</div>
+              {/* 소제목: 누르면 이 업무의 흐름(업무 흐름 화면) */}
+              <button type="button" className={`${classes.hd} ${classes.hdLink}`} title={`${group.label} 업무 흐름 보기`}
+                {...preloadProps('/ProcessMap')} onClick={() => navigate(`/ProcessMap?flow=${encodeURIComponent(group.label)}`)}>
+                {section.label}<span className={classes.hdGo}>흐름 보기</span>
+              </button>
               {section.links.map((link) => (
                 <MenuRow key={link.label} item={link} pathname={pathname} navigate={navigate}
                   favorite={favorites.has(link.MenuID)} onToggleFavorite={onToggleFavorite} />
@@ -302,13 +311,16 @@ export function SidebarNav({
   const favMode = view === 'fav';
   // 그린 뒤 AI 배지 위치를 맞춘다 (글꼴을 늦게 받으면 받은 뒤 한 번 더)
   const sidebarRef = useRef(null);
+  // AI 배지가 붙은 메뉴 이름이 바뀔 때만 다시 잰다 — 글자 폭을 재면 브라우저가 화면 전체 배치를 다시 계산하므로
+  // (메뉴 목록 배열은 레이아웃이 다시 그려질 때마다 새로 만들어져, items 기준이면 표에 입력할 때마다 큰 표까지 다시 계산됐다)
+  const aiLabels = aiLabelsOf(items);
   useLayoutEffect(() => {
     if (collapsed) return undefined;
     let alive = true;
-    alignAI(sidebarRef.current, items);
-    document.fonts?.ready?.then(() => { if (alive) alignAI(sidebarRef.current, items); });
+    alignAI(sidebarRef.current, aiLabels);
+    document.fonts?.ready?.then(() => { if (alive) alignAI(sidebarRef.current, aiLabels); });
     return () => { alive = false; };
-  }, [items, collapsed]);
+  }, [aiLabels, collapsed]);
   const favRows = favoriteItems.map((item) => ({ ...item, fav: true }));
 
   return (

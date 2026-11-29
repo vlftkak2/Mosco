@@ -45,6 +45,16 @@ function originDetail(entry) {
   return '';
 }
 
+// 출고 · 반품 한 단계의 산식 (매출반품은 그 매출에서 아직 되돌리지 않은 원가를 반품 비율로 되돌린다)
+const stepFormula = (step) => {
+  if (step.restore) {
+    if (step.sale_cost === null || step.sale_cost === undefined) return `되돌림 ${won(step.costamt)} (원 매출 ${step.orgreceiptno || ''})`;
+    return step.takes_all ? `판 원가 남은 전부 → ${won(step.sale_cost)}`
+      : `판 원가 ${won(step.sale_cost)} × ${kg(step.weight)} ÷ ${kg(step.sale_weight)} = ${won(step.raw_cost)}`;
+  }
+  return step.takes_all ? `잔량 전부 → ${won(step.before_cost)}` : `${won(step.before_cost)} × ${kg(step.weight)} ÷ ${kg(step.before_weight)} = ${won(step.raw_cost)}`;
+};
+
 export default function StockCostHistoryModal({ lot, onClose }) {
   const [state, setState] = useState({ key: '', data: null, error: '' });
   const key = lot ? `${lot.sourcetype}:${lot.sourceno}:${lot.sourceline}` : '';
@@ -74,14 +84,14 @@ export default function StockCostHistoryModal({ lot, onClose }) {
   const steps = data?.steps || [];
 
   return <Modal opened={Boolean(lot)} onClose={onClose} centered size="min(1200px, calc(100vw - 32px))" padding={0} withCloseButton={false}
-    styles={{ content: { borderRadius: 6, overflow: 'hidden' }, body: { padding: 0 } }}>
-    <div className={classes.wrap}>
+    styles={{ content: { borderRadius: 10, overflow: 'hidden' }, body: { padding: 0 } }}>
+    {/* 열릴 때 초점은 창 본문에 (닫기 버튼에 테두리가 생기지 않게) — Esc 로 닫기는 그대로 */}
+    <div className={classes.wrap} tabIndex={-1} data-autofocus>
       <header className={classes.head}>
         <div className={classes.headText}>
-          <h2 className={classes.title}>재고 원가 이력</h2>
+          <span className={classes.eyebrow}>재고 원가 이력</span>
+          <h2 className={classes.title}>{info ? info.itemname : '재고 원가 이력'}</h2>
           {info && <p className={classes.subtitle}>
-            <b>{info.itemname}</b>
-            {info.productname && <span>{info.productname}</span>}
             <span>{info.warehousecodename}</span>
             <span>{info.kindname} 재고</span>
             <span className={classes.mono}>{docNo(info.sourceno, info.sourceline)}</span>
@@ -93,42 +103,51 @@ export default function StockCostHistoryModal({ lot, onClose }) {
       {!ready ? <div className={classes.message}><Loader color="red" size="sm" />불러오는 중</div>
         : (state.error || !data) ? <div className={classes.message}>{state.error || '원가 이력이 없습니다.'}</div>
           : <div className={classes.body}>
+            {/* 요약: 입고원가 − 출고원가 = 재고금액 (+ kg당 원가) · 아래 중량 막대 */}
             <section className={classes.summary}>
-              <div className={classes.metric}><span>입고원가</span><b>{won(summary.in_cost)}<small>원</small></b><em>{kg(summary.in_weight)} kg</em></div>
-              <div className={classes.metric}><span>출고원가</span><b>{won(summary.out_cost)}<small>원</small></b><em>{kg(summary.out_weight)} kg</em></div>
-              <div className={`${classes.metric} ${classes.metricMain}`}><span>재고금액</span><b>{won(summary.stock_cost)}<small>원</small></b><em>{kg(summary.stock_weight)} kg</em></div>
-              <div className={classes.metric}><span>kg당 원가</span><b>{perKg(summary.stock_cost, summary.stock_weight)}<small>원</small></b>
-                <em className={summary.balanced ? classes.checkOk : classes.checkBad}>{summary.balanced ? '원가 검증 정상 (입고 = 출고 + 재고)' : '원가 합계 불일치 — 확인 필요'}</em></div>
+              <div className={classes.equation}>
+                <div className={classes.metric}><span>입고원가</span><b>{won(summary.in_cost)}<small>원</small></b><em>{kg(summary.in_weight)} kg</em></div>
+                <i className={classes.op} aria-hidden="true">−</i>
+                <div className={classes.metric}><span>출고원가</span><b>{won(summary.out_cost)}<small>원</small></b><em>{kg(summary.out_weight)} kg</em></div>
+                <i className={classes.op} aria-hidden="true">=</i>
+                <div className={`${classes.metric} ${classes.metricMain}`}><span>재고금액</span><b>{won(summary.stock_cost)}<small>원</small></b><em>{kg(summary.stock_weight)} kg</em></div>
+                <div className={`${classes.metric} ${classes.metricSide}`}><span>kg당 원가</span><b>{perKg(summary.stock_cost, summary.stock_weight)}<small>원</small></b>
+                  <em className={summary.balanced ? classes.checkOk : classes.checkBad}>{summary.balanced ? '원가 검증 정상' : '원가 합계 불일치 — 확인 필요'}</em></div>
+              </div>
             </section>
 
             <section className={classes.section}>
               <div className={classes.sectionHead}>
                 <h3>원가 구성</h3>
-                <p>원 전표부터 이 재고가 만들어지기까지 원가가 어떻게 정해졌는지 보여줍니다.</p>
+                <p>원 전표부터 이 재고가 만들어지기까지 원가가 어떻게 정해졌는지 순서대로 보여줍니다.</p>
               </div>
-              <ol className={classes.timeline}>
-                {data.origin.map((entry) => <li key={`${entry.is_out ? 'out' : 'lot'}:${entry.receiptno}:${entry.lineno}`}
-                  className={`${classes.step} ${entry.is_out ? classes.stepOut : ''} ${entry.is_this ? classes.stepThis : ''}`}>
-                  <div className={classes.stepMain}>
-                    <span className={classes.stepDate}>{day(entry.iniodate)}</span>
-                    <span className={classes.stepKind}>{entry.kindname}</span>
-                    <span className={classes.stepDoc}>
-                      <span className={classes.mono}>{docNo(entry.receiptno, entry.lineno)}</span>
-                      {entry.customname && <span>{entry.customname}</span>}
-                      {entry.is_this && <span className={classes.thisTag}>현재 재고</span>}
-                    </span>
-                    <span className={classes.stepWeight}>{entry.is_out ? '−' : ''}{kg(entry.weight)} kg</span>
-                    <span className={classes.stepAmount}>{entry.is_out ? '−' : ''}{won(entry.costamt)}<small>원</small></span>
+              {/* 원 전표 → … → 현재 재고: 한 줄씩 (번호 · 구분 · 일자 · 전표 · 중량 · 금액, 아래 산식) */}
+              <ol className={classes.rows}>
+                {data.origin.map((entry, index) => <li key={`${entry.is_out ? 'out' : 'lot'}:${entry.receiptno}:${entry.lineno}`}
+                  className={`${classes.row} ${entry.is_out ? classes.stepOut : ''} ${entry.is_this ? classes.stepThis : ''}`}>
+                  <span className={classes.stepNum}>{index + 1}</span>
+                  <div className={classes.rowBody}>
+                    <div className={classes.rowMain}>
+                      <span className={classes.stepKind}>{entry.kindname}</span>
+                      <span className={classes.stepDate}>{day(entry.iniodate)}</span>
+                      <span className={classes.stepDoc}>
+                        <span className={classes.mono}>{docNo(entry.receiptno, entry.lineno)}</span>
+                        {entry.customname && <span className={classes.stepCustom}>{entry.customname}</span>}
+                        {entry.is_this && <span className={classes.thisTag}>현재 재고</span>}
+                      </span>
+                      <span className={classes.stepWeight}>{entry.is_out ? '−' : ''}{kg(entry.weight)} kg</span>
+                      <span className={classes.stepAmount}>{entry.is_out ? '−' : ''}{won(entry.costamt)}<small>원</small></span>
+                    </div>
+                    {originDetail(entry) && <div className={classes.stepDetail}>{originDetail(entry)}</div>}
                   </div>
-                  <div className={classes.stepDetail}>{originDetail(entry)}</div>
                 </li>)}
               </ol>
             </section>
 
             <section className={classes.section}>
               <div className={classes.sectionHead}>
-                <h3>출고 내역</h3>
-                <p>출고원가 = 직전 재고금액 × 출고중량 ÷ 직전 재고중량 (원 단위 반올림, 잔량을 모두 출고하면 남은 금액 전부)</p>
+                <h3>출고 · 반품 내역{steps.length > 0 && <span className={classes.count}>{steps.length}건</span>}</h3>
+                <p>출고원가 = 직전 재고금액 × 출고중량 ÷ 직전 재고중량 (원 단위 반올림, 잔량을 모두 출고하면 남은 금액 전부) · 매출반품은 그 매출 원가를 반품 비율로 되돌립니다 (+)</p>
               </div>
               {steps.length ? <div className={classes.tableBox}>
                 <table className={classes.table}>
@@ -142,25 +161,28 @@ export default function StockCostHistoryModal({ lot, onClose }) {
                     <th className={classes.r}>출고원가</th><th className={classes.r}>매입가액</th><th className={classes.r}>매입부대비</th>
                     <th className={classes.r}>가공비</th><th className={classes.r}>재고금액</th><th className={classes.r}>재고중량</th>
                   </tr></thead>
-                  <tbody>{steps.map((step) => <tr key={`${step.receiptno}:${step.lineno}`}>
+                  <tbody>{steps.map((step) => { const formula = stepFormula(step); return <tr key={`${step.receiptno}:${step.lineno}`}>
                     <td>{day(step.iniodate)}</td>
                     <td>{step.kindname}</td>
                     <td className={classes.mono}>{docNo(step.receiptno, step.lineno)}</td>
                     <td className={classes.ellipsis} title={step.customname || ''}>{step.customname || ''}</td>
                     <td className={classes.r}>{kg(step.weight)}</td>
-                    <td className={classes.formula} title={step.matches ? undefined : '전표 수정 순서 등으로 다시 계산한 값과 기록 금액이 다릅니다. 기록 금액이 기준입니다.'}>
-                      {step.takes_all ? `잔량 전부 → ${won(step.before_cost)}` : `${won(step.before_cost)} × ${kg(step.weight)} ÷ ${kg(step.before_weight)} = ${won(step.raw_cost)}`}
+                    <td className={classes.formula} title={step.matches ? formula : '전표 수정 순서 등으로 다시 계산한 값과 기록 금액이 다릅니다. 기록 금액이 기준입니다.'}>
+                      {formula}
                       {!step.matches && <span className={classes.warnText}> · 기록 금액 기준</span>}
                     </td>
-                    <td className={`${classes.r} ${classes.strong}`}>{won(step.costamt)}</td>
+                    <td className={`${classes.r} ${classes.strong}`}>{step.restore ? `+${won(step.costamt)}` : won(step.costamt)}</td>
                     <td className={classes.r}>{won(step.realamt)}</td>
                     <td className={classes.r}>{won(step.expamt)}</td>
                     <td className={classes.r}>{won(step.feeamt)}</td>
                     <td className={classes.r}>{won(step.after_cost)}</td>
                     <td className={classes.r}>{kg(step.after_weight)}</td>
-                  </tr>)}</tbody>
+                  </tr>; })}</tbody>
                 </table>
-              </div> : <div className={classes.empty}>아직 출고된 내역이 없습니다.</div>}
+              </div> : <div className={classes.empty}>
+                <strong>아직 출고된 내역이 없습니다</strong>
+                <span>매출 · 가공투입 · 이동출고 · 매입반품으로 빠지거나 매출반품으로 돌아오면 여기에 순서대로 쌓입니다.</span>
+              </div>}
             </section>
           </div>}
     </div>

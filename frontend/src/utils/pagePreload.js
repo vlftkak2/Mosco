@@ -14,8 +14,10 @@ export const pageLoaders = {
   '/ItemProcessRegister': () => import('../pages/process/ItemProcessRegister'),
   '/ItemProcessSearch': () => import('../pages/process/ItemProcessSearch'),
   '/InboundRegisterPage': () => import('../pages/inbound/InboundRegisterPage'),
+  '/InboundReturnPage': () => import('../pages/inbound/InboundReturnPage'),
   '/InboundSearchPage': () => import('../pages/inbound/InboundSearchPage'),
   '/OutboundRegisterPage': () => import('../pages/outbound/OutboundRegisterPage'),
+  '/OutboundReturnPage': () => import('../pages/outbound/OutboundReturnPage'),
   '/OutboundSearchPage': () => import('../pages/outbound/OutboundSearchPage'),
   '/StockStandPage': () => import('../pages/inventory/StockStandPage'),
   '/CurrentStockPage': () => import('../pages/inventory/CurrentStockPage'),
@@ -41,6 +43,7 @@ export const pageLoaders = {
   '/LeaveStatus': () => import('../pages/eapproval/LeaveStatus'),
   '/PayrollEntry': () => import('../pages/payroll/PayrollEntry'),
   '/PayrollLedger': () => import('../pages/payroll/PayrollLedger'),
+  '/PayrollItems': () => import('../pages/payroll/PayrollItems'),
   '/MyPayroll': () => import('../pages/payroll/MyPayroll'),
   '/AiCost': () => import('../pages/system/AiCost'),
   '/UserInfo': () => import('../pages/system/UserInfo'),
@@ -53,6 +56,7 @@ export const pageLoaders = {
   '/CustomerBalanceDashboard': () => import('../pages/receiptpayment/CustomerBalanceDashboard'),
   '/GrossProfit': () => import('../pages/outbound/GrossProfit'),
   '/GrossProfitDashboard': () => import('../pages/outbound/GrossProfitDashboard'),
+  '/ProcessMap': () => import('../pages/guide/ProcessMap'),
 };
 const aliases = { '/CustomPage': '/CustomerPage', '/CustomerSupport': '/Board' };
 
@@ -74,20 +78,22 @@ export function preloadPage(path) {
   return requested.get(key);
 }
 
-// 열 수 있는 화면들을 한가할 때 하나씩 받는다 (앞 화면 받기가 끝나야 다음). 앞쪽 경로가 먼저.
+// 열 수 있는 화면들을 한가할 때 미리 받는다. 앞쪽 경로(자주 쓰는 메뉴)가 먼저.
+// 동시에 3개까지 받고(하나씩 받으면 50개 화면이 모두 준비되기까지 오래 걸림), 브라우저가 바쁘면 최대 1초만 미룬다.
+const PRELOAD_PARALLEL = 3;
 export function preloadPagesWhenIdle(paths) {
   const queue = [...new Set(paths)].filter((path) => loaderFor(path));
   let cancelled = false;
   const idle = window.requestIdleCallback
-    ? (callback) => window.requestIdleCallback(callback, { timeout: 3000 })
-    : (callback) => window.setTimeout(callback, 400);
+    ? (callback) => window.requestIdleCallback(callback, { timeout: 1000 })
+    : (callback) => window.setTimeout(callback, 200);
   const next = () => {
     if (cancelled || !queue.length) return;
     idle(() => {
-      if (cancelled) return;
+      if (cancelled || !queue.length) return;
       Promise.resolve(preloadPage(queue.shift())).finally(next);
     });
   };
-  next();
+  for (let worker = 0; worker < PRELOAD_PARALLEL; worker += 1) next();
   return () => { cancelled = true; };
 }

@@ -17,6 +17,8 @@ import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import classes from '../../styles/pages/InboundSearch.module.css';
 import { cachedDateFormat, kstDate, todayKST } from '../../utils/dateFormat';
 import { apiErrorMessage } from '../../utils/apiError';
+import { createPageCache, pageKey } from '../../utils/pageCache';
+import { FastTd, FastTr } from '../../components/common/FastTable';
 
 const PAGE_SIZE_OPTIONS = [
   { value: '15', label: '15개씩' },
@@ -80,13 +82,13 @@ const displayNumber = (value, maximumFractionDigits = 3) => {
 const NUMBER_KEYS = new Set(['myrtle', 'thickness', 'width', 'length', 'qty', 'weight', 'totalweight', 'lineno']);
 const MONEY_KEYS = new Set(['supplyamt', 'vat', 'unitamt', 'costamt', 'unitprice']);
 const renderCell = (key, item) => {
-  if (key === 'receptdate') return <Table.Td key={key} ta="center">{displayDate(item.receptdate)}</Table.Td>;
-  if (key === 'created_at' || key === 'updated_at') return <Table.Td key={key} ta="center">{displayDateTime(item[key])}</Table.Td>;
-  if (key === 'adjweight') return <Table.Td key={key} ta="right">{Number(item.adjweight) ? displayNumber(item.adjweight) : ''}</Table.Td>;
-  if (NUMBER_KEYS.has(key)) return <Table.Td key={key} ta="right">{displayNumber(item[key])}</Table.Td>;
-  if (MONEY_KEYS.has(key)) return <Table.Td key={key} ta="right">{displayNumber(item[key], 2)}</Table.Td>;
-  if (key === 'kind_label') return <Table.Td key={key} ta="center">{item.kind_label}</Table.Td>;
-  return <Table.Td key={key} title={item[key] || undefined}>{item[key]}</Table.Td>;
+  if (key === 'receptdate') return <FastTd key={key} ta="center">{displayDate(item.receptdate)}</FastTd>;
+  if (key === 'created_at' || key === 'updated_at') return <FastTd key={key} ta="center">{displayDateTime(item[key])}</FastTd>;
+  if (key === 'adjweight') return <FastTd key={key} ta="right">{Number(item.adjweight) ? displayNumber(item.adjweight) : ''}</FastTd>;
+  if (NUMBER_KEYS.has(key)) return <FastTd key={key} ta="right">{displayNumber(item[key])}</FastTd>;
+  if (MONEY_KEYS.has(key)) return <FastTd key={key} ta="right">{displayNumber(item[key], 2)}</FastTd>;
+  if (key === 'kind_label') return <FastTd key={key} ta="center">{item.kind_label}</FastTd>;
+  return <FastTd key={key} title={item[key] || undefined}>{item[key]}</FastTd>;
 };
 
 const FILTERS = [
@@ -184,24 +186,44 @@ export default function OutboundSearchPage() {
 
   // 요약(건수·합계)은 조회조건이 바뀌었을 때(또는 탭 복귀 등 force)만 서버에 계산을 요청한다. 쪽 넘김은 행만 가져온다.
   const summaryKeyRef = useRef('');
+  // 쪽 캐시: 받은 쪽은 잠깐 기억하고 앞뒤 쪽은 미리 받아 둔다 → 쪽 번호를 누르자마자 바뀜 (utils/pageCache.js)
+  // 조회조건이 바뀌거나(요약 다시 계산) 탭 복귀(force)면 캐시를 버리고 서버에서 새로 받는다.
+  const cacheRef = useRef(null);
+  if (!cacheRef.current) cacheRef.current = createPageCache();
+  const totalRef = useRef(0);
   const loadItems = useCallback(async (requestedPage, requestedFilters, requestedPageSize, force = false) => {
+    const cache = cacheRef.current;
     const requestId = ++requestIdRef.current;
-    setLoading(true);
     const summaryKey = JSON.stringify(requestedFilters);
     const withSummary = force || summaryKey !== summaryKeyRef.current;
+    if (withSummary) cache.clear();
+    const base = { page_size: requestedPageSize };
+    Object.entries(requestedFilters).forEach(([key, value]) => {
+      if (String(value || '').trim()) base[key] = String(value).trim();
+    });
+    const keyOf = (target) => pageKey({ ...base, page: target });
+    const fetchPage = (target, summary) => () => axios.get('/api/outbound-search/details', { ...authConfig(), params: { ...base, page: target, summary } }).then(({ data }) => data);
+    const hit = withSummary ? null : cache.get(keyOf(requestedPage));
+    if (hit) { setItems(hit.items || []); setLoading(false); } else setLoading(true);
     try {
-      const params = { page: requestedPage, page_size: requestedPageSize, summary: withSummary };
-      Object.entries(requestedFilters).forEach(([key, value]) => {
-        if (String(value || '').trim()) params[key] = String(value).trim();
-      });
-      const { data } = await axios.get('/api/outbound-search/details', { ...authConfig(), params });
+      const data = hit || await (withSummary
+        ? fetchPage(requestedPage, true)()
+        : cache.fetch(keyOf(requestedPage), fetchPage(requestedPage, false)));
       if (requestId !== requestIdRef.current) return;
-      setItems(data.items || []);
-      if (data.summary) {
-        setTotal(data.total || 0);
-        setSummary(data.summary);
-        summaryKeyRef.current = summaryKey;
+      if (!hit) {
+        setItems(data.items || []);
+        if (data.summary) {
+          setTotal(data.total || 0);
+          setSummary(data.summary);
+          summaryKeyRef.current = summaryKey;
+          totalRef.current = data.total || 0;
+        }
+        if (withSummary) void cache.fetch(keyOf(requestedPage), () => data);   // 이 쪽도 기억 (앞뒤로 갔다 돌아와도 바로)
       }
+      const pageCount = Math.ceil(totalRef.current / requestedPageSize);
+      [requestedPage + 1, requestedPage - 1].forEach((target) => {
+        if (target >= 1 && target <= pageCount) cache.prefetch(keyOf(target), fetchPage(target, false));
+      });
     } catch (error) {
       if (requestId === requestIdRef.current) {
         summaryKeyRef.current = '';
@@ -320,10 +342,10 @@ export default function OutboundSearchPage() {
               style={{ width: tableWidth, minWidth: tableWidth, tableLayout: 'fixed' }}>
               <colgroup>{TABLE_COLUMNS.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: `${columnWidths[column.key] ?? column.width}px` }} />)}</colgroup>
               <Table.Thead><Table.Tr>{TABLE_COLUMNS.map(renderHeader)}</Table.Tr></Table.Thead>
-              <Table.Tbody>{items.length ? items.map((item, index) => <Table.Tr key={`${item.kind}:${item.receiptno}:${item.lineno}`}>
-                  <Table.Td ta="center">{(page - 1) * pageSize + index + 1}</Table.Td>
+              <Table.Tbody>{items.length ? items.map((item, index) => <FastTr key={`${item.kind}:${item.receiptno}:${item.lineno}`}>
+                  <FastTd ta="center">{(page - 1) * pageSize + index + 1}</FastTd>
                   {TABLE_COLUMNS.slice(1).map((column) => renderCell(column.key, item))}
-                </Table.Tr>) : !loading && <Table.Tr><Table.Td colSpan={TABLE_COLUMNS.length} className={classes.emptyCell}>
+                </FastTr>) : !loading && <Table.Tr><Table.Td colSpan={TABLE_COLUMNS.length} className={classes.emptyCell}>
                   <Box className={classes.emptyState}>
                     <span className={classes.emptyIcon}><IconInbox size={22} stroke={1.6} /></span>
                     <span className={classes.emptyTitle}>표시할 출고 상세 내역이 없습니다.</span>

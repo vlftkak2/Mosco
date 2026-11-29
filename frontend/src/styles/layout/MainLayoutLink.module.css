@@ -110,3 +110,9 @@
 .xall { place-items: start; padding: 5px; }
 .gb { place-items: start; padding: 6px; }
 .col .gb { place-items: start center; padding: 8px 0 0; }
+
+/* 소제목 = 업무 흐름 링크: 평소엔 그대로, 올리면 빨간 글자 + 오른쪽 '흐름 보기' */
+.hdLink { display: flex; width: 100%; align-items: center; gap: 6px; border: 0; border-radius: 6px; background: none; font-family: inherit; text-align: left; cursor: pointer; }
+.hdLink:hover, .hdLink:focus-visible { color: #e0434b; }
+.hdGo { margin-left: auto; color: #e0434b; font-size: 10.5px; font-weight: 700; opacity: 0; transition: opacity .12s; }
+.hdLink:hover .hdGo, .hdLink:focus-visible .hdGo { opacity: 1; }

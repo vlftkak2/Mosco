@@ -23,8 +23,10 @@ const ItemProcessMaster = lazy(pageLoaders['/ItemProcessMaster']);
 const ItemProcessRegister = lazy(pageLoaders['/ItemProcessRegister']);
 const ItemProcessSearch = lazy(pageLoaders['/ItemProcessSearch']);
 const InboundRegisterPage = lazy(pageLoaders['/InboundRegisterPage']);
+const InboundReturnPage = lazy(pageLoaders['/InboundReturnPage']);
 const InboundSearchPage = lazy(pageLoaders['/InboundSearchPage']);
 const OutboundRegisterPage = lazy(pageLoaders['/OutboundRegisterPage']);
+const OutboundReturnPage = lazy(pageLoaders['/OutboundReturnPage']);
 const OutboundSearchPage = lazy(pageLoaders['/OutboundSearchPage']);
 const StockStandPage = lazy(pageLoaders['/StockStandPage']);
 const CurrentStockPage = lazy(pageLoaders['/CurrentStockPage']);
@@ -44,6 +46,7 @@ const EApprovalForm = lazy(pageLoaders['/EApprovalForm']);
 const LeaveStatus = lazy(pageLoaders['/LeaveStatus']);
 const PayrollEntry = lazy(pageLoaders['/PayrollEntry']);
 const PayrollLedger = lazy(pageLoaders['/PayrollLedger']);
+const PayrollItems = lazy(pageLoaders['/PayrollItems']);
 const MyPayroll = lazy(pageLoaders['/MyPayroll']);
 const AiCost = lazy(pageLoaders['/AiCost']);
 const AIAssistantPage = lazy(pageLoaders['/AIAssistant']);
@@ -57,6 +60,7 @@ const CustomerLedger = lazy(pageLoaders['/CustomerLedger']);
 const CustomerBalanceDashboard = lazy(pageLoaders['/CustomerBalanceDashboard']);
 const GrossProfit = lazy(pageLoaders['/GrossProfit']);
 const GrossProfitDashboard = lazy(pageLoaders['/GrossProfitDashboard']);
+const ProcessMap = lazy(pageLoaders['/ProcessMap']);
 
 
 const RequireMenuAccess = ({ menuid, children }) => {
@@ -93,6 +97,8 @@ function App() {
             </RequireAuth>
           }>
           <Route path="/HomePage" element={menuPage('HOME', <HomePage />)} />
+          {/* 업무 흐름: 로그인한 누구나 (권한 없는 메뉴는 화면 안에서 흐리게) */}
+          <Route path="/ProcessMap" element={<ProcessMap />} />
 
   
           <Route path="/User" element={menuPage('COMPANY_USER_MANAGEMENT', <User />)} />
@@ -105,8 +111,10 @@ function App() {
           <Route path="/ItemProcessRegister" element={menuPage('ITEM_PROCESS_REGISTER', <ItemProcessRegister />)} />
           <Route path="/ItemProcessSearch" element={menuPage('ITEM_PROCESS_SEARCH', <ItemProcessSearch />)} />
           <Route path="/InboundRegisterPage" element={menuPage('INBOUND_REGISTER', <InboundRegisterPage />)} />
+          <Route path="/InboundReturnPage" element={menuPage('INBOUND_RETURN', <InboundReturnPage />)} />
           <Route path="/InboundSearchPage" element={menuPage('INBOUND_SEARCH', <InboundSearchPage />)} />
           <Route path="/OutboundRegisterPage" element={menuPage('OUTBOUND_REGISTER', <OutboundRegisterPage />)} />
+          <Route path="/OutboundReturnPage" element={menuPage('OUTBOUND_RETURN', <OutboundReturnPage />)} />
           <Route path="/OutboundSearchPage" element={menuPage('OUTBOUND_SEARCH', <OutboundSearchPage />)} />
           <Route path="/StockStandPage" element={menuPage('STOCK_INITIAL', <StockStandPage />)} />
           <Route path="/CurrentStockPage" element={menuPage('STOCK_CURRENT', <CurrentStockPage />)} />
@@ -141,6 +149,7 @@ function App() {
           <Route path="/LeaveStatus" element={menuPage('EAPPROVAL', <LeaveStatus />)} />
           <Route path="/PayrollEntry" element={menuPage('PAYROLL', <PayrollEntry />)} />
           <Route path="/PayrollLedger" element={menuPage('PAYROLL', <PayrollLedger />)} />
+          <Route path="/PayrollItems" element={menuPage('PAYROLL', <PayrollItems />)} />
           <Route path="/MyPayroll" element={menuPage('PAYROLL_MY', <MyPayroll />)} />
           <Route path="/UserInfo" element={menuPage('USER_MANAGEMENT', <UserInfo />)} />
           <Route path="/Company" element={menuPage('COMPANY_REGISTRATION', <Company />)} />

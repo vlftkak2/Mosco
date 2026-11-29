@@ -280,7 +280,7 @@ export default function OutboundStockPickerModal({ opened, receiptno = '', exist
   };
   const stopRowToggle = (event) => event.stopPropagation();
 
-  return <PickerModal opened={opened} onClose={onClose}
+  return <PickerModal look="flat" opened={opened} onClose={onClose}
     title="매출 재고 선택" description="기초·입고·가공 원천 재고에서 매출할 행과 수량·중량·단가를 지정합니다." icon={<IconPackageExport size={22} stroke={1.7} />}
     filters={<>
       <ErpDateInput label="기준일 시작" type="date" value={filterInputs.date_from} onChange={(event) => { const { value: nextValue } = event.currentTarget; setFilterInputs((current) => ({ ...current, date_from: nextValue })); }} />

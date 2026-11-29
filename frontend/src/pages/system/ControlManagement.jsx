@@ -43,7 +43,8 @@ const STATUS_OPTIONS = [
 ];
 const TARGET_OPTIONS = [
   { value: '', label: '전체 구분' }, { value: 'CUSTOMER', label: '거래처' }, { value: 'INBOUND', label: '매입' },
-  { value: 'OUTBOUND', label: '매출' }, { value: 'RECEIPT_PAYMENT', label: '수금/지급' },
+  { value: 'INBOUND_RETURN', label: '매입반품' }, { value: 'OUTBOUND', label: '매출' }, { value: 'OUTBOUND_RETURN', label: '매출반품' },
+  { value: 'RECEIPT_PAYMENT', label: '수금/지급' },
 ];
 const STATUS_CLASS = { PENDING: own.wait, PROCESSING: own.wait, APPROVED: own.ok, REJECTED: own.no, CANCELED: own.muted };
 const PAGE_SIZE = 30;
@@ -147,6 +148,7 @@ function requestFacts(item) {
   }
   facts.push(['담당자', header.manager || '-']);
   if (item.target === 'OUTBOUND') facts.push(['착지', header.destination || '-']);
+  if (item.target === 'INBOUND_RETURN' || item.target === 'OUTBOUND_RETURN') facts.push(['원전표', body.orgreceiptno || header.orgreceiptno || '-']);
   return facts;
 }
 
@@ -623,8 +625,8 @@ function SettingsTab({ reloadKey, saveRef }) {
           {settings.policies.map((policy) => <tr key={policy.target}>
             <th scope="row">{policy.label}</th>
             {ACTIONS.map(([action, label]) => <td key={action}>
-              {/* 거래처는 삭제 기능이 없다 (사용중지로 관리) */}
-              {policy.target === 'CUSTOMER' && action === 'delete'
+              {/* 거래처는 삭제 기능이 없다 (사용중지로 관리) · 반품은 수정 기능이 없다 (삭제 후 재등록) */}
+              {(policy.target === 'CUSTOMER' && action === 'delete') || (policy.target.endsWith('_RETURN') && action === 'update')
                 ? <span className={own.cellNone}>—</span>
                 : <RuleCell policy={policy} action={action} label={label} onChange={(key, value) => setPolicy(policy.target, key, value)} />}
             </td>)}

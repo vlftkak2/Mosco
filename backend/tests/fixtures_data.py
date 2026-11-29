@@ -68,7 +68,9 @@ def purge(companies) -> None:
         tables = [row[0] for row in cursor.fetchall()]
         # month-close DB guard (migration 0001) would refuse deleting documents of closed months: bypass for cleanup only
         cursor.execute("SELECT set_config('mosco.skip_close_check', 'on', true)")
-        first = [t for t in ("approval_request01t", "monthclose01t") if t in tables]
+        # 반품 줄은 원 매입 · 매출 줄과 재고 로트를 외래키(RESTRICT)로 가리킨다 → 가장 먼저 지운다
+        first = [t for t in ("approval_request01t", "monthclose01t", "inboundreturn02t", "outboundreturn02t",
+                             "inboundreturn01t", "outboundreturn01t") if t in tables]
         last = ["company01t"] + [t for t in ("audit_log01t", "access_log01t") if t in tables]
         middle = [t for t in tables if t not in first and t not in last]
         # detail tables before headers (FKs are mostly ON DELETE CASCADE, but some are RESTRICT)

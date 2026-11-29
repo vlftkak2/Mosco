@@ -8,7 +8,8 @@ import { applyExcelHeaderStyle } from '../../utils/excelHeaderStyle';
 import useErpPageRibbon from '../../components/common/useErpPageRibbon';
 import ExcelBulkActions from '../../components/common/ExcelBulkActions';
 import ErpBreadcrumb from '../../components/common/ErpBreadcrumb';
-import { TableVirtuoso } from 'react-virtuoso';
+import SmoothTable from '../../components/common/SmoothTable';
+import useStableCallback from '../../utils/useStableCallback';
 import sharedClasses from '../../styles/pages/ManagementShared.module.css';
 import UseSwitch from '../../components/common/UseSwitch';
 import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
@@ -96,7 +97,7 @@ const buildCodeGroups = (responseList) => {
 const groupPropertyIndex = (group) => Number(group?.propertyIndex || group?.property_index || 1) - 1;
 const PASTE_FIELDS = ['code', 'name', 'property', 'order', 'use', 'description'];
 
-// 화면에 보이는 행만 렌더링하고, 일반 코드 수정 시에는 변경된 행만 다시 렌더링합니다.
+// 화면에 보이는 행만 렌더링하고(가상 스크롤), 코드 수정 시에는 변경된 행만 다시 렌더링합니다 (memo + 넘기는 함수 고정).
 const CodeMasterTableCells = memo(function CodeMasterTableCells({ row, index, codeLabel, nameLabel, propertyLabel, selected, disabled, saving, onToggleSelection, onUpdateRow, onPasteRange, onRegisterCodeInput, onRegisterCellInput, onFocusCell }) {
   const paste = (field) => (event) => {
     if (!event.clipboardData.getData('text/plain').includes('\t') && !event.clipboardData.getData('text/plain').includes('\n')) return;
@@ -820,24 +821,31 @@ export default function CodeMasterPage() {
     selectionAnchorRef.current = rowId;
   }, [visibleRows]);
   const selectedRowIds = useMemo(() => new Set(selectedRows), [selectedRows]);
+  // 줄에 넘기는 함수는 항상 같은 함수 — 한 글자 칠 때 그 줄만 다시 그린다
+  const rowToggleSelection = useStableCallback(toggleRowSelection);
+  const rowPasteRange = useStableCallback(pasteRange);
+  // 행 그리기: 그룹 객체 대신 제목 글자만 쓴다 — 글자를 칠 때마다 그룹 객체가 새로 만들어져도 모든 행을 다시 그리지 않게
+  const groupCodeLabel = selectedGroup?.codeLabel || '??';
+  const groupNameLabel = selectedGroup?.nameLabel || '???';
+  const groupPropertyLabel = (selectedGroup?.propertyLabels || [])[0] || '';
   const renderCodeCells = useCallback((index, row) => (
     <CodeMasterTableCells
       row={row}
       index={index}
-      codeLabel={selectedGroup?.codeLabel || '??'}
-      nameLabel={selectedGroup?.nameLabel || '???'}
-      propertyLabel={(selectedGroup?.propertyLabels || [])[0] || ''}
+      codeLabel={groupCodeLabel}
+      nameLabel={groupNameLabel}
+      propertyLabel={groupPropertyLabel}
       selected={selectedRowIds.has(row.id)}
       disabled={Boolean(uploadProgress)}
       saving={saving}
-      onToggleSelection={toggleRowSelection}
+      onToggleSelection={rowToggleSelection}
       onUpdateRow={updateRow}
-      onPasteRange={pasteRange}
+      onPasteRange={rowPasteRange}
       onRegisterCodeInput={registerCodeInput}
       onRegisterCellInput={registerCellInput}
       onFocusCell={setActiveCell}
     />
-  ), [selectedGroup, selectedRowIds, uploadProgress, saving, toggleRowSelection, updateRow, pasteRange, registerCodeInput, registerCellInput, setActiveCell]);
+  ), [groupCodeLabel, groupNameLabel, groupPropertyLabel, selectedRowIds, uploadProgress, saving, rowToggleSelection, updateRow, rowPasteRange, registerCodeInput, registerCellInput, setActiveCell]);
   const headerColumns = [
     { key: 'select', width: 46, minWidth: 42, className: s.checkCol, label: <input aria-label="현재 목록 전체 선택" type="checkbox" checked={visibleRows.length > 0 && visibleRows.every((row) => selectedRowIds.has(row.id))} onChange={(event) => toggleCurrentPageSelection(event.currentTarget.checked)} /> },
     { key: 'number', width: 62, minWidth: 48, className: s.centerCol, label: 'No.' },
@@ -952,7 +960,8 @@ export default function CodeMasterPage() {
           </div>
 
           <Box className={`${classes.tableWrap} ${s.tableWrap}`} style={{ '--code-table-min-width': `${Math.max(900, tableWidth)}px` }} onKeyDown={handleTableKeyDown}>
-            <TableVirtuoso
+            {/* 행을 모두 그려 스크롤이 부드럽게 (아주 많으면 자동으로 가상 스크롤) — components/common/SmoothTable */}
+            <SmoothTable
               ref={tableRef}
               data={visibleRows}
               context={{
@@ -962,9 +971,11 @@ export default function CodeMasterPage() {
               }}
               style={{ height: '100%' }}
               components={codeMasterVirtuosoComponents}
+              // 줄 높이 고정(CSS td 34px): 줄마다 높이를 재지 않아 스크롤 중 일이 적고, 전체 높이가 바뀌지 않아 스크롤바가 튀지 않는다
+              fixedItemHeight={34}
+              // 화면 위아래로 미리 그려 둘 범위 — 스크롤할 때 새 줄을 한꺼번에 만들지 않게
+              increaseViewportBy={{ top: 600, bottom: 900 }}
               computeItemKey={(_index, row) => row.id}
-              defaultItemHeight={58}
-              increaseViewportBy={{ top: 160, bottom: 320 }}
               key={`${selectedId}-${codeQuery}`}
               fixedHeaderContent={() => <Table.Tr>{headerColumns.map(renderResizableHeader)}</Table.Tr>}
               itemContent={renderCodeCells}

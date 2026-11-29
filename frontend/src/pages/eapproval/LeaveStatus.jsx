@@ -1,4 +1,4 @@
-// 내 휴가현황 (메뉴: 전자결재 › 휴가현황, 보이는 권한은 전자결재와 같음)
+// 내 휴가현황 (메뉴: 인사 › 내 휴가현황, 보이는 권한은 전자결재와 같음)
 // 결재가 끝난(승인) 휴가만 보여 준다. 왼쪽: 연도 목록(연도별 잔여 · 막대) / 오른쪽: 선택한 해의 요약 + 휴가 내역.
 // 화면 높이는 고정, 목록만 안에서 스크롤.
 // 서버: backend/services/eapproval/EApproval.py (my_leave)
@@ -37,7 +37,7 @@ const ITEM_COLUMNS = [
   { key: 'deduct', label: '연차 차감', width: 84, align: 'center' },
   { key: 'reason', label: '사유', width: 240 },
   { key: 'approved', label: '승인일', width: 110, align: 'center' },
-  { key: 'docno', label: '문서번호', width: 124 },
+  { key: 'docno', label: '문서번호', width: 136 },
 ];
 const kstDate = (value) => (value ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date(value)) : '');
 
@@ -77,7 +77,7 @@ export default function LeaveStatus() {
       if (mySeq !== seq.current) return;
       setData(result);
     } catch (error) {
-      if (mySeq === seq.current) notifications.show({ title: '휴가현황 조회 실패', message: errorText(error), color: 'red' });
+      if (mySeq === seq.current) notifications.show({ title: '내 휴가현황 조회 실패', message: errorText(error), color: 'red' });
     } finally { if (mySeq === seq.current) setLoading(false); }
   }, []);
   const runLoad = useEffectEvent(() => { void load(null); });
@@ -98,7 +98,7 @@ export default function LeaveStatus() {
       <Group className={classes.breadcrumbTrail} gap={7}>
         <Text component="span" className={classes.breadcrumbParent}>인사</Text>
         <Text component="span" className={classes.breadcrumbChevron}>›</Text>
-        <Text component="span" className={classes.breadcrumbCurrent}>휴가현황</Text>
+        <Text component="span" className={classes.breadcrumbCurrent}>내 휴가현황</Text>
       </Group>
     </Box>
     <div className={own.body}>

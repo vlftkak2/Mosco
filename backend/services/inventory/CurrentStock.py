@@ -9,6 +9,7 @@ from services.inventory import stock_cost as stock_cost_module
 # 원가단가(kg) = 남은 원가금액 ÷ 남은 중량 (화면 표시용, 다 쓴 재고는 빈 값)
 LOT_COST_PRICE_SQL = "CASE WHEN stock.weight > 0 THEN ROUND(stock.costamt / stock.weight, 2) END"
 import db as _shared_db
+import report_cache
 from psycopg2.extras import execute_values
 from pydantic import BaseModel, Field, field_validator
 import xlsxwriter
@@ -683,8 +684,8 @@ def list_current_stock(companyid: str, page: int, page_size: int, **filters):
     with _connect() as connection, connection.cursor() as cursor:
         source_lines = _uses_source_lines(cursor)
         where, params = _current_stock_conditions(companyid, source_lines=source_lines, **filters)
-        cursor.execute(f"SELECT COUNT(*) FROM CurrentStock01t AS stock WHERE {where}", params)
-        total = cursor.fetchone()[0]
+        # 전체 건수는 쪽을 넘겨도 같으므로 캐시 (그 회사에서 저장 · 수정 · 삭제가 있으면 즉시 무효 — report_cache.py)
+        total = report_cache.count_rows(companyid, f"SELECT COUNT(*) FROM CurrentStock01t AS stock WHERE {where}", tuple(params))
         order_sql = ('stock.receiptdate ASC, stock.sourcetype, stock.sourceno, stock.sourceline' if source_lines
                      else 'stock.itemcode, stock.thickness, stock.width, stock.length, stock.warehousecode, stock.qtyunit')
         # 조건·정렬로 이 쪽의 행만 먼저 고른 뒤, 그 행에만 코드명·담당자·사용자명을 붙인다
@@ -838,7 +839,8 @@ def write_current_stock_excel(companyid: str, output_path: str, **filters):
 # 금액은 수불장에 기록된 값 그대로이고, 산식은 같은 규칙으로 다시 따라가 표시만 한다.
 # ---------------------------------------------------------------------------
 _HISTORY_KIND_NAMES = {"ST": "기초", "IN": "매입입고", "OUT": "매출출고", "PROCESS_OUT": "가공투입",
-                       "PROCESS_IN": "가공입고", "MOVE_OUT": "이동출고", "MOVE_IN": "이동입고"}
+                       "PROCESS_IN": "가공입고", "MOVE_OUT": "이동출고", "MOVE_IN": "이동입고",
+                       "PUR_RET": "매입반품", "SAL_RET": "매출반품"}
 _LOT_COLUMNS = """sourcetype, sourceno, sourceline, stockkind, itemcode, itemname, productname,
                   warehousecodename, receiptdate, originalqty, qty, originalweight, weight,
                   COALESCE(costamt, 0) AS costamt, COALESCE(expamt, 0) AS expamt, COALESCE(feeamt, 0) AS feeamt"""
@@ -875,48 +877,75 @@ def _lot_created(cursor, companyid: str, lot: dict):
 
 
 def _lot_steps(cursor, companyid: str, lot: dict, created: dict | None) -> list[dict]:
-    """이 로트에서 빠진 원가 (매출 · 이동출고 · 가공투입)를 저장 순서대로, 산식과 함께."""
+    """이 로트에서 빠진 원가 (매출 · 이동출고 · 가공투입 · 매입반품)와 되돌아온 원가 (매출반품)를 저장 순서대로, 산식과 함께.
+    매출반품 단계는 restore = True: 그 매출에서 빠진 원가 × (반품 중량 ÷ 아직 반품 안 한 판 중량)을 로트에 더한다."""
     source_types = sorted({str(lot["sourcetype"] or ""), str(lot["stockkind"] or "")} - {""})
     cursor.execute(
         """WITH uses AS (
-               SELECT receiptno AS docno, lineno FROM Outbound02t
+               SELECT 'OUT'::varchar AS io, receiptno AS docno, lineno, NULL::varchar AS orgno, NULL::integer AS orgline FROM Outbound02t
                WHERE companyid = %(c)s AND stocksourcetype = ANY(%(t)s) AND stocksourceno = %(n)s AND stocksourceline = %(l)s
                UNION
                -- 재고이전 수불은 상세 1행마다 이동출고(순번 × 2 − 1) · 이동입고(순번 × 2) 두 줄
-               SELECT receiptno, lineno * 2 - 1 FROM inoutmove02t
+               SELECT 'OUT', receiptno, lineno * 2 - 1, NULL, NULL FROM inoutmove02t
                WHERE companyid = %(c)s AND stocksourcetype = ANY(%(t)s) AND stocksourceno = %(n)s AND stocksourceline = %(l)s
                UNION
-               SELECT processno, lineno FROM Process02t
+               SELECT 'OUT', processno, lineno, NULL, NULL FROM Process02t
                WHERE companyid = %(c)s AND linetype = 'SOURCE'
                  AND stocksourcetype = ANY(%(t)s) AND stocksourceno = %(n)s AND stocksourceline = %(l)s
+               UNION
+               SELECT 'OUT', receiptno, lineno, NULL, NULL FROM inboundreturn02t
+               WHERE companyid = %(c)s AND stocksourcetype = ANY(%(t)s) AND stocksourceno = %(n)s AND stocksourceline = %(l)s
+               UNION
+               SELECT 'IN', receiptno, lineno, orgreceiptno, orglineno FROM outboundreturn02t
+               WHERE companyid = %(c)s AND stocksourcetype = ANY(%(t)s) AND stocksourceno = %(n)s AND stocksourceline = %(l)s
            )
            SELECT i.iniodate, COALESCE(i.iniokind, i.iniotype) AS kind, i.receiptno, i.lineno, i.customname,
                   i.qty, i.weight, COALESCE(i.costamt, 0) AS costamt, COALESCE(i.expamt, 0) AS expamt,
-                  COALESCE(i.feeamt, 0) AS feeamt
+                  COALESCE(i.feeamt, 0) AS feeamt, u.orgno, u.orgline
            FROM uses u
-           JOIN Iniop01t i ON i.companyid = %(c)s AND i.iniotype = 'OUT' AND i.receiptno = u.docno AND i.lineno = u.lineno
+           JOIN Iniop01t i ON i.companyid = %(c)s AND i.iniotype = u.io AND i.receiptno = u.docno AND i.lineno = u.lineno
            ORDER BY i.created_at, i.receiptno, i.lineno""",
         {"c": companyid, "t": source_types, "n": lot["sourceno"], "l": lot["sourceline"]},
     )
     uses = [_row_dict(cursor, row) for row in cursor.fetchall()]
     base = created or lot
     remain = [_dec0(base["costamt"]), _dec0(base["expamt"]), _dec0(base["feeamt"]), _dec0(lot["originalweight"])]
+    sold: dict = {}   # 매출 줄 → [아직 되돌리지 않은 원가, 기타비용, 가공금액, 판 중량]
     steps = []
     for use in uses:
         weight = _dec0(use["weight"])
         before_cost, before_exp, before_fee, before_weight = remain
-        raw = (before_cost * weight / before_weight) if before_weight > 0 else before_cost
-        expected = stock_cost_module.consume_parts(before_cost, before_exp, before_fee, before_weight, weight)
         recorded = (_dec0(use["costamt"]), _dec0(use["expamt"]), _dec0(use["feeamt"]))
-        remain = [before_cost - recorded[0], before_exp - recorded[1], before_fee - recorded[2], before_weight - weight]
+        restore = use["kind"] == "SAL_RET"
+        if restore:
+            sale = sold.get((use["orgno"], int(use["orgline"] or 0)))
+            sale_before = (sale[0], sale[3]) if sale else (None, None)
+            if sale:
+                raw = (sale[0] * weight / sale[3]) if sale[3] > 0 else sale[0]
+                expected = stock_cost_module.consume_parts(sale[0], sale[1], sale[2], sale[3], weight)
+                takes_all = weight >= sale[3]
+                sale[0], sale[1], sale[2], sale[3] = sale[0] - recorded[0], sale[1] - recorded[1], sale[2] - recorded[2], sale[3] - weight
+            else:   # 원 매출이 이 로트 기록에 없음 → 산식 확인 불가
+                raw, expected, takes_all = recorded[0], None, False
+            remain = [before_cost + recorded[0], before_exp + recorded[1], before_fee + recorded[2], before_weight + weight]
+        else:
+            sale_before = (None, None)
+            raw = (before_cost * weight / before_weight) if before_weight > 0 else before_cost
+            expected = stock_cost_module.consume_parts(before_cost, before_exp, before_fee, before_weight, weight)
+            remain = [before_cost - recorded[0], before_exp - recorded[1], before_fee - recorded[2], before_weight - weight]
+            takes_all = before_weight <= 0 or weight >= before_weight
+            if use["kind"] == "OUT":
+                sold[(use["receiptno"], int(use["lineno"]))] = [*recorded, weight]
         steps.append({
             "iniodate": use["iniodate"], "kind": use["kind"], "kindname": _HISTORY_KIND_NAMES.get(use["kind"], use["kind"]),
             "receiptno": use["receiptno"], "lineno": use["lineno"], "customname": use["customname"],
             "qty": use["qty"], "weight": weight, "before_cost": before_cost, "before_weight": before_weight,
-            "takes_all": before_weight <= 0 or weight >= before_weight, "raw_cost": raw.quantize(Decimal("0.01")),
+            "takes_all": takes_all, "raw_cost": Decimal(str(raw)).quantize(Decimal("0.01")),
             "costamt": recorded[0], "expamt": recorded[1], "feeamt": recorded[2],
             "realamt": recorded[0] - recorded[1] - recorded[2],
-            "matches": tuple(expected) == recorded,
+            "matches": expected is None or tuple(expected) == recorded,
+            "restore": restore, "orgreceiptno": use["orgno"], "orglineno": use["orgline"],
+            "sale_cost": sale_before[0], "sale_weight": sale_before[1],   # 매출반품: 그 매출에서 아직 되돌리지 않은 원가 · 중량
             "after_cost": remain[0], "after_weight": remain[3],
         })
     return steps
@@ -1027,7 +1056,7 @@ def get_lot_cost_history(companyid: str, sourcetype: str, sourceno: str, sourcel
         origin.reverse()
 
     start_cost = _dec0((created or lot)["costamt"])
-    consumed = sum((step["costamt"] for step in steps), Decimal("0"))
+    consumed = sum((-step["costamt"] if step.get("restore") else step["costamt"] for step in steps), Decimal("0"))
     remaining_weight = steps[-1]["after_weight"] if steps else _dec0(lot["originalweight"])
     return {
         "lot": {**lot, "kindname": stock_cost_module.stock_kind_label(lot["stockkind"])},

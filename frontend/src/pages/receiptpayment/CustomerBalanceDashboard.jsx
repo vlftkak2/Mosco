@@ -126,8 +126,9 @@ function buildBreakdowns(data) {
   const b = data.breakdown || {};
   const r = (op, label, raw, extra = {}) => ({ op, label, raw, value: won(raw), ...extra });
   const period = `${String(data.date_from).slice(0, 10)} ~ ${String(data.as_of).slice(0, 10)}`;
-  const salesHint = `매출 공급가 ${won(b.sales_goods)} + 매출비용(+) ${won(b.sales_plus)}`;
-  const purchaseHint = `매입 공급가 ${won(b.purchase_goods)} + 매입 기타비용 ${won(b.purchase_exp)} + 매입 기타비용(운송사 등) ${won(b.purchase_exp_other)} + 매출비용 '예' ${won(b.purchase_cost)} + 가공금액 ${won(b.purchase_process)}`;
+  // 반품은 기간 매출 · 매입에서 뺀 값이다 (매출반품 · 매입반품 공급가)
+  const salesHint = `매출 공급가 ${won(b.sales_goods)} + 매출비용(+) ${won(b.sales_plus)}${toNumber(b.sales_return) ? ` − 매출반품 ${won(b.sales_return)}` : ''}`;
+  const purchaseHint = `매입 공급가 ${won(b.purchase_goods)} + 매입 기타비용 ${won(b.purchase_exp)} + 매입 기타비용(운송사 등) ${won(b.purchase_exp_other)} + 매출비용 '예' ${won(b.purchase_cost)} + 가공금액 ${won(b.purchase_process)}${toNumber(b.purchase_return) ? ` − 매입반품 ${won(b.purchase_return)}` : ''}`;
   const receiptRows = pruneRows([
     r('', '현금', b.r_cash, { hint: '수금 전표' }),
     r('+', '어음/수표', b.r_inst, { hint: '외상매출채권 포함', optional: true }),

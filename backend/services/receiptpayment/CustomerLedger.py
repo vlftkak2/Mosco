@@ -8,6 +8,7 @@
 받을 돈(미수금)
   + 매출      : 매출등록 전표 + 매출처 부담 기타비용 (비용여부 ≠ '예') → 매출금액에 합쳐서 표시
   - 수금      : 수금·지급 등록 '수금' 전표 (현금 + 증권 + 상계 + 잡손실 − 잡이익) + '지급' 전표의 상계
+  - 매출반품  : 매출반품 전표 공급가 → 매출 칸에 마이너스로 (미수 감소. 경과 기간(선입선출)에서는 수금처럼 오래된 매출부터 지운다)
 줄 돈(미지급금)
   + 매입      : 매입등록 전표 + 매입 기타비용 중 거래처가 비었거나 매입처와 같은 것 → 매입금액에 합쳐서 표시
   + 매입(비용): 매입 기타비용 중 거래처가 매입처와 다른 것 (운송사 등에 따로 줄 돈)
@@ -15,6 +16,7 @@
                 (매입 기타비용은 어느 거래처에 주든 재고 원가에는 그대로 들어간다 — stock_cost)
   + 가공      : 재고가공 전표의 가공금액 → 가공처 거래처의 매입 (가공일자, 가공금액 0원 전표도 줄을 만든다)
   - 지급      : 수금·지급 등록 '지급' 전표 (현금 + 증권 + 상계 − 잡손실 + 잡이익) + '수금' 전표의 상계
+  - 매입반품  : 매입반품 전표 공급가 → 매입 칸에 마이너스로 (미지급 감소)
 
 잡손실 · 잡이익: 수금은 + 잡손실 − 잡이익, 지급은 − 잡손실 + 잡이익 (덜 받은/더 준 차액은 손실, 더 받은/덜 준 차액은 이익).
 부도: 수금/지급등록에서 [부도] 처리한 어음은 처리일에 '부도' 줄로 되돌린다 (처리취소하면 사라짐).
@@ -29,6 +31,7 @@ from datetime import date
 from decimal import Decimal
 
 import db as _shared_db
+import report_cache
 from services.receiptpayment.ReceiptPayment import INSTRUMENT_OPTIONS
 
 # 적요의 증권 이름: 입력한 수표/어음 종류 그대로 (외상매출채권 · 전자어음 · 약속어음 …)
@@ -74,6 +77,16 @@ in_exp AS (
     WHERE x.companyid = %(companyid)s AND NOT {_in_exp_separate('x', 'h')}
     GROUP BY x.companyid, x.receiptno
 ),
+out_ret AS (
+    SELECT companyid, receiptno, COUNT(*) AS cnt, SUM(COALESCE(supplyamt, 0) + CASE WHEN %(with_vat)s THEN COALESCE(vat, 0) ELSE 0 END) AS amt,
+           (ARRAY_AGG(itemname ORDER BY lineno))[1] AS firstname
+    FROM outboundreturn02t WHERE companyid = %(companyid)s GROUP BY companyid, receiptno
+),
+in_ret AS (
+    SELECT companyid, receiptno, COUNT(*) AS cnt, SUM(COALESCE(supplyamt, 0) + CASE WHEN %(with_vat)s THEN COALESCE(vat, 0) ELSE 0 END) AS amt,
+           (ARRAY_AGG(itemname ORDER BY lineno))[1] AS firstname
+    FROM inboundreturn02t WHERE companyid = %(companyid)s GROUP BY companyid, receiptno
+),
 rp AS (
     SELECT companyid, receiptno,
            SUM(COALESCE(cashamt, 0)) AS cashamt, SUM(COALESCE(instrumentamt, 0)) AS instrumentamt,
@@ -111,6 +124,25 @@ entries AS (
     FROM Inbound01t h
     LEFT JOIN in_items i ON i.companyid = h.companyid AND i.receiptno = h.receiptno
     LEFT JOIN in_exp e ON e.companyid = h.companyid AND e.receiptno = h.receiptno
+    WHERE h.companyid = %(companyid)s
+    UNION ALL
+    -- 매출반품: 매출 −  /  매입반품: 매입 −
+    SELECT {_KEY.format(code='h.customcode', name='h.customname')}, h.customcode, h.customname,
+           h.receptdate, 1, 'SALES_RETURN', h.receiptno,
+           r.firstname, COALESCE(r.cnt, 0), 0,
+           -COALESCE(r.amt, 0), 0, 0, 0,
+           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, h.description
+    FROM outboundreturn01t h
+    JOIN out_ret r ON r.companyid = h.companyid AND r.receiptno = h.receiptno
+    WHERE h.companyid = %(companyid)s
+    UNION ALL
+    SELECT {_KEY.format(code='h.customcode', name='h.customname')}, h.customcode, h.customname,
+           h.receptdate, 3, 'PURCHASE_RETURN', h.receiptno,
+           r.firstname, COALESCE(r.cnt, 0), 0,
+           0, 0, -COALESCE(r.amt, 0), 0,
+           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, h.description
+    FROM inboundreturn01t h
+    JOIN in_ret r ON r.companyid = h.companyid AND r.receiptno = h.receiptno
     WHERE h.companyid = %(companyid)s
     UNION ALL
     -- 기타비용으로 그 거래처(운송사 등)에 줄 돈: 매출 기타비용 비용여부 '예' + 매입 기타비용 중 매입처와 다른 거래처
@@ -209,6 +241,14 @@ def _build_customer_entries_sql(by_name: bool) -> str:
          f"    WHERE x.companyid = %(companyid)s AND NOT {_in_exp_separate('x', 'h')} AND {m('h')}" + nl + "    GROUP BY x.companyid, x.receiptno"),
         (f"        WHERE e.companyid = %(companyid)s AND {_in_exp_separate('e', 'eh')}" + nl,
          f"        WHERE e.companyid = %(companyid)s AND {_in_exp_separate('e', 'eh')} AND {m('e')}" + nl),
+        ("FROM outboundreturn02t WHERE companyid = %(companyid)s GROUP BY companyid, receiptno",
+         f"FROM outboundreturn02t WHERE companyid = %(companyid)s AND {headers('outboundreturn01t')} GROUP BY companyid, receiptno"),
+        ("FROM inboundreturn02t WHERE companyid = %(companyid)s GROUP BY companyid, receiptno",
+         f"FROM inboundreturn02t WHERE companyid = %(companyid)s AND {headers('inboundreturn01t')} GROUP BY companyid, receiptno"),
+        ("    JOIN out_ret r ON r.companyid = h.companyid AND r.receiptno = h.receiptno" + nl + "    WHERE h.companyid = %(companyid)s" + nl,
+         "    JOIN out_ret r ON r.companyid = h.companyid AND r.receiptno = h.receiptno" + nl + f"    WHERE h.companyid = %(companyid)s AND {m('h')}" + nl),
+        ("    JOIN in_ret r ON r.companyid = h.companyid AND r.receiptno = h.receiptno" + nl + "    WHERE h.companyid = %(companyid)s" + nl,
+         "    JOIN in_ret r ON r.companyid = h.companyid AND r.receiptno = h.receiptno" + nl + f"    WHERE h.companyid = %(companyid)s AND {m('h')}" + nl),
         ("    FROM ReceiptPayment02t WHERE companyid = %(companyid)s GROUP BY companyid, receiptno",
          f"    FROM ReceiptPayment02t WHERE companyid = %(companyid)s AND {headers('ReceiptPayment01t')} GROUP BY companyid, receiptno"),
         ("    LEFT JOIN out_exp e ON e.companyid = h.companyid AND e.receiptno = h.receiptno" + nl + "    WHERE h.companyid = %(companyid)s" + nl,
@@ -258,6 +298,14 @@ in_exp AS (
     FROM Inbound03t x JOIN Inbound01t h ON h.companyid = x.companyid AND h.receiptno = x.receiptno
     WHERE x.companyid = %(companyid)s AND NOT {_in_exp_separate('x', 'h')} GROUP BY x.receiptno
 ),
+out_ret AS (
+    SELECT receiptno, SUM(COALESCE(supplyamt, 0) + CASE WHEN %(with_vat)s THEN COALESCE(vat, 0) ELSE 0 END) AS amt
+    FROM outboundreturn02t WHERE companyid = %(companyid)s GROUP BY receiptno
+),
+in_ret AS (
+    SELECT receiptno, SUM(COALESCE(supplyamt, 0) + CASE WHEN %(with_vat)s THEN COALESCE(vat, 0) ELSE 0 END) AS amt
+    FROM inboundreturn02t WHERE companyid = %(companyid)s GROUP BY receiptno
+),
 rp AS (
     SELECT receiptno, SUM(COALESCE(cashamt, 0) + COALESCE(instrumentamt, 0) + COALESCE(bankamt, 0)
                           + COALESCE(cardamt, 0)) AS amt,
@@ -278,6 +326,16 @@ entries AS (
     FROM Inbound01t h
     LEFT JOIN in_amt i ON i.receiptno = h.receiptno
     LEFT JOIN in_exp e ON e.receiptno = h.receiptno
+    WHERE h.companyid = %(companyid)s
+    UNION ALL
+    SELECT {_KEY.format(code='h.customcode', name='h.customname')}, h.customcode, h.customname,
+           h.receptdate, 1, h.receiptno, -r.amt, 0, 0, 0
+    FROM outboundreturn01t h JOIN out_ret r ON r.receiptno = h.receiptno
+    WHERE h.companyid = %(companyid)s
+    UNION ALL
+    SELECT {_KEY.format(code='h.customcode', name='h.customname')}, h.customcode, h.customname,
+           h.receptdate, 3, h.receiptno, 0, 0, -r.amt, 0
+    FROM inboundreturn01t h JOIN in_ret r ON r.receiptno = h.receiptno
     WHERE h.companyid = %(companyid)s
     UNION ALL
     SELECT {_KEY.format(code='x.customcode', name='x.customname')}, MAX(x.customcode), MAX(x.customname),
@@ -326,7 +384,8 @@ entries AS (
 """
 
 # 비용여부 '예' 기타비용(COST)은 그 거래처의 매입으로 표시한다
-KIND_NAMES = {"SALES": "매출", "RECEIPT": "수금", "PURCHASE": "매입", "PAYMENT": "지급", "COST": "매입", "DISHONOR": "부도", "PROCESS": "가공"}
+KIND_NAMES = {"SALES": "매출", "RECEIPT": "수금", "PURCHASE": "매입", "PAYMENT": "지급", "COST": "매입", "DISHONOR": "부도", "PROCESS": "가공",
+              "SALES_RETURN": "매출반품", "PURCHASE_RETURN": "매입반품"}
 
 
 def _num(value) -> Decimal:
@@ -343,6 +402,10 @@ def _summary(row: dict) -> str:
         name = str(row.get("firstname") or "가공").strip()
         count = int(row.get("cnt") or 0)
         return f"가공 {name}{f' 외 {count - 1}건' if count > 1 else ''}"
+    if kind in ("SALES_RETURN", "PURCHASE_RETURN"):
+        name = str(row.get("firstname") or "").strip()
+        count = int(row.get("cnt") or 0)
+        return f"반품 {name}{f' 외 {count - 1}건' if count > 1 else ''}"
     if kind in ("SALES", "PURCHASE", "COST"):
         name = str(row.get("firstname") or "").strip()
         count = int(row.get("cnt") or 0)
@@ -412,6 +475,7 @@ def update_start_date(companyid: str, start: date | None, actor: str) -> dict:
     return get_settings(companyid)
 
 
+@report_cache.cached("ledger-balances")
 def list_balances(companyid: str, date_from: date, date_to: date, keyword: str = "", balance_only: bool = False,
                   with_vat: bool = False) -> dict:
     """거래처별 기초 · 기간 증감 · 기말 잔액. with_vat=False: 공급가 기준, True: 합계금액(공급가 + 부가세) 기준."""
@@ -585,6 +649,12 @@ SELECT
     WHERE p.companyid = %(companyid)s AND p.processdate BETWEEN %(pf)s AND %(as_of)s
       AND (NULLIF(BTRIM(p.customcode), '') IS NOT NULL OR NULLIF(BTRIM(p.customname), '') IS NOT NULL)
       {_ckey_filter('p.customcode', 'p.customname')}) AS purchase_process,
+  (SELECT COALESCE(SUM(COALESCE(d.supplyamt, 0) + CASE WHEN %(with_vat)s THEN COALESCE(d.vat, 0) ELSE 0 END), 0)
+     FROM outboundreturn02t d JOIN outboundreturn01t h ON h.companyid = d.companyid AND h.receiptno = d.receiptno
+    WHERE h.companyid = %(companyid)s AND h.receptdate BETWEEN %(pf)s AND %(as_of)s {_ckey_filter('h.customcode', 'h.customname')}) AS sales_return,
+  (SELECT COALESCE(SUM(COALESCE(d.supplyamt, 0) + CASE WHEN %(with_vat)s THEN COALESCE(d.vat, 0) ELSE 0 END), 0)
+     FROM inboundreturn02t d JOIN inboundreturn01t h ON h.companyid = d.companyid AND h.receiptno = d.receiptno
+    WHERE h.companyid = %(companyid)s AND h.receptdate BETWEEN %(pf)s AND %(as_of)s {_ckey_filter('h.customcode', 'h.customname')}) AS purchase_return,
   (SELECT COALESCE(SUM(cash), 0) FROM rp WHERE t = 'RECEIPT') AS r_cash,
   (SELECT COALESCE(SUM(inst), 0) FROM rp WHERE t = 'RECEIPT') AS r_inst,
   (SELECT COALESCE(SUM(offs), 0) FROM rp WHERE t = 'RECEIPT') AS r_offset,
@@ -609,6 +679,7 @@ def _months_between(first: date, last: date) -> int:
     return (last.year - first.year) * 12 + last.month - first.month + 1
 
 
+@report_cache.cached("ledger-dashboard")
 def dashboard(companyid: str, as_of: date, top_n: int = 10, with_vat: bool = False, date_from: date | None = None,
               ckey: str | None = None) -> dict:
     """회사 전체 받을 돈 / 줄 돈 현황.
@@ -653,9 +724,10 @@ def dashboard(companyid: str, as_of: date, top_n: int = 10, with_vat: bool = Fal
                 WHERE companyid = %(companyid)s AND COALESCE(openingreceivable, 0) > 0
                   AND (%(ckey)s::varchar IS NULL OR customercode = %(ckey)s::varchar)
                 UNION ALL
-                SELECT ckey, entrydate, 1, kindorder, docno::varchar, sales FROM scoped WHERE sales <> 0
+                SELECT ckey, entrydate, 1, kindorder, docno::varchar, sales FROM scoped WHERE sales > 0
             ),
-            credits AS (SELECT ckey, SUM(receipt) AS credit FROM scoped GROUP BY ckey),
+            credits AS (SELECT ckey, SUM(receipt) + SUM(CASE WHEN sales < 0 THEN -sales ELSE 0 END) AS credit
+                        FROM scoped GROUP BY ckey),
             fifo AS (
                 SELECT d.ckey, d.d, d.amt,
                        SUM(d.amt) OVER (PARTITION BY d.ckey ORDER BY d.o1, d.d, d.o2, d.o3

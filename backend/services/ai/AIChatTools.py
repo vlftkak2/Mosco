@@ -5,7 +5,7 @@
   - 사용자에게 권한이 없는 도구는 모델에 아예 보여주지 않고, 실행 직전에 한 번 더 검사한다.
   - 회사는 항상 로그인한 사용자의 companyid. 모델이 회사를 고를 수 있는 인자는 없다.
   - 숫자는 각 화면과 같은 계산 함수 · 같은 조건(_search_conditions 등)을 써서 화면 숫자와 같다.
-  - 급여 · 휴가 · 인사(급여등록 · 급여대장 · 내 급여현황 · 휴가현황 · 휴가설정 · 인사기록부 등록)는 권한과 관계없이 도구도 업무 안내도 두지 않는다
+  - 급여 · 휴가 · 인사(급여등록 · 급여대장 · 내 급여현황 · 내 휴가현황 · 휴가설정 · 인사기록부 등록)는 권한과 관계없이 도구도 업무 안내도 두지 않는다
     (민감 정보는 AI 로 보내지 않는다 · 모스코 MASTER 도 예외 없음). 다시 열 때는 별도 검토 후 추가한다.
 업무 안내(MENU_GUIDES)도 권한이 있는 메뉴 것만 모델에 준다.
 """
@@ -379,10 +379,10 @@ def _stock_movement(user: dict, args: dict) -> dict:
     )
     group = _INIO_GROUPS[group_by]
     select = f"{group[0]} AS {group[1]}, " if group else ""
-    group_sql = "GROUP BY 1, i.iniokind" if group else "GROUP BY i.iniokind"
+    group_sql = "GROUP BY 1, i.iniokind, i.iniotype" if group else "GROUP BY i.iniokind, i.iniotype"
     with _shared_db.connect() as connection, connection.cursor() as cursor:
         cursor.execute(
-            f"""SELECT {select} i.iniokind, COUNT(*) AS lines, COALESCE(SUM(i.qty), 0) AS qty,
+            f"""SELECT {select} i.iniokind, i.iniotype, COUNT(*) AS lines, COALESCE(SUM(i.qty), 0) AS qty,
                        COALESCE(SUM(i.weight), 0) AS weight, COALESCE(SUM(i.costamt), 0) AS costamt
                   FROM Iniop01t AS i WHERE {where} {group_sql}""",
             params,
@@ -397,7 +397,8 @@ def _stock_movement(user: dict, args: dict) -> dict:
             k[m] += row[m] or 0
     result = {
         "period": {"date_from": date_from.isoformat(), "date_to": date_to.isoformat()},
-        "note": "재고수불 현황과 같은 자료(Iniop01t). 기초 · 매입입고 · 가공입고 · 이동입고는 들어온 것, 매출출고 · 가공투입 · 이동출고는 나간 것. "
+        "note": "재고수불 현황과 같은 자료(Iniop01t). 기초 · 매입입고 · 가공입고 · 이동입고 · 매출반품은 들어온 것, "
+                "매출출고 · 가공투입 · 이동출고 · 매입반품은 나간 것. "
                 "weight 는 kg, costamt 는 원가(원)",
         "by_kind": [{key: _num(v) if not isinstance(v, str) else v for key, v in row.items()} for row in by_kind.values()],
     }
@@ -406,7 +407,7 @@ def _stock_movement(user: dict, args: dict) -> dict:
         merged: dict[str, dict] = {}
         for row in raw:
             g = merged.setdefault(row[label] or "", {label: row[label] or "", "in_weight": 0, "out_weight": 0, "in_qty": 0, "out_qty": 0})
-            direction = "out" if row["iniokind"] in {"OUT", "PROCESS_OUT", "MOVE_OUT"} else "in"
+            direction = "out" if row["iniotype"] == "OUT" else "in"   # PUR_RET(매입반품)은 OUT, SAL_RET(매출반품)은 IN
             g[f"{direction}_weight"] += row["weight"] or 0
             g[f"{direction}_qty"] += row["qty"] or 0
         rows = [{k: _num(v) if not isinstance(v, str) else v for k, v in r.items()} for r in merged.values()]
@@ -444,6 +445,8 @@ DOC_KINDS = {
     "receipt_payment": ("수금/지급", ("RECEIPT_PAYMENT_SEARCH", "RECEIPT_PAYMENT")),
     "transfer": ("재고이동", ("INOUTMOVE_SEARCH", "INOUTMOVE_REGISTER")),
     "process": ("재고가공", ("ITEM_PROCESS_SEARCH", "ITEM_PROCESS_REGISTER")),
+    "inbound_return": ("매입반품", ("INBOUND_RETURN",)),
+    "outbound_return": ("매출반품", ("OUTBOUND_RETURN",)),
 }
 _DOC_MENUS = tuple(m for _, menus in DOC_KINDS.values() for m in menus)
 
@@ -510,6 +513,14 @@ def _document_search(user: dict, args: dict) -> dict:
         data = {"document_count": raw.get("total"),
                 "documents": [{**_slim(d, {"description", "line_count"}), "type": _RP_TYPES.get(d.get("transactiontype"), "")}
                               for d in raw.get("documents") or []]}
+    elif kind in {"inbound_return", "outbound_return"}:
+        if kind == "inbound_return":
+            from services.inbound import InboundReturn as return_module
+        else:
+            from services.outbound import OutboundReturn as return_module
+        raw = return_module.list_returns(user["companyid"], 1, MAX_LIST_ROWS, keyword or customer, date_from, date_to)
+        data = {"document_count": raw.get("total"),
+                "documents": [_slim(d, {"created_at", "created_by"}) for d in raw.get("items") or []]}
     elif kind == "transfer":
         from services.inoutmove import inoutmoveSearch as move_module
         raw = move_module.list_transfer_documents(user["companyid"], 1, MAX_LIST_ROWS, date_from, date_to,
@@ -539,6 +550,12 @@ def _document_detail(user: dict, args: dict) -> dict:
     elif kind == "receipt_payment":
         from services.receiptpayment import ReceiptPayment as module
         doc = module.get_document(companyid, receiptno)
+    elif kind == "inbound_return":
+        from services.inbound import InboundReturn as module
+        doc = module.get_return(companyid, receiptno)
+    elif kind == "outbound_return":
+        from services.outbound import OutboundReturn as module
+        doc = module.get_return(companyid, receiptno)
     elif kind == "transfer":
         from services.inoutmove import inoutmoveSearch as module
         doc = module.get_transfer_document(companyid, receiptno)
@@ -843,7 +860,8 @@ TOOLS: list[dict] = [
         "label": "전표 검색",
         "description": "전표 목록 찾기 (최근 순 30건). 거래처 · 기간 · 전표번호/품목으로 찾는다. 기간이 없으면 이번 달(전표번호로 찾을 땐 최근 3년).",
         "parameters": lambda user: _schema({
-            "kind": {"type": "string", "enum": doc_kinds_for(user), "description": "전표 종류 (inbound 매입, outbound 매출, receipt_payment 수금/지급, transfer 재고이동, process 재고가공)"},
+            "kind": {"type": "string", "enum": doc_kinds_for(user), "description": "전표 종류 (inbound 매입, outbound 매출, receipt_payment 수금/지급, transfer 재고이동, process 재고가공, "
+                                                                            "inbound_return 매입반품(RI…), outbound_return 매출반품(RO…))"},
             "date_from": _nullable("string", "시작일 YYYY-MM-DD"),
             "date_to": _nullable("string", "종료일 YYYY-MM-DD"),
             "customer": _nullable("string", "거래처 코드 또는 이름 일부"),

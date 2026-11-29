@@ -91,6 +91,12 @@ SELECT month, kind, COUNT(*) FROM (
     SELECT date_trunc('month', receptdate)::date, 'outbound' FROM Outbound01t
      WHERE companyid = %(companyid)s AND receptdate >= %(date_from)s AND receptdate < %(date_to)s
     UNION ALL
+    SELECT date_trunc('month', receptdate)::date, 'inboundreturn' FROM inboundreturn01t
+     WHERE companyid = %(companyid)s AND receptdate >= %(date_from)s AND receptdate < %(date_to)s
+    UNION ALL
+    SELECT date_trunc('month', receptdate)::date, 'outboundreturn' FROM outboundreturn01t
+     WHERE companyid = %(companyid)s AND receptdate >= %(date_from)s AND receptdate < %(date_to)s
+    UNION ALL
     SELECT date_trunc('month', receptdate)::date, 'transfer' FROM inoutmove01t
      WHERE companyid = %(companyid)s AND receptdate >= %(date_from)s AND receptdate < %(date_to)s
     UNION ALL
@@ -105,7 +111,7 @@ SELECT month, kind, COUNT(*) FROM (
 ) t
 GROUP BY month, kind
 """
-COUNT_KINDS = ("opening", "inbound", "outbound", "transfer", "process", "receiptpayment")
+COUNT_KINDS = ("opening", "inbound", "inboundreturn", "outbound", "outboundreturn", "transfer", "process", "receiptpayment")
 
 
 def list_months(companyid: str, year: int) -> dict:
@@ -170,6 +176,8 @@ WHERE q.companyid = %(companyid)s AND q.status IN ('PENDING', 'PROCESSING')
                         q.payload#>>'{data,item,receiptdate}', q.payload#>>'{doc_header,date}'), '')::date <= %(through)s
      OR (q.target = 'INBOUND' AND EXISTS (SELECT 1 FROM inbound01t h WHERE h.companyid = q.companyid AND h.receiptno = q.ref_no AND h.receptdate <= %(through)s))
      OR (q.target = 'OUTBOUND' AND EXISTS (SELECT 1 FROM outbound01t h WHERE h.companyid = q.companyid AND h.receiptno = q.ref_no AND h.receptdate <= %(through)s))
+     OR (q.target = 'INBOUND_RETURN' AND EXISTS (SELECT 1 FROM inboundreturn01t h WHERE h.companyid = q.companyid AND h.receiptno = q.ref_no AND h.receptdate <= %(through)s))
+     OR (q.target = 'OUTBOUND_RETURN' AND EXISTS (SELECT 1 FROM outboundreturn01t h WHERE h.companyid = q.companyid AND h.receiptno = q.ref_no AND h.receptdate <= %(through)s))
      OR (q.target = 'RECEIPT_PAYMENT' AND EXISTS (SELECT 1 FROM receiptpayment01t h WHERE h.companyid = q.companyid AND h.receiptno = q.ref_no AND h.receiptdate <= %(through)s))
   )
 ORDER BY q.createdat

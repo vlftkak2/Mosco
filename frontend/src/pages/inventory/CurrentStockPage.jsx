@@ -16,6 +16,7 @@ import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import classes from '../../styles/pages/InboundSearch.module.css';
 import { cachedDateFormat, kstDate, todayKST } from '../../utils/dateFormat';
 import { apiErrorMessage } from '../../utils/apiError';
+import { createPageCache, pageKey } from '../../utils/pageCache';
 import { useUnsavedChanges } from '../../utils/dirtyRegistry';
 import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
 
@@ -164,25 +165,34 @@ export default function CurrentStockPage() {
   };
   useUnsavedChanges(remarkDirtyCount > 0);   // 탭 닫기 · 브라우저 닫기 전에 확인
 
-  const load = useCallback(async () => {
+  // 쪽 캐시: 받은 쪽은 잠깐 기억하고 앞뒤 쪽은 미리 받아 둔다 → 쪽 번호를 누르자마자 바뀜 (utils/pageCache.js)
+  const cacheRef = useRef(null);
+  if (!cacheRef.current) cacheRef.current = createPageCache();
+  const load = useCallback(async ({ fresh = false } = {}) => {
+    const cache = cacheRef.current;
+    if (fresh) cache.clear();
     const id = ++requestId.current;
-    setLoading(true);
+    const base = { page_size: pageSize, include_zero: includeZero, ...Object.fromEntries(Object.entries(filters).filter(([, value]) => value)) };
+    const keyOf = (target) => pageKey({ ...base, page: target });
+    const fetchPage = (target) => () => axios.get('/api/current-stock/items', { ...authConfig(), params: { ...base, page: target } }).then(({ data }) => data);
+    const hit = cache.get(keyOf(page));
+    if (hit) { setItems(hit.items || []); setTotal(hit.total || 0); clearRemarkDrafts(); setLoading(false); } else setLoading(true);
     try {
-      const params = { page, page_size: pageSize, include_zero: includeZero, ...Object.fromEntries(Object.entries(filters).filter(([, value]) => value)) };
-      const { data } = await axios.get('/api/current-stock/items', { ...authConfig(), params });
+      const data = hit || await cache.fetch(keyOf(page), fetchPage(page));
       if (id !== requestId.current) return;
-      setItems(data.items || []);
-      setTotal(data.total || 0);
-      clearRemarkDrafts();
+      if (!hit) { setItems(data.items || []); setTotal(data.total || 0); clearRemarkDrafts(); }
+      const pageCount = Math.ceil((data.total || 0) / pageSize);
+      [page + 1, page - 1].forEach((target) => { if (target >= 1 && target <= pageCount) cache.prefetch(keyOf(target), fetchPage(target)); });
     } catch (error) {
       if (id === requestId.current) notifications.show({ title: '현재고 조회 실패', message: apiErrorMessage(error, '현재고를 조회하지 못했습니다.'), color: 'red' });
     } finally { if (id === requestId.current) setLoading(false); }
   }, [page, pageSize, filters, includeZero]);
 
-  // 탭에 돌아오면 지금 조건 그대로 다시 불러온다 (다른 탭에서 데이터가 바뀌었을 수 있음)
-  usePageReactivated(() => { if (!remarkDraftsRef.current.size) void load(); });
+  // 탭에 돌아오면 지금 조건 그대로 다시 불러온다 (다른 탭에서 데이터가 바뀌었을 수 있음 → 쪽 캐시도 버림)
+  usePageReactivated(() => { if (!remarkDraftsRef.current.size) void load({ fresh: true }); });
   useEffect(() => { void load(); }, [load]);
   const search = () => confirmDiscardRemarks(() => {
+    cacheRef.current.clear();
     setFilters(Object.fromEntries(Object.entries(inputs).map(([key, value]) => [key, value.trim()])));
     setPage(1);
   });
@@ -198,7 +208,7 @@ export default function CurrentStockPage() {
     try {
       const { data } = await axios.patch('/api/current-stock/lots/remarks', { items: changed }, authConfig());
       notifications.show({ title: '비고 저장 완료', message: `${data.saved_count}건을 저장했습니다.`, color: 'teal' });
-      await load();
+      await load({ fresh: true });   // 저장한 비고가 보이게 쪽 캐시를 버리고 다시 받는다
     } catch (error) {
       notifications.show({ title: '비고 저장 실패', message: apiErrorMessage(error, '비고를 저장하지 못했습니다.'), color: 'red' });
     } finally { setSavingRemarks(false); }

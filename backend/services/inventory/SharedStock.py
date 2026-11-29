@@ -102,8 +102,11 @@ def summary(companyid: str = "", date_from: date | None = None, date_to: date | 
                 """SELECT companyid, COALESCE(NULLIF(BTRIM(itemname), ''), '(품명 없음)'), date_trunc('month', iniodate)::date AS month,
                           SUM(CASE WHEN iniotype IN ('IN', 'ST') THEN COALESCE(weight, 0)
                                    WHEN iniotype = 'OUT' THEN -COALESCE(weight, 0) ELSE 0 END) AS net,
-                          COALESCE(SUM(weight) FILTER (WHERE iniokind = 'IN'), 0) AS inbound,
-                          COALESCE(SUM(weight) FILTER (WHERE iniokind = 'OUT'), 0) AS outbound
+                          -- 입고 · 판매 추이: 반품은 차감 (매입반품 = 입고 −, 매출반품 = 판매 −)
+                          COALESCE(SUM(weight) FILTER (WHERE iniokind = 'IN'), 0)
+                            - COALESCE(SUM(weight) FILTER (WHERE iniokind = 'PUR_RET'), 0) AS inbound,
+                          COALESCE(SUM(weight) FILTER (WHERE iniokind = 'OUT'), 0)
+                            - COALESCE(SUM(weight) FILTER (WHERE iniokind = 'SAL_RET'), 0) AS outbound
                    FROM iniop01t WHERE companyid = ANY(%s) AND iniodate IS NOT NULL AND iniodate < %s""" + extra_sql + """
                    GROUP BY 1, 2, 3""",
                 (ids, _add_months(last, 1), *extra_params),

@@ -173,16 +173,56 @@ def rebuild_stock_costs(cursor, companyid: str) -> dict:
         for line, (cost, exp) in zip(receipt["lines"], inbound_cost_parts(receipt["lines"], receipt["expense"])):
             create(("INBOUND", receiptno, line["lineno"]), cost, exp, ZERO, ("IN", receiptno, line["lineno"]))
 
-    # 3) 출고·가공·이동을 날짜·등록 순서대로
+    # 3) 출고·가공·이동 · 매입반품 · 매출반품을 날짜·등록 순서대로
     cursor.execute(
         """SELECT 'OUT', receiptno, receptdate, created_at FROM Outbound01t WHERE companyid = %s
            UNION ALL SELECT 'PROCESS', processno, processdate, createdat FROM Process01t WHERE companyid = %s
            UNION ALL SELECT 'MOVE', receiptno, receptdate, created_at FROM Inoutmove01t WHERE companyid = %s
+           UNION ALL SELECT 'PRET', receiptno, receptdate, created_at FROM inboundreturn01t WHERE companyid = %s
+           UNION ALL SELECT 'SRET', receiptno, receptdate, created_at FROM outboundreturn01t WHERE companyid = %s
            ORDER BY 3, 4, 2""",
-        (companyid, companyid, companyid),
+        (companyid, companyid, companyid, companyid, companyid),
     )
     documents = cursor.fetchall()
+    returned: dict = {}   # 매출 줄 → [되돌린 원가, 기타비용, 가공금액, 중량] (나눠 반품할 때 남은 것 기준)
     for kind, docno, _date, _created in documents:
+        if kind == "PRET":
+            # 매입반품 = 로트에서 매출과 같은 규칙으로 뺀다
+            cursor.execute(
+                """SELECT lineno, stocksourcetype, stocksourceno, stocksourceline, weight FROM inboundreturn02t
+                   WHERE companyid = %s AND receiptno = %s ORDER BY lineno""",
+                (companyid, docno),
+            )
+            for lineno, stype, sno, sline, weight in cursor.fetchall():
+                consume((stype, sno, int(sline)), weight, ("OUT", docno, int(lineno)))
+            continue
+        if kind == "SRET":
+            # 매출반품 = 그 매출에서 빠진 원가를 (반품 중량 ÷ 아직 반품 안 한 판 중량) 비율로 원래 로트에 되돌린다
+            cursor.execute(
+                """SELECT x.lineno, x.stocksourcetype, x.stocksourceno, x.stocksourceline, x.weight,
+                          x.orgreceiptno, x.orglineno, d.weight
+                   FROM outboundreturn02t x
+                   JOIN Outbound02t d ON d.companyid = x.companyid AND d.receiptno = x.orgreceiptno AND d.lineno = x.orglineno
+                   WHERE x.companyid = %s AND x.receiptno = %s ORDER BY x.lineno""",
+                (companyid, docno),
+            )
+            for lineno, stype, sno, sline, weight, orgno, orgline, sold_weight in cursor.fetchall():
+                sold = ledger.get(("OUT", orgno, int(orgline)))
+                lot = lots.get((stype, sno, int(sline)))
+                if sold is None or lot is None:
+                    raise ValueError(f"매출반품 원가를 계산할 원 매출이 없습니다: {docno}/{lineno}")
+                done = returned.setdefault((orgno, int(orgline)), [ZERO, ZERO, ZERO, ZERO])
+                parts = consume_parts(sold[0] - done[0], sold[1] - done[1], sold[2] - done[2], _dec(sold_weight) - done[3], weight)
+                done[0] += parts[0]
+                done[1] += parts[1]
+                done[2] += parts[2]
+                done[3] += _dec(weight)
+                lot[0] += parts[0]
+                lot[1] += _dec(weight)
+                lot[2] += parts[1]
+                lot[3] += parts[2]
+                ledger[("IN", docno, int(lineno))] = parts
+            continue
         if kind == "OUT":
             cursor.execute(
                 """SELECT lineno, stocksourcetype, stocksourceno, stocksourceline, weight FROM Outbound02t
@@ -246,18 +286,43 @@ def recost_opening_lot(cursor, companyid: str, sourceline: int, total_cost) -> N
     if not row:
         raise ValueError(f"기초재고 현재고 원천 라인을 찾을 수 없습니다: {sourceline}")
     sourceno, original_weight = row
+    # 매출(빠짐)과 매출반품(되돌림)을 날짜 · 등록 순서대로 다시 계산한다
     cursor.execute(
-        """SELECT d.receiptno, d.lineno, d.weight FROM Outbound02t d
+        """SELECT 'OUT' AS kind, d.receiptno, d.lineno, d.weight, NULL::varchar AS orgno, NULL::integer AS orgline,
+                  h.receptdate, h.created_at
+           FROM Outbound02t d
            JOIN Outbound01t h ON h.companyid = d.companyid AND h.receiptno = d.receiptno
            WHERE d.companyid = %s AND d.stocksourcetype = 'OPENING' AND d.stocksourceno = %s AND d.stocksourceline = %s
-           ORDER BY h.receptdate, h.created_at, d.receiptno, d.lineno""",
-        (companyid, sourceno, sourceline),
+           UNION ALL
+           SELECT 'RET', x.receiptno, x.lineno, x.weight, x.orgreceiptno, x.orglineno, h.receptdate, h.created_at
+           FROM outboundreturn02t x
+           JOIN outboundreturn01t h ON h.companyid = x.companyid AND h.receiptno = x.receiptno
+           WHERE x.companyid = %s AND x.stocksourcetype = 'OPENING' AND x.stocksourceno = %s AND x.stocksourceline = %s
+           ORDER BY 7, 8, 2, 3""",
+        (companyid, sourceno, sourceline, companyid, sourceno, sourceline),
     )
     remaining_cost, remaining_weight = _dec(total_cost), _dec(original_weight)
-    for receiptno, lineno, weight in cursor.fetchall():
+    sales: dict = {}   # 매출 줄 → [빠진 원가, 판 중량, 되돌린 원가, 되돌린 중량]
+    for kind, receiptno, lineno, weight, orgno, orgline, _date, _created in cursor.fetchall():
+        if kind == "RET":
+            sale = sales.get((orgno, int(orgline)))
+            if sale is None:
+                raise ValueError(f"매출반품 원가를 다시 나눌 원 매출이 없습니다: {receiptno}/{lineno}")
+            amount = consume_cost(sale[0] - sale[2], sale[1] - sale[3], weight)
+            sale[2] += amount
+            sale[3] += _dec(weight)
+            remaining_cost += amount
+            remaining_weight += _dec(weight)
+            cursor.execute(
+                """UPDATE Iniop01t SET costamt = %s WHERE companyid = %s AND iniotype = 'IN' AND iniokind = 'SAL_RET'
+                   AND receiptno = %s AND lineno = %s""",
+                (amount, companyid, receiptno, lineno),
+            )
+            continue
         amount = consume_cost(remaining_cost, remaining_weight, weight)
         remaining_cost -= amount
         remaining_weight -= _dec(weight)
+        sales[(receiptno, int(lineno))] = [amount, _dec(weight), ZERO, ZERO]
         cursor.execute(
             "UPDATE Iniop01t SET costamt = %s WHERE companyid = %s AND iniotype = 'OUT' AND receiptno = %s AND lineno = %s",
             (amount, companyid, receiptno, lineno),

@@ -169,13 +169,15 @@
 .noIcons :global(.mantine-Input-section[data-position="left"]):not(:has(input)) { display: none; }
 .noIcons :global(.mantine-Input-wrapper[data-with-left-section]) :global(.mantine-Input-input), .noIcons :global(.mantine-Input-input[data-with-left-section]) { padding-inline-start: 12px !important; }
 
-/* 재고구분: 동그란 칩 대신 글자색만 — 입고 파랑 · 출고 빨강 · 기초 노랑(주황) · 가공 보라 · 이동 초록 */
+/* 재고구분: 동그란 칩 대신 글자색만 — 입고 파랑 · 출고 빨강 · 기초 노랑(주황) · 가공 보라 · 이동 초록 · 반품 분홍 */
 .simple [class*="_typeBadge_"] { min-width: 0 !important; padding: 0 !important; border-radius: 0 !important; background: none !important; font-size: 13px !important; font-weight: 600 !important; }
 .simple [class*="_typeOpening_"] { color: var(--dk-tx-e67700, #e67700) !important; }
 .simple [class*="_typeInbound_"] { color: var(--dk-tx-1c6fd6, #1c6fd6) !important; }
 .simple [class*="_typeOutbound_"] { color: var(--dk-tx-e03131, #e03131) !important; }
 .simple [class*="_typeProcess_"] { color: var(--dk-tx-7048e8, #7048e8) !important; }
 .simple [class*="_typeMove_"] { color: var(--dk-tx-2b8a3e, #2b8a3e) !important; }
+.simple [class*="_typeReturn_"] { color: #c2255c !important; }   /* 매입반품 · 매출반품 */
+:global([data-steel-theme='dark']) .simple [class*="_typeReturn_"] { color: #f783ac !important; }
 
 /* ── 조회조건 패널: 모든 화면을 매입등록과 같게 ──
    패널 종류가 셋(매입등록형 receiptFilterSidebar · 현황형 filterSidebar · 가공등록형 filter)이라 함께 고른다.

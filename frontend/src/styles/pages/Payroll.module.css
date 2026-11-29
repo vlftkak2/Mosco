@@ -296,23 +296,42 @@
 .editedRow td { background: var(--dk-bg-fffaf0, #fffaf0) !important; }
 .editedRow td:first-child { box-shadow: inset 3px 0 #e0a43b; }
 
-/* 지급항목 설정 창 (공통 삭제 확인 창과 같은 모양 + 항목 칩) */
-.chipArea { padding: 0 22px 18px; }
-.chipGroupHead { margin: 4px 0 8px; color: var(--dk-tx-18212f, #18212f); font-size: 12.5px; font-weight: 700; }
-.chipGroupHead small { margin-left: 4px; color: var(--dk-tx-9aa3af, #9aa3af); font-size: 11.5px; font-weight: 500; }
-.chipGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 14px; }
-.chip { display: flex; min-width: 0; height: 38px; align-items: center; gap: 7px; padding: 0 10px; border: 1px solid var(--dk-ln-e3e7ed, #e3e7ed); border-radius: 10px; background: var(--dk-bg-ffffff, #fff);
-        color: var(--dk-tx-6b7889, #6b7889); font: inherit; font-size: 13px; text-align: left; cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }
-.chip:hover:not(:disabled) { border-color: #f0a3a7; }
-.chip:focus-visible { outline: 2px solid #f0a3a7; outline-offset: 1px; }
-.chipBox { display: inline-grid; width: 18px; height: 18px; flex: 0 0 auto; place-items: center; border: 1.5px solid var(--dk-ln-cfd5dd, #cfd5dd); border-radius: 5px; background: var(--dk-bg-ffffff, #fff); color: #fff; font-size: 12px; font-weight: 800; line-height: 1; transition: background-color 120ms ease, border-color 120ms ease; }
-.chipLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chipOn { border-color: var(--dk-ln-f3b3b6, #f3b3b6); background: var(--dk-bg-fff4f4, #fff4f4); color: var(--dk-tx-18212f, #18212f); font-weight: 700; }
-.chipOn .chipBox { border-color: #ef444c; background: #ef444c; }
-.chipFixed { cursor: default; opacity: .75; }
-.chipTag { margin-left: auto; padding: 1px 6px; border-radius: 999px; background: var(--dk-bg-f2f4f7, #f2f4f7); color: var(--dk-tx-6b7889, #6b7889); font-size: 10.5px; font-weight: 700; }
-.chipNote { margin: 0; color: var(--dk-tx-9aa3af, #9aa3af); font-size: 11.5px; text-align: center; }
-
+/* 지급항목 설정 화면 (PayrollItems): 급여등록 틀(월 머리 · entryLayout · listCard | detailCard · itemBox)을 그대로 쓰고 다른 부분만 */
+.itemsTitle { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.itemsTitle h2 { margin: 0; color: var(--dk-tx-222222, #222); font-size: 18px; font-weight: 700; letter-spacing: -.4px; }
+.kpis.kpis3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.itemsTitle span { color: var(--dk-tx-888888, #888); font-size: 12.5px; }
+.itemsMuted { color: var(--dk-tx-aaaaaa, #aaa); font-style: normal; font-weight: 400; }
+.listHint { color: var(--dk-tx-aaaaaa, #aaa); font-size: 12px; }
+.listHead .listHint + .btn { margin-left: 0; }
+.changeMark { margin-left: 6px; padding: 1px 6px; border-radius: 3px; background: var(--dk-bg-fff4e0, #fff4e0); color: var(--dk-tx-b26a00, #b26a00); font-size: 11px; font-weight: 600; }
+.invalid { border-color: #e0434b !important; box-shadow: 0 0 0 2px #fde2e3; }
+.faded .name { color: var(--dk-tx-9aa3af, #9aa3af); font-weight: 500; }
+/* 끌어서 순서 변경: 놓을 자리에 빨간 선 */
+.draggableRow { cursor: grab !important; }
+.draggableRow:active { cursor: grabbing !important; }
+.dragging td { opacity: .45; }
+.dropBefore td { box-shadow: inset 0 2px 0 #e0434b; }
+.dropAfter td { box-shadow: inset 0 -2px 0 #e0434b; }
+.dragCell { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+.dragCell::before { content: ''; width: 6px; height: 10px; background: radial-gradient(circle, #b8bec8 1px, transparent 1.4px) 0 0 / 3px 3.4px; }
+/* 오른쪽: 급여등록 itemRow(이름 | 칸) 모양을 넓은 칸으로 */
+.formRow { grid-template-columns: 116px minmax(0, 1fr); min-height: 40px; padding: 6px 0; cursor: default; }
+.formRow > span:first-child { font-weight: 600; }
+.formRow .input { height: 30px; }
+.formText { color: var(--dk-tx-333333, #333); font-size: 13px; font-weight: 600; }
+span.formText { font-weight: 500; }
+.boxGap { margin-top: 18px; }
+.radios { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.radios label { display: inline-flex; align-items: center; gap: 6px; color: var(--dk-tx-333333, #333); font-size: 13px; cursor: pointer; }
+.radios input { width: 15px; height: 15px; margin: 0; accent-color: #e0434b; cursor: pointer; }
+.radios input:disabled { cursor: default; }
+.radios small { margin-left: 4px; color: var(--dk-tx-aaaaaa, #aaa); font-size: 11px; }
+.radiosColumn { flex-direction: column; gap: 6px; padding: 2px 0; }
+.moneyField { display: flex; align-items: center; gap: 6px; max-width: 180px; }
+.moneyField em, .orderRow em { color: var(--dk-tx-888888, #888); font-size: 12.5px; font-style: normal; font-variant-numeric: tabular-nums; }
+.orderRow { display: flex; align-items: center; gap: 6px; }
+.orderRow em { margin-left: 6px; }
 
 /* 지급일: 대시보드 조회기간 칸(DashboardKit .rangeBox)을 그대로 쓰고, 이 화면의 noIcons 규칙에 달력 아이콘만 가려지지 않게 */
 .dateIcon svg { display: inline-block !important; }

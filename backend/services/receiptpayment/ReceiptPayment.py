@@ -2,6 +2,7 @@ from datetime import date
 from decimal import Decimal
 
 import idempotency
+import report_cache
 import db as _shared_db
 from services.closing import MonthClose as month_close_module
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -152,6 +153,30 @@ def _where_conditions(companyid: str, date_from: date | None, date_to: date | No
     return " AND ".join(where), params
 
 
+@report_cache.cached("receipt-payment-documents-summary")
+def _documents_summary(companyid: str, where_sql: str, params: tuple):
+    """입출금등록 목록의 요약 + 전체 건수 (list_documents 와 같은 조건). 조건에 맞는 전표를 한 번 고른 뒤 상세와 한 번에 집계한다."""
+    with _connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"""
+            WITH hh AS MATERIALIZED (
+                SELECT h.companyid, h.receiptno, h.transactiontype FROM ReceiptPayment01t AS h WHERE {where_sql}
+            )
+            SELECT (SELECT COUNT(*) FROM hh)::integer AS document_count,
+                   COUNT(d.lineno)::integer AS detail_count,
+                   COALESCE(SUM(CASE WHEN hh.transactiontype = 'RECEIPT' THEN d.totalamt ELSE 0 END), 0)::numeric(18, 3) AS receipt_total,
+                   COALESCE(SUM(CASE WHEN hh.transactiontype = 'PAYMENT' THEN d.totalamt ELSE 0 END), 0)::numeric(18, 3) AS payment_total,
+                   COALESCE(SUM(CASE WHEN hh.transactiontype = 'RECEIPT' THEN COALESCE(d.offsetamt, 0) + COALESCE(d.lossamt, 0) - COALESCE(d.chargeamt, 0) ELSE 0 END), 0)::numeric(18, 3) AS receipt_settle_total,
+                   COALESCE(SUM(CASE WHEN hh.transactiontype = 'PAYMENT' THEN COALESCE(d.offsetamt, 0) - COALESCE(d.lossamt, 0) + COALESCE(d.chargeamt, 0) ELSE 0 END), 0)::numeric(18, 3) AS payment_settle_total,
+                   COALESCE(SUM(d.totalamt), 0)::numeric(18, 3) AS total_amount
+            FROM hh
+            LEFT JOIN ReceiptPayment02t AS d ON d.companyid = hh.companyid AND d.receiptno = hh.receiptno
+            """,
+            params,
+        )
+        return _row_dict(cursor, cursor.fetchone())
+
+
 def list_documents(companyid: str, page: int, page_size: int, date_from: date | None = None,
                    date_to: date | None = None, receiptno: str = "", customer: str = "",
                    transactiontype: str = "", focus_receiptno: str = ""):
@@ -170,25 +195,8 @@ def list_documents(companyid: str, page: int, page_size: int, date_from: date | 
                     (*params, found[0], found[1], focus),
                 )
                 page = cursor.fetchone()[0] // page_size + 1
-        # 요약 + 전체 건수: 조건에 맞는 전표를 한 번 고른 뒤 상세와 한 번에 집계한다 (전표마다 상세를 따로 찾지 않음)
-        cursor.execute(
-            f"""
-            WITH hh AS MATERIALIZED (
-                SELECT h.companyid, h.receiptno, h.transactiontype FROM ReceiptPayment01t AS h WHERE {where_sql}
-            )
-            SELECT (SELECT COUNT(*) FROM hh)::integer AS document_count,
-                   COUNT(d.lineno)::integer AS detail_count,
-                   COALESCE(SUM(CASE WHEN hh.transactiontype = 'RECEIPT' THEN d.totalamt ELSE 0 END), 0)::numeric(18, 3) AS receipt_total,
-                   COALESCE(SUM(CASE WHEN hh.transactiontype = 'PAYMENT' THEN d.totalamt ELSE 0 END), 0)::numeric(18, 3) AS payment_total,
-                   COALESCE(SUM(CASE WHEN hh.transactiontype = 'RECEIPT' THEN COALESCE(d.offsetamt, 0) + COALESCE(d.lossamt, 0) - COALESCE(d.chargeamt, 0) ELSE 0 END), 0)::numeric(18, 3) AS receipt_settle_total,
-                   COALESCE(SUM(CASE WHEN hh.transactiontype = 'PAYMENT' THEN COALESCE(d.offsetamt, 0) - COALESCE(d.lossamt, 0) + COALESCE(d.chargeamt, 0) ELSE 0 END), 0)::numeric(18, 3) AS payment_settle_total,
-                   COALESCE(SUM(d.totalamt), 0)::numeric(18, 3) AS total_amount
-            FROM hh
-            LEFT JOIN ReceiptPayment02t AS d ON d.companyid = hh.companyid AND d.receiptno = hh.receiptno
-            """,
-            params,
-        )
-        summary = _row_dict(cursor, cursor.fetchone())
+        # 요약 + 전체 건수: 쪽을 넘겨도 같으므로 캐시 (그 회사에서 저장 · 수정 · 삭제가 있으면 즉시 무효 — report_cache.py)
+        summary = _documents_summary(companyid, where_sql, tuple(params))
         total = summary["document_count"]
         # 페이지: 정렬 인덱스(companyid, receiptdate, created_at, receiptno · 수금/지급일 → 등록일자 오름차순)로 이 쪽 전표만 먼저 고르고, 그 전표에만 상세 합계 · 사용자명을 붙인다
         # (뒤 쪽으로 가도 건너뛴 전표의 상세는 계산하지 않는다)
@@ -251,27 +259,25 @@ def list_detail_rows(companyid: str, page: int, page_size: int, date_from: date 
         LEFT JOIN ReceiptPayment02t AS d
           ON d.companyid = h.companyid AND d.receiptno = h.receiptno
     """
+    # 전체 건수 · 합계는 쪽을 넘겨도 같으므로 캐시 (그 회사에서 저장 · 수정 · 삭제가 있으면 즉시 무효 — report_cache.py)
+    total, summary = _detail_rows_summary(companyid, where_sql, tuple(params))
     with _connect() as connection, connection.cursor() as cursor:
-        cursor.execute(f"SELECT COUNT(*) {join_sql} WHERE {where_sql}", params)
-        total = cursor.fetchone()[0]
+        # 1) 그 쪽의 행을 정렬 열쇠만으로 먼저 고른다 (배서처 · 등록자 이름 같은 행별 조회는 하지 않음)
         cursor.execute(
-            f"""
-            SELECT COUNT(DISTINCT h.receiptno)::integer AS receipt_count,
-                   COUNT(d.lineno)::integer AS detail_count,
-                   -- 총 수금액 · 총 지급액 = 전표 합계 (거래처원장과 같은 규칙: 수금 + 잡손실 − 잡이익 / 지급 − 잡손실 + 잡이익)
-                   COALESCE(SUM(CASE WHEN h.transactiontype = 'RECEIPT' THEN COALESCE(d.totalamt, 0) + COALESCE(d.offsetamt, 0) + COALESCE(d.lossamt, 0) - COALESCE(d.chargeamt, 0) ELSE 0 END), 0)::numeric(18, 3) AS receipt_total,
-                   COALESCE(SUM(CASE WHEN h.transactiontype = 'PAYMENT' THEN COALESCE(d.totalamt, 0) + COALESCE(d.offsetamt, 0) - COALESCE(d.lossamt, 0) + COALESCE(d.chargeamt, 0) ELSE 0 END), 0)::numeric(18, 3) AS payment_total,
-                   COALESCE(SUM(CASE WHEN h.transactiontype = 'RECEIPT' THEN COALESCE(d.offsetamt, 0) + COALESCE(d.lossamt, 0) - COALESCE(d.chargeamt, 0) ELSE 0 END), 0)::numeric(18, 3) AS receipt_settle_total,
-                   COALESCE(SUM(CASE WHEN h.transactiontype = 'PAYMENT' THEN COALESCE(d.offsetamt, 0) - COALESCE(d.lossamt, 0) + COALESCE(d.chargeamt, 0) ELSE 0 END), 0)::numeric(18, 3) AS payment_settle_total
-            {join_sql}
-            WHERE {where_sql}
-            """,
-            params,
+            f"""SELECT h.receiptno, d.lineno
+                {join_sql}
+                WHERE {where_sql}
+                ORDER BY h.receiptdate DESC, h.receiptno DESC, d.lineno NULLS FIRST
+                LIMIT %s OFFSET %s""",
+            (*params, page_size, (page - 1) * page_size),
         )
-        summary = _row_dict(cursor, cursor.fetchone())
-        cursor.execute(
-            f"""
-            SELECT h.receiptdate, h.transactiontype, h.receiptno, h.customcode, h.customname,
+        keys = cursor.fetchall()
+        items = []
+        if keys:
+            # 2) 고른 행에만 전체 칸 · 배서처 · 등록자 이름을 붙인다 (순서는 1) 그대로)
+            cursor.execute(
+                f"""
+            SELECT k.ord, h.receiptdate, h.transactiontype, h.receiptno, h.customcode, h.customname,
                    h.manager, h.description AS header_description,
                    h.created_at AS header_created_at, h.updated_at AS header_updated_at,
                    d.lineno, d.cashamt, d.instrumenttype, d.instrumentno, d.instrumentamt,
@@ -297,14 +303,45 @@ def list_detail_rows(companyid: str, page: int, page_size: int, date_from: date 
                 WHERE p.companyid = d.companyid AND p.source_receiptno = d.receiptno AND p.source_lineno = d.lineno
                 LIMIT 1
             ) u ON TRUE
-            WHERE {where_sql}
-            ORDER BY h.receiptdate DESC, h.receiptno DESC, d.lineno NULLS FIRST
-            LIMIT %s OFFSET %s
+            JOIN unnest(%s::varchar[], %s::integer[]) WITH ORDINALITY AS k(receiptno, lineno, ord)
+              ON k.receiptno = h.receiptno AND k.lineno IS NOT DISTINCT FROM d.lineno
+            WHERE h.companyid = %s AND h.receiptno = ANY(%s::varchar[])
+            ORDER BY k.ord
             """,
-            (*params, page_size, (page - 1) * page_size),
-        )
-        items = [_row_dict(cursor, row) for row in cursor.fetchall()]
+                ([k[0] for k in keys], [k[1] for k in keys], companyid, sorted({k[0] for k in keys})),
+            )
+            items = [_row_dict(cursor, row) for row in cursor.fetchall()]
+            for item in items:
+                item.pop("ord", None)
     return {"items": items, "total": total, "page": page, "page_size": page_size, "summary": summary}
+
+
+@report_cache.cached("receipt-payment-detail-summary")
+def _detail_rows_summary(companyid: str, where_sql: str, params: tuple):
+    """입출금현황 전체 건수 · 요약 (list_detail_rows 와 같은 조건)."""
+    join_sql = """
+        FROM ReceiptPayment01t AS h
+        LEFT JOIN ReceiptPayment02t AS d
+          ON d.companyid = h.companyid AND d.receiptno = h.receiptno
+    """
+    with _connect() as connection, connection.cursor() as cursor:
+        cursor.execute(f"SELECT COUNT(*) {join_sql} WHERE {where_sql}", params)
+        total = cursor.fetchone()[0]
+        cursor.execute(
+            f"""
+            SELECT COUNT(DISTINCT h.receiptno)::integer AS receipt_count,
+                   COUNT(d.lineno)::integer AS detail_count,
+                   -- 총 수금액 · 총 지급액 = 전표 합계 (거래처원장과 같은 규칙: 수금 + 잡손실 − 잡이익 / 지급 − 잡손실 + 잡이익)
+                   COALESCE(SUM(CASE WHEN h.transactiontype = 'RECEIPT' THEN COALESCE(d.totalamt, 0) + COALESCE(d.offsetamt, 0) + COALESCE(d.lossamt, 0) - COALESCE(d.chargeamt, 0) ELSE 0 END), 0)::numeric(18, 3) AS receipt_total,
+                   COALESCE(SUM(CASE WHEN h.transactiontype = 'PAYMENT' THEN COALESCE(d.totalamt, 0) + COALESCE(d.offsetamt, 0) - COALESCE(d.lossamt, 0) + COALESCE(d.chargeamt, 0) ELSE 0 END), 0)::numeric(18, 3) AS payment_total,
+                   COALESCE(SUM(CASE WHEN h.transactiontype = 'RECEIPT' THEN COALESCE(d.offsetamt, 0) + COALESCE(d.lossamt, 0) - COALESCE(d.chargeamt, 0) ELSE 0 END), 0)::numeric(18, 3) AS receipt_settle_total,
+                   COALESCE(SUM(CASE WHEN h.transactiontype = 'PAYMENT' THEN COALESCE(d.offsetamt, 0) - COALESCE(d.lossamt, 0) + COALESCE(d.chargeamt, 0) ELSE 0 END), 0)::numeric(18, 3) AS payment_settle_total
+            {join_sql}
+            WHERE {where_sql}
+            """,
+            params,
+        )
+        return total, _row_dict(cursor, cursor.fetchone())
 
 
 def get_document(companyid: str, receiptno: str):

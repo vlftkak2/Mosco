@@ -1881,11 +1881,17 @@ def history(companyid: str, kind: str, material: str, itemname: str = "", months
     with _connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         if kind in ("purchase", "sales"):
             head, body = ("inbound01t", "inbound02t") if kind == "purchase" else ("outbound01t", "outbound02t")
+            # 반품한 양은 뺀다 (전량 반품된 줄은 이력에서 빠진다): 매입 = 매입반품, 출고 = 매출반품
+            returns = "inboundreturn02t" if kind == "purchase" else "outboundreturn02t"
             inout_sql = f"""
                 SELECT '{'입고' if kind == 'purchase' else '출고'}' AS origin, h.receiptno, d.lineno, h.receptdate, h.customname, d.itemname, d.materialname, d.surfacename,
-                       d.thickness, d.width, COALESCE(d.length, 0) AS length, d.qty, d.weight, d.unit, d.unitprice, d.warehousecodename
+                       d.thickness, d.width, COALESCE(d.length, 0) AS length, d.qty - COALESCE(rt.qty, 0) AS qty,
+                       d.weight - COALESCE(rt.weight, 0) AS weight, d.unit, d.unitprice, d.warehousecodename
                 FROM {body} d JOIN {head} h ON h.companyid = d.companyid AND h.receiptno = d.receiptno
+                LEFT JOIN LATERAL (SELECT SUM(x.qty) AS qty, SUM(x.weight) AS weight FROM {returns} x
+                                   WHERE x.companyid = d.companyid AND x.orgreceiptno = d.receiptno AND x.orglineno = d.lineno) rt ON TRUE
                 WHERE d.companyid = %(companyid)s AND d.itemname ILIKE %(name)s AND {length_sql.format(a='d')}{_history_filter_sql('d', 'd.warehousecodename', filters, params)}
+                  AND d.weight > COALESCE(rt.weight, 0)
                   AND (%(months)s = 0 OR h.receptdate >= (CURRENT_DATE - make_interval(months => %(months)s)))
                   {"AND (h.customname ILIKE %(q)s OR h.receiptno ILIKE %(q)s OR d.itemname ILIKE %(q)s OR d.materialname ILIKE %(q)s)" if has_q else ""}"""
             # 매입이력 = 입고 + 기초재고(StandStock01t · 현재고 원천 OPENING / 기초 전표 ST…). 기초 전표번호가 없으면 '기초'

@@ -38,8 +38,10 @@ from routes.process import ItemProcessMaster_routes as ItemProcessMaster_routes
 from routes.process import ItemProcessRegister_routes as ItemProcessRegister_routes
 from routes.process import ItemProcessSearch_routes as ItemProcessSearch_routes
 from routes.inbound import InboundRegister_routes as InboundRegister_routes
+from routes.inbound import InboundReturn_routes as InboundReturn_routes
 from routes.inbound import InboundSearch_routes as InboundSearch_routes
 from routes.outbound import OutboundRegister_routes as OutboundRegister_routes
+from routes.outbound import OutboundReturn_routes as OutboundReturn_routes
 from routes.outbound import OutboundSearch_routes as OutboundSearch_routes
 from routes.outbound import GrossProfit_routes as GrossProfit_routes
 from routes.outbound import GrossProfitDashboard_routes as GrossProfitDashboard_routes
@@ -145,12 +147,14 @@ app.include_router(ItemProcessSearch_routes.router)
 
 # Company-scoped inbound receipt API
 app.include_router(InboundRegister_routes.router)
+app.include_router(InboundReturn_routes.router)
 
 # Company-scoped inbound status/search API
 app.include_router(InboundSearch_routes.router)
 
 # Company-scoped outbound receipt API
 app.include_router(OutboundRegister_routes.router)
+app.include_router(OutboundReturn_routes.router)
 
 # Company-scoped outbound status/search API
 app.include_router(OutboundSearch_routes.router)

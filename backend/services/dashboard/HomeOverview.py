@@ -3,7 +3,8 @@
 숫자는 각 전용 화면과 같은 계산을 그대로 가져다 쓴다 → 화면끼리 숫자가 항상 같다.
   매출 · 비용 · 매출이익 · 월별 추이 : 매출이익 현황 (GrossProfitDashboard.dashboard)
   미수금 · 오래된 미수금 · 선급금     : 거래처 잔액 현황 (CustomerLedger.dashboard)
-  매입                               : 매입 전표 공급가액 합계 (Inbound02t.supplyamt)
+  매입                               : 매입 전표 공급가액 합계 (Inbound02t.supplyamt) − 매입반품 공급가 (매입반품한 날 기준)
+  최근 전표                          : 매입 · 매출 전표 + 매입반품 · 매출반품 전표 (반품은 is_return, 금액 · 중량 마이너스)
   장기재고                           : 현재고(잔량 > 0) 의 입고일 · 기초재고일부터 오늘까지 경과일
                                        재고이전으로 생긴 재고는 처음 출처(입고 · 기초 · 가공)의 날짜를 쓴다.
 권한: 매출이익 · 미수금은 그 메뉴 권한이 있는 사용자에게만 내려준다.
@@ -15,6 +16,7 @@ from datetime import date
 from decimal import Decimal
 
 import db as _db
+import report_cache
 from services.outbound import GrossProfitDashboard as gross_profit_dashboard
 from services.receiptpayment import CustomerLedger as customer_ledger
 
@@ -110,11 +112,17 @@ def _purchase_trend(cursor, companyid: str, months: list[str], customcode: str |
     last_year, last_month = int(months[-1][:4]), int(months[-1][5:7])
     after = date(last_year + (last_month == 12), last_month % 12 + 1, 1)
     cursor.execute(
-        """SELECT TO_CHAR(h.receptdate, 'YYYY-MM') AS month, COALESCE(SUM(d.supplyamt), 0), COALESCE(SUM(d.weight), 0)
-           FROM Inbound01t h JOIN Inbound02t d ON d.companyid = h.companyid AND d.receiptno = h.receiptno
-           WHERE h.companyid = %(companyid)s AND h.receptdate >= %(first)s AND h.receptdate < %(after)s
-             AND (%(cust)s::varchar IS NULL OR h.customcode = %(cust)s::varchar)
-           GROUP BY 1""",
+        """SELECT month, SUM(amount), SUM(weight) FROM (
+               SELECT TO_CHAR(h.receptdate, 'YYYY-MM') AS month, d.supplyamt AS amount, d.weight
+               FROM Inbound01t h JOIN Inbound02t d ON d.companyid = h.companyid AND d.receiptno = h.receiptno
+               WHERE h.companyid = %(companyid)s AND h.receptdate >= %(first)s AND h.receptdate < %(after)s
+                 AND (%(cust)s::varchar IS NULL OR h.customcode = %(cust)s::varchar)
+               UNION ALL
+               SELECT TO_CHAR(h.receptdate, 'YYYY-MM'), -d.supplyamt, -d.weight
+               FROM inboundreturn01t h JOIN inboundreturn02t d ON d.companyid = h.companyid AND d.receiptno = h.receiptno
+               WHERE h.companyid = %(companyid)s AND h.receptdate >= %(first)s AND h.receptdate < %(after)s
+                 AND (%(cust)s::varchar IS NULL OR h.customcode = %(cust)s::varchar)
+           ) AS m GROUP BY 1""",
         {"companyid": companyid, "first": first, "after": after, "cust": customcode},
     )
     found = {month: (amount, weight) for month, amount, weight in cursor.fetchall()}
@@ -132,6 +140,13 @@ def _purchase(cursor, companyid: str, date_from: date, date_to: date, head: str 
     )
     amount, weight, count = cursor.fetchone()
     return {"amount": amount, "weight": weight, "count": count}
+
+
+def _net_of_returns(cursor, companyid: str, date_from: date, date_to: date, total: dict, customcode: str | None = None) -> dict:
+    """매입 합계에서 같은 기간 매입반품(공급가 · 중량)을 뺀다. 반품 금액은 return 에 따로 (카드 마우스 올림)."""
+    returned = _purchase(cursor, companyid, date_from, date_to, "inboundreturn01t", "inboundreturn02t", customcode=customcode)
+    return {**total, "amount": total["amount"] - returned["amount"], "weight": total["weight"] - returned["weight"],
+            "gross_amount": total["amount"], "return": returned}
 
 
 def _purchase_expense(cursor, companyid: str, date_from: date, date_to: date, customcode: str | None = None):
@@ -173,42 +188,27 @@ LIMIT %(limit)s
 
 
 def _recent(cursor, head: str, line: str, companyid: str, date_from: date, date_to: date, limit: int = 30,
-            customcode: str | None = None):
+            customcode: str | None = None, return_head: str | None = None, return_line: str | None = None):
+    """최근 전표 (일자 · 번호 역순). return_head/line 을 주면 반품 전표도 섞는다 (is_return, 금액 · 중량 마이너스)."""
     params = {"companyid": companyid, "date_from": date_from, "date_to": date_to, "limit": limit, "cust": customcode}
-    return _rows(cursor, _RECENT_SQL.format(head=head, line=line), params)
-
-
-# 짧은 결과 캐시: 같은 회사 직원 여럿이 홈을 동시에 열 때 같은 무거운 집계를 반복하지 않는다.
-# 키에 회사 · 기간 · 오늘 · 거래처 · 볼 수 있는 항목(권한)을 모두 넣는다 (회사 · 권한 간 섞임 방지).
-# 30초만 보관하므로 방금 저장한 전표가 홈에 반영되기까지 최대 30초 걸릴 수 있다.
-_OVERVIEW_CACHE_SECONDS = 30
-_OVERVIEW_CACHE_MAX = 500
-_overview_cache: dict = {}
-_overview_cache_lock = threading.Lock()
+    rows = [{**row, "is_return": False} for row in _rows(cursor, _RECENT_SQL.format(head=head, line=line), params)]
+    if return_head:
+        for row in _rows(cursor, _RECENT_SQL.format(head=return_head, line=return_line), params):
+            rows.append({**row, "is_return": True, "weight": -(row["weight"] or ZERO), "amount": -(row["amount"] or ZERO)})
+        rows.sort(key=lambda row: (row["receptdate"], row["receiptno"]), reverse=True)
+    return rows[:limit]
 
 
 def overview(user: dict, date_from: date, date_to: date, today: date, is_admin: bool, customcode: str | None = None) -> dict:
     """customcode 가 있으면 모든 숫자를 그 거래처 하나로 (재고는 그 거래처에서 매입한 재고)."""
-    companyid = user["companyid"]
-    cust = customcode or None
     menus = set(user.get("menuids") or [])
     can_profit = is_admin or bool(menus & PROFIT_MENUS)
     can_balance = is_admin or bool(menus & BALANCE_MENUS)
-    key = (companyid, date_from, date_to, today, cust, can_profit, can_balance)
-    now = time.monotonic()
-    with _overview_cache_lock:
-        hit = _overview_cache.get(key)
-        if hit and hit[0] > now:
-            return hit[1]
-    result = _overview(companyid, date_from, date_to, today, cust, can_profit, can_balance)
-    with _overview_cache_lock:
-        if len(_overview_cache) >= _OVERVIEW_CACHE_MAX:
-            for stale in [k for k, v in _overview_cache.items() if v[0] <= now] or list(_overview_cache)[:100]:
-                _overview_cache.pop(stale, None)
-        _overview_cache[key] = (now + _OVERVIEW_CACHE_SECONDS, result)
-    return result
+    # 결과 캐시 키: 회사 · 기간 · 오늘 · 거래처 · 볼 수 있는 항목(권한) — 그 회사 저장이 있으면 바로 무효 (report_cache.py)
+    return _overview(user["companyid"], date_from, date_to, today, customcode or None, can_profit, can_balance)
 
 
+@report_cache.cached("home-overview")
 def _overview(companyid: str, date_from: date, date_to: date, today: date, cust: str | None,
               can_profit: bool, can_balance: bool) -> dict:
     # 가장 무거운 두 집계(매출이익 현황 · 미수 잔액)는 각자 연결로 동시에 계산하고, 그동안 나머지 집계를 한다.
@@ -224,15 +224,19 @@ def _overview(companyid: str, date_from: date, date_to: date, today: date, cust:
 
 def _overview_rest(companyid, date_from, date_to, today, cust, can_profit, can_balance, profit_future, ledger_future) -> dict:
     with _db.connect() as connection, connection.cursor() as cursor:
-        purchase = _purchase(cursor, companyid, date_from, date_to, customcode=cust)
+        purchase = _net_of_returns(cursor, companyid, date_from, date_to,
+                                   _purchase(cursor, companyid, date_from, date_to, customcode=cust), cust)
         purchase["expense"] = _purchase_expense(cursor, companyid, date_from, date_to, customcode=cust)
         # 비교: 매출이익 현황과 같은 '전월 같은 기간'
         prev_from, prev_to = gross_profit_dashboard.previous_period(date_from, date_to)
-        purchase_prev = _purchase(cursor, companyid, prev_from, prev_to, customcode=cust)
+        purchase_prev = _net_of_returns(cursor, companyid, prev_from, prev_to,
+                                        _purchase(cursor, companyid, prev_from, prev_to, customcode=cust), cust)
         sales_slips = _purchase(cursor, companyid, date_from, date_to, "Outbound01t", "Outbound02t", customcode=cust)["count"]
         stock = _stock_aging(cursor, companyid, today, cust)
-        recent_inbound = _recent(cursor, "Inbound01t", "Inbound02t", companyid, date_from, date_to, customcode=cust)
-        recent_outbound = _recent(cursor, "Outbound01t", "Outbound02t", companyid, date_from, date_to, customcode=cust)
+        recent_inbound = _recent(cursor, "Inbound01t", "Inbound02t", companyid, date_from, date_to, customcode=cust,
+                                 return_head="inboundreturn01t", return_line="inboundreturn02t")
+        recent_outbound = _recent(cursor, "Outbound01t", "Outbound02t", companyid, date_from, date_to, customcode=cust,
+                                  return_head="outboundreturn01t", return_line="outboundreturn02t")
 
     profit = profit_future.result()
     with _db.connect() as connection, connection.cursor() as cursor:

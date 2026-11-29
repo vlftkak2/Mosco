@@ -3,7 +3,7 @@
 //   월별 = ‹ 2026년 11월 › 로 한 달씩
 //   연간 = 시작월 ~ 끝월(대시보드 조회기간 칸과 같은 모양) + [조회] → 년-월별 급여 줄 + 월마다 소계 + 기간 합계
 // 아래: 합계 요약 / 검색 · 전체항목보기 · 부서별 집계 / 표(사원번호 · 사원명 왼쪽 고정, 머리 누르면 정렬, 오른쪽 끝 끌면 너비 조절)
-// 지급항목은 금액이 있는 것만 ('전체항목보기'면 급여입력 > 지급항목 설정에서 고른 항목까지)
+// 지급항목은 금액이 있는 것만 ('전체항목보기'면 지급항목 설정에서 사용 중인 항목까지). 삭제된 항목도 금액이 있으면 그 이름으로 보인다.
 // 서버: backend/services/payroll/Payroll.py (list_slips · period_ledger — 자기 회사 급여만)
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
@@ -18,7 +18,7 @@ import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import classes from '../../styles/pages/User.module.css';
 import pc from '../../styles/pages/Payroll.module.css';
 import dk from '../../styles/components/DashboardKit.module.css';   // 기간 칸 · 조회 버튼: 대시보드와 같은 모양
-import { DED_ITEMS, PAY_ITEMS, WORKTYPE_LABELS, authConfig, kstToday, printPayslip, won, yymmdd, ymLabel } from './payrollCommon';
+import { DED_ITEMS, WORKTYPE_LABELS, authConfig, kstToday, payItemsFrom, printPayslip, won, yymmdd, ymLabel } from './payrollCommon';
 
 const FIXED_COLUMNS = [   // 왼쪽 고정
   { key: 'empno', label: '사원번호', width: 86 },
@@ -52,11 +52,10 @@ const TAIL_COLUMNS = [
 ];
 // 항목 칸 너비: 머리 글자(+ 정렬 표시 · 너비 조절 손잡이)가 잘리지 않게 글자 수에 맞춘다
 const fitWidth = (label, min = 96) => Math.max(min, label.length * 14 + 40);
-const PAY_COLS = PAY_ITEMS.map((c) => ({ ...c, width: fitWidth(c.label), money: true }));
+// 지급항목 칸은 회사 설정(서버 pay_items)에 따라 달라진다 → 화면 안에서 만든다
 const DED_COLS = DED_ITEMS.map((c) => ({ ...c, width: fitWidth(c.label, 92), money: true }));
-const ALL_COLUMNS = [PAYYM_COLUMN, ...FIXED_COLUMNS, ...MONTH_INFO, ...SUM_COLUMNS, ...PAY_COLS, ...DED_COLS, ...TAIL_COLUMNS];
-const MONEY_KEYS = [...SUM_COLUMNS, ...PAY_COLS, ...DED_COLS].map((c) => c.key);
-const addUp = (rows) => Object.fromEntries(MONEY_KEYS.map((key) => [key, rows.reduce((sum, row) => sum + Number(row[key] || 0), 0)]));
+const ALL_COLUMNS = [PAYYM_COLUMN, ...FIXED_COLUMNS, ...MONTH_INFO, ...SUM_COLUMNS, ...DED_COLS, ...TAIL_COLUMNS];
+const addUp = (rows, keys) => Object.fromEntries(keys.map((key) => [key, rows.reduce((sum, row) => sum + Number(row[key] || 0), 0)]));
 const cellText = (column, row) => (column.format ? column.format(row[column.key]) : row[column.key] ?? '');
 
 const shiftYm = (payym, diff) => {
@@ -82,7 +81,6 @@ export default function PayrollLedger() {
   const [byTeam, setByTeam] = useState(false);
   const [sort, setSort] = useState({ key: '', dir: 1 });
   const seq = useRef(0);
-  const cols = useResizableColumns(ALL_COLUMNS);
 
   const load = useCallback(async (view) => {
     const my = ++seq.current;
@@ -126,22 +124,26 @@ export default function PayrollLedger() {
   const title = isPeriod ? `${shownRange ? periodLabel(shownRange.from, shownRange.to) : ''} 급여대장` : `${ymLabel(payym)} 급여대장`;
 
   const items = useMemo(() => data?.items || [], [data]);
-  const total = useMemo(() => addUp(items), [items]);
+  const payItems = useMemo(() => payItemsFrom(data?.pay_items), [data]);
+  const payAll = useMemo(() => payItems.map((c) => ({ ...c, width: fitWidth(c.label), money: true })), [payItems]);
+  const allColumns = useMemo(() => [...ALL_COLUMNS, ...payAll], [payAll]);
+  const cols = useResizableColumns(allColumns);
+  const moneyKeys = useMemo(() => [...SUM_COLUMNS, ...payAll, ...DED_COLS].map((c) => c.key), [payAll]);
+  const total = useMemo(() => addUp(items, moneyKeys), [items, moneyKeys]);
   // 검색 · 정렬
   const rows = useMemo(() => {
     const q = keyword.trim().toLowerCase();
     const found = q ? items.filter((r) => [r.username, r.empno, r.team, r.position].some((v) => String(v || '').toLowerCase().includes(q))) : items;
     if (!sort.key) return found;
-    const money = MONEY_KEYS.includes(sort.key);
+    const money = moneyKeys.includes(sort.key);
     return [...found].sort((a, b) => (money ? (Number(a[sort.key] || 0) - Number(b[sort.key] || 0))
       : String(a[sort.key] ?? '').localeCompare(String(b[sort.key] ?? ''), 'ko', { numeric: true })) * sort.dir);
-  }, [items, keyword, sort]);
-  const shownTotal = useMemo(() => addUp(rows), [rows]);
+  }, [items, keyword, sort, moneyKeys]);
+  const shownTotal = useMemo(() => addUp(rows, moneyKeys), [rows, moneyKeys]);
 
-  // 지급항목: 금액이 있는 항목 + (전체항목보기면) 지급항목 설정에서 고른 항목 / 공제항목: 금액이 있는 항목 (전체항목보기면 모두)
-  const enabledPay = data?.pay_items || PAY_ITEMS.map((i) => i.key);
+  // 지급항목: 금액이 있는 항목 + (전체항목보기면) 지급항목 설정에서 사용 중인 항목 / 공제항목: 금액이 있는 항목 (전체항목보기면 모두)
   const widen = (c) => (isPeriod ? { ...c, width: Math.max(c.width, 120) } : c);   // 기간 합계 줄은 금액이 커서 칸을 조금 넓힌다
-  const payCols = PAY_COLS.filter((c) => total[c.key] !== 0 || (showAll && enabledPay.includes(c.key))).map(widen);
+  const payCols = payAll.filter((c) => total[c.key] !== 0 || (showAll && c.use)).map(widen);
   const dedCols = DED_COLS.filter((c) => showAll || total[c.key] !== 0).map(widen);
   const leftColumns = [...fixedColumns, ...infoColumns, ...SUM_COLUMNS.map(widen)];
   const columns = [...leftColumns, ...payCols, ...dedCols, ...tailColumns];
@@ -155,13 +157,13 @@ export default function PayrollLedger() {
       rows.forEach((row) => { const key = keyOf(row); if (!groups.has(key)) groups.set(key, []); groups.get(key).push(row); });
       return [...groups.entries()].sort(([a], [b]) => order(a, b)).flatMap(([key, list]) => [
         ...list.map((row) => ({ type: 'row', row })),
-        { type: 'sub', key, label: labelOf(key), count: list.length, row: addUp(list) },
+        { type: 'sub', key, label: labelOf(key), count: list.length, row: addUp(list, moneyKeys) },
       ]);
     };
     if (isPeriod) return groupBy((row) => row.payym, (ym) => ym, (a, b) => a.localeCompare(b));   // 귀속월 칸에 2026-09, 옆 칸에 '소계'
     if (!byTeam) return rows.map((row) => ({ type: 'row', row }));
     return groupBy((row) => row.team || '(부서 없음)', (team) => `${team} 소계`, (a, b) => a.localeCompare(b, 'ko'));
-  }, [byTeam, isPeriod, rows]);
+  }, [byTeam, isPeriod, rows, moneyKeys]);
   const people = useMemo(() => new Set(items.map((i) => i.useremail)).size, [items]);
 
   const toggleSort = (column) => {
@@ -208,7 +210,7 @@ export default function PayrollLedger() {
       : `급여대장_${payym.replace('-', '')}.xlsx`);
   };
   const printSlip = (row) => {
-    if (!printPayslip(row)) notifications.show({ title: '명세서 인쇄', message: '팝업이 막혀 있습니다. 브라우저에서 팝업을 허용해 주세요.', color: 'red' });
+    if (!printPayslip(row, '', payItems)) notifications.show({ title: '명세서 인쇄', message: '팝업이 막혀 있습니다. 브라우저에서 팝업을 허용해 주세요.', color: 'red' });
   };
 
   useErpPageRibbon({ onSearch: () => (isPeriod ? searchPeriod() : reload()), onExcel: rows.length ? exportExcel : undefined, showExcel: true });

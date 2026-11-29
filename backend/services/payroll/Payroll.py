@@ -1,6 +1,9 @@
 """급여관리 (메뉴: 급여입력 PAYROLL · 급여대장 PAYROLL_LEDGER(= PAYROLL 권한) · 내 급여현황 PAYROLL_MY).
 
-테이블: pay_slip01t (한 행 = 회사 × 귀속월 × 직원) · pay_item01t (회사별로 쓰는 지급항목). 흐름은 세 단계뿐이다.
+테이블: pay_slip01t (한 행 = 회사 × 귀속월 × 직원) · pay_item01t (회사별 지급항목: 기본 11개 사용 여부 + 추가 항목). 흐름은 세 단계뿐이다.
+  0) 지급항목 설정(메뉴 PAYROLL_ITEMS = PAYROLL 권한): 항목 추가 · 삭제 · 순서 · 전월 복사 여부.
+     기본 항목은 pay_slip01t 칸, 추가 항목(x1, x2 …) 금액은 pay_slip01t.pay_extra(jsonb)에 둔다.
+     금액이 있는 급여가 있는 항목은 지워도 행을 남겨(useyn = 'N') 지난 급여 · 급여대장 · 내 급여현황에 그대로 보인다.
   1) 전월 불러오기 : 그달 재직자 행을 만든다. 지난달 행이 있으면 고정값(가족 수 · 기본급 · 고정수당 · 계좌)을 복사,
                      연장근무 · 상여 같은 변동분은 0. 공제는 자동 계산.
   2) 입력 · 저장   : 변동분을 넣으면 화면이 /calc 로 공제를 다시 계산해 채운다 (공제 칸은 직접 고칠 수 있다).
@@ -18,9 +21,12 @@
   - 모든 공제액은 10원 미만 절사
 """
 import json
+import re
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+from psycopg2.extras import Json
 
 import db as _db
 
@@ -36,6 +42,11 @@ TEXT_FIELDS = ("bankname", "accountno", "remark")
 # 전월 불러오기 때 복사하는 칸 (변동분 · 공제는 빼고)
 COPY_FIELDS = BASIS_FIELDS + ("pay_base", "pay_position", "pay_duty", "pay_meal", "pay_car", "pay_childcare", "pay_research", "bankname", "accountno")
 NONTAX_LIMIT = {"pay_meal": 200_000, "pay_car": 200_000, "pay_childcare": 200_000, "pay_research": 200_000}
+PAY_LABELS = {"pay_base": "기본급", "pay_position": "직책수당", "pay_duty": "업무분담수당", "pay_overtime": "연장근무수당",
+              "pay_bonus": "상여", "pay_leave": "연차수당", "pay_etc": "기타지급", "pay_meal": "식대", "pay_car": "자가운전보조금",
+              "pay_childcare": "보육수당", "pay_research": "연구수당"}
+CUSTOM_KEY = re.compile(r"^x[1-9][0-9]{0,3}$")   # 추가 지급항목 키 (x1, x2 …)
+MAX_CUSTOM = 30                                    # 회사별 추가 항목 (사용 중) 최대 개수
 
 # 4대보험 근로자 부담 요율 (귀속년도별). 장기요양은 (장기요양요율, 건강보험요율) 비율로 건강보험료에 곱한다.
 INSURANCE_RATES = {
@@ -98,13 +109,28 @@ def _pick(periods: list, payym: str):
 
 
 # ── 계산 ───────────────────────────────────────────────────────────
-def taxable_pay(slip: dict) -> int:
-    """과세 지급액 = 지급 합계 − 비과세(식대 · 자가운전 · 보육 · 연구 각 20만원까지)."""
+def _extra(slip: dict) -> dict:
+    return slip.get("pay_extra") or {}
+
+
+def pay_sum(slip: dict) -> int:
+    """지급 합계 = 기본 항목 칸 + 추가 항목(pay_extra)."""
+    return sum(int(slip.get(f) or 0) for f in PAY_FIELDS) + sum(int(v or 0) for v in _extra(slip).values())
+
+
+def taxable_pay(slip: dict, limits: dict | None = None) -> int:
+    """과세 지급액 = 지급 합계 − 비과세(식대 · 자가운전 · 보육 · 연구 각 20만원까지 + 추가 항목 중 비과세는 그 한도까지).
+    limits: 추가 항목 키 → 월 비과세 한도 (None 또는 없으면 과세)."""
+    limits = limits or {}
     total = 0
     for field in PAY_FIELDS:
         amount = int(slip.get(field) or 0)
         limit = NONTAX_LIMIT.get(field)
         total += max(0, amount - limit) if limit else amount
+    for key, value in _extra(slip).items():
+        amount = int(value or 0)
+        limit = limits.get(key)
+        total += max(0, amount - limit) if limit is not None else amount
     return total
 
 
@@ -151,13 +177,13 @@ def income_tax(payym: str, monthly: int, family: int, children: int, rate: int) 
     return _floor10(tax * (int(rate or 100) / 100))
 
 
-def calc_deductions(payym: str, slip: dict) -> dict:
+def calc_deductions(payym: str, slip: dict, limits: dict | None = None) -> dict:
     """공제 자동 계산 (기타공제는 그대로 둔다). 국민연금 · 건강보험은 기본급 기준 (기본급이 없으면 과세 지급액)."""
     payym = _check_ym(payym)
     year = int(payym[:4])
     rates = INSURANCE_RATES.get(year) or INSURANCE_RATES[max(INSURANCE_RATES) if year > max(INSURANCE_RATES) else min(INSURANCE_RATES)]
-    taxable = taxable_pay(slip)
-    if sum(int(slip.get(f) or 0) for f in PAY_FIELDS) <= 0:
+    taxable = taxable_pay(slip, limits)
+    if pay_sum(slip) <= 0:
         # 지급이 없는 달(무급휴직 등)은 보험료 · 세금도 떼지 않는다
         return {**{f: 0 for f in DED_FIELDS}, "ded_etc": int(slip.get("ded_etc") or 0)}
     basis = int(slip.get("pay_base") or 0) or taxable
@@ -177,14 +203,26 @@ def calc_deductions(payym: str, slip: dict) -> dict:
     }
 
 
-def _totals(slip: dict) -> dict:
-    pay = sum(int(slip.get(f) or 0) for f in PAY_FIELDS)
+def _totals(slip: dict, limits: dict | None = None) -> dict:
+    pay = pay_sum(slip)
     ded = sum(int(slip.get(f) or 0) for f in DED_FIELDS)
-    return {"pay_total": pay, "ded_total": ded, "net_pay": pay - ded, "taxable": taxable_pay(slip)}
+    return {"pay_total": pay, "ded_total": ded, "net_pay": pay - ded, "taxable": taxable_pay(slip, limits)}
 
 
 # ── 입력값 정리 ─────────────────────────────────────────────────────
-def _clean(data: dict) -> dict:
+def _money(value, what: str) -> int:
+    try:
+        amount = int(round(float(value or 0)))
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{what}: 금액은 숫자로 입력해 주세요.") from error
+    if abs(amount) > 10_000_000_000:
+        raise ValueError(f"{what}: 금액이 너무 큽니다.")
+    return amount
+
+
+def _clean(data: dict, defs: list | None = None) -> dict:
+    """화면 값 정리. 추가 항목 금액은 data[키] 또는 data['pay_extra'][키] 로 받아 pay_extra 에 모은다 (0원은 뺀다).
+    defs: 회사 지급항목 (삭제된 항목 포함 — 지난 급여에 남은 금액도 저장할 수 있게). 모르는 키는 버린다."""
     out = {}
     for field in PAY_FIELDS + DED_FIELDS + ("base_monthly",):
         try:
@@ -209,13 +247,25 @@ def _clean(data: dict) -> dict:
     if out["tax_rate"] not in (80, 100, 120):
         raise ValueError("원천징수 비율은 80 · 100 · 120% 중에서 고릅니다.")
     out["base_monthly"] = out["pay_base"]   # 보수월액 칸은 기록용: 항상 기본급과 같다
+    given = data.get("pay_extra") if isinstance(data.get("pay_extra"), dict) else {}
+    extra = {}
+    for item in defs or ():
+        key = item["key"]
+        if item["builtin"] or (key not in data and key not in given):
+            continue
+        amount = _money(data[key] if key in data else given.get(key), item["label"])
+        if amount < 0:
+            raise ValueError(f"{item['label']}: 금액은 0 이상으로 입력해 주세요.")
+        if amount:
+            extra[key] = amount
+    out["pay_extra"] = extra
     for field, size in (("bankname", 50), ("accountno", 50), ("remark", 200)):
         out[field] = str(data.get(field) or "").strip()[:size]
     return out
 
 
 # ── DB ─────────────────────────────────────────────────────────────
-_SLIP_COLS = ", ".join(("s.payym", "s.useremail", "s.paydate") + tuple(f"s.{f}" for f in BASIS_FIELDS + PAY_FIELDS + DED_FIELDS + TEXT_FIELDS) + ("s.closeyn",))
+_SLIP_COLS = ", ".join(("s.payym", "s.useremail", "s.paydate") + tuple(f"s.{f}" for f in BASIS_FIELDS + PAY_FIELDS + DED_FIELDS + TEXT_FIELDS) + ("s.pay_extra", "s.closeyn"))
 _USER_COLS = """COALESCE(u.username, s.useremail) AS username, COALESCE(u.empno, '') AS empno, COALESCE(u.team, '') AS team,
                 COALESCE(u.position, '') AS position, COALESCE(u.worktype, 'REGULAR') AS worktype, u.birthdate, u.hiredate, u.retiredate"""
 
@@ -225,9 +275,13 @@ def _rows(cursor) -> list:
     return [dict(zip(cols, row)) for row in cursor.fetchall()]
 
 
-def _out(row: dict) -> dict:
+def _out(row: dict, limits: dict | None = None) -> dict:
+    """화면용 한 줄: 추가 항목 금액은 키 그대로 펼친다 (x1: 50000) — 화면은 기본 · 추가 항목을 같은 방식으로 읽는다."""
     item = {k: (v.isoformat() if isinstance(v, date) else v) for k, v in row.items()}
-    item.update(_totals(row))
+    item["pay_extra"] = dict(_extra(row))
+    for key, value in item["pay_extra"].items():
+        item.setdefault(key, value)
+    item.update(_totals(row, limits))
     return item
 
 
@@ -264,44 +318,162 @@ def list_slips(user: dict, payym: str) -> dict:
                  ORDER BY COALESCE(u.empno, '') = '', u.empno, u.username""",
             (companyid, payym),
         )
-        items = [_out(r) for r in _rows(cursor)]
+        rows = _rows(cursor)   # 항목 조회 전에 받아 둔다 (같은 커서)
+        defs = _item_defs(cursor, companyid)
+        items = [_out(r, _limits(defs)) for r in rows]
         have = {i["useremail"] for i in items}
         candidates = [u for u in _active_users(cursor, companyid, payym) if u["email"] not in have]
         cursor.execute("SELECT MAX(payym) FROM pay_slip01t WHERE companyid = %s AND payym < %s", (companyid, payym))
         last_ym = cursor.fetchone()[0]
-        enabled = _enabled_items(cursor, companyid)
     return {"payym": payym, "closed": any(i["closeyn"] == "Y" for i in items), "items": items,
-            "candidates": candidates, "last_payym": last_ym, "today": _today().isoformat(), "pay_items": enabled}
+            "candidates": candidates, "last_payym": last_ym, "today": _today().isoformat(), "pay_items": defs}
 
 
 # ── 지급항목 설정 (pay_item01t) ──────────────────────────────────────
-def _enabled_items(cursor, companyid: str) -> list:
-    """회사가 쓰는 지급항목 (PAY_FIELDS 순서). 설정 행이 없으면 모두, 기본급은 항상."""
-    cursor.execute("SELECT itemkey, useyn FROM pay_item01t WHERE companyid = %s", (companyid,))
-    saved = dict(cursor.fetchall())
-    return [f for f in PAY_FIELDS if f == "pay_base" or saved.get(f, "Y") == "Y"]
+def _item_defs(cursor, companyid: str) -> list:
+    """회사 지급항목 (사용 중 → 삭제됨, 각각 화면 순서). 기본 11개는 항상 들어 있고(행이 없으면 사용),
+    추가 항목은 금액이 남아 삭제 표시만 된 것(use False)도 포함한다 — 지난 급여에서 이름을 보여 주려고.
+    한 항목: {key, label, builtin, limit(월 비과세 한도 · 과세면 None), fixed(전월 복사), use, sort}"""
+    cursor.execute(
+        "SELECT itemkey, itemname, taxfree_limit, fixedyn, sort_order, useyn FROM pay_item01t WHERE companyid = %s",
+        (companyid,),
+    )
+    saved = {r[0]: r for r in cursor.fetchall()}
+    defs = []
+    for index, key in enumerate(PAY_FIELDS):
+        _, _, _, fixedyn, sort_order, useyn = saved.get(key) or (key, None, None, None, None, "Y")
+        defs.append({
+            "key": key, "label": PAY_LABELS[key], "builtin": True, "limit": NONTAX_LIMIT.get(key),
+            "fixed": True if key == "pay_base" else (fixedyn == "Y") if fixedyn else key in COPY_FIELDS,
+            "use": key == "pay_base" or useyn == "Y", "sort": index if sort_order is None else sort_order,
+        })
+    for key, name, limit, fixedyn, sort_order, useyn in saved.values():
+        if key in PAY_FIELDS or not CUSTOM_KEY.match(key):
+            continue
+        defs.append({
+            "key": key, "label": name or key, "builtin": False, "limit": limit, "fixed": fixedyn == "Y",
+            "use": useyn == "Y", "sort": 100 + int(key[1:]) if sort_order is None else sort_order,
+        })
+    defs.sort(key=lambda d: (not d["use"], d["sort"], d["key"]))
+    return defs
 
 
-def save_items(user: dict, keys: list) -> dict:
-    """지급항목 설정 저장: keys = 쓰는 항목. 모든 지급항목 행을 Y/N 으로 맞춘다."""
+def _limits(defs: list) -> dict:
+    """추가 항목 키 → 월 비과세 한도 (과세 항목은 None)."""
+    return {d["key"]: d["limit"] for d in defs if not d["builtin"]}
+
+
+def _used_extra_keys(cursor, companyid: str) -> set:
+    """금액이 남아 있는 추가 항목 키 (지울 때 행을 남길지 정한다)."""
+    cursor.execute(
+        "SELECT DISTINCT jsonb_object_keys(pay_extra) FROM pay_slip01t WHERE companyid = %s AND pay_extra <> '{}'::jsonb",
+        (companyid,),
+    )
+    return {r[0] for r in cursor.fetchall()}
+
+
+def get_items(user: dict) -> dict:
+    """지급항목 설정 화면: 회사 지급항목 + used(금액이 있는 급여가 있는지 — 삭제해도 지난 급여에 남는다는 안내용)."""
     _require(user)
     companyid = user["companyid"]
-    unknown = [k for k in keys if k not in PAY_FIELDS]
-    if unknown:
-        raise ValueError("알 수 없는 지급항목입니다.")
-    use = set(keys) | {"pay_base"}
     with _db.connect() as connection, connection.cursor() as cursor:
-        for field in PAY_FIELDS:
+        defs = _item_defs(cursor, companyid)
+        used = _used_extra_keys(cursor, companyid)
+        cursor.execute(
+            f"SELECT {', '.join(f'BOOL_OR({f} <> 0)' for f in PAY_FIELDS)} FROM pay_slip01t WHERE companyid = %s",
+            (companyid,),
+        )
+        flags = cursor.fetchone() or ()
+    used |= {f for f, flag in zip(PAY_FIELDS, flags) if flag}
+    return {"pay_items": [{**d, "used": d["key"] in used} for d in defs]}
+
+
+def save_items(user: dict, items: list) -> dict:
+    """지급항목 설정 저장. items = 쓰는 항목 (화면 순서) [{key?, label, limit, fixed}] — key 가 없으면 새 추가 항목.
+    목록에 없는 항목은 삭제: 기본 항목 · 금액이 남은 추가 항목은 useyn = 'N'(지난 급여에 그대로 보임),
+    한 번도 쓰지 않은 추가 항목은 행을 지운다. 기본 항목은 이름 · 과세 구분을 바꿀 수 없다 (법정 비과세는 코드 기준)."""
+    _require(user)
+    companyid = user["companyid"]
+    if not isinstance(items, list):
+        raise ValueError("지급항목 형식이 올바르지 않습니다.")
+    with _db.connect() as connection, connection.cursor() as cursor:
+        # 같은 회사 설정을 동시에 저장하지 않게 회사 행들을 잠근다
+        cursor.execute("SELECT itemkey FROM pay_item01t WHERE companyid = %s FOR UPDATE", (companyid,))
+        defs = {d["key"]: d for d in _item_defs(cursor, companyid)}
+        next_no = max([int(k[1:]) for k in defs if CUSTOM_KEY.match(k)] or [0]) + 1
+        listed, names, rows = set(), set(), []
+        for raw in items:
+            raw = raw if isinstance(raw, dict) else {}
+            key = str(raw.get("key") or "").strip()
+            if key and key not in defs:
+                raise LookupError("지급항목을 찾을 수 없습니다. 화면을 새로 조회해 주세요.")
+            if key and key in listed:
+                raise ValueError("같은 지급항목이 두 번 들어 있습니다.")
+            builtin = key in PAY_FIELDS
+            if builtin:
+                label, limit = PAY_LABELS[key], NONTAX_LIMIT.get(key)
+            else:
+                label = re.sub(r"\s+", " ", str(raw.get("label") or "")).strip()
+                if not label:
+                    raise ValueError("추가 항목 이름을 입력해 주세요.")
+                if len(label) > 50:
+                    raise ValueError(f"{label[:20]}…: 항목 이름은 50자까지입니다.")
+                limit = raw.get("limit")
+                if limit in (None, ""):
+                    limit = None
+                else:
+                    try:
+                        limit = int(limit)
+                    except (TypeError, ValueError) as error:
+                        raise ValueError(f"{label}: 비과세 한도는 숫자로 입력해 주세요.") from error
+                    if not 0 <= limit <= 10_000_000:
+                        raise ValueError(f"{label}: 비과세 한도는 0 ~ 1,000만원입니다.")
+                if not key:
+                    key = f"x{next_no}"
+                    next_no += 1
+            if label in names:
+                raise ValueError(f"'{label}' 항목이 이미 있습니다. 이름을 다르게 입력해 주세요.")
+            names.add(label)
+            listed.add(key)
+            rows.append((key, builtin, label, limit, True if key == "pay_base" else bool(raw.get("fixed"))))
+        if "pay_base" not in listed:
+            rows.insert(0, ("pay_base", True, PAY_LABELS["pay_base"], None, True))
+            listed.add("pay_base")
+        if sum(1 for r in rows if not r[1]) > MAX_CUSTOM:
+            raise ValueError(f"추가 항목은 {MAX_CUSTOM}개까지 쓸 수 있습니다.")
+        # 삭제해도 남는 항목(기본 항목 · 금액이 있는 추가 항목)과 같은 이름은 지난 급여에서 헷갈린다 → '다시 사용'으로 되살린다
+        used = _used_extra_keys(cursor, companyid)
+        for key, d in defs.items():
+            if key not in listed and d["label"] in names and (d["builtin"] or key in used):
+                raise ValueError(f"'{d['label']}'은(는) 삭제한 항목 이름입니다. 삭제한 항목에서 [다시 사용]을 누르거나 다른 이름을 쓰세요.")
+
+        def upsert(key, name, limit, fixed, sort, use):
             cursor.execute(
-                """INSERT INTO pay_item01t (companyid, companyname, itemkey, useyn, created_by)
-                   VALUES (%s, (SELECT companyname FROM company01t WHERE companyid = %s), %s, %s, %s)
+                """INSERT INTO pay_item01t (companyid, companyname, itemkey, itemname, taxfree_limit, fixedyn, sort_order, useyn, created_by)
+                   VALUES (%s, (SELECT companyname FROM company01t WHERE companyid = %s), %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (companyid, itemkey)
-                   DO UPDATE SET useyn = EXCLUDED.useyn, updatedat = CURRENT_TIMESTAMP, updated_by = EXCLUDED.created_by
-                   WHERE pay_item01t.useyn IS DISTINCT FROM EXCLUDED.useyn""",
-                (companyid, companyid, field, "Y" if field in use else "N", user.get("email")),
+                   DO UPDATE SET itemname = EXCLUDED.itemname, taxfree_limit = EXCLUDED.taxfree_limit, fixedyn = EXCLUDED.fixedyn,
+                                 sort_order = EXCLUDED.sort_order, useyn = EXCLUDED.useyn,
+                                 updatedat = CURRENT_TIMESTAMP, updated_by = EXCLUDED.created_by
+                   WHERE (pay_item01t.itemname, pay_item01t.taxfree_limit, pay_item01t.fixedyn, pay_item01t.sort_order, pay_item01t.useyn)
+                         IS DISTINCT FROM (EXCLUDED.itemname, EXCLUDED.taxfree_limit, EXCLUDED.fixedyn, EXCLUDED.sort_order, EXCLUDED.useyn)""",
+                (companyid, companyid, key, name, limit, "Y" if fixed else "N", sort, "Y" if use else "N", user.get("email")),
             )
-        enabled = _enabled_items(cursor, companyid)
-    return {"pay_items": enabled}
+
+        for sort, (key, builtin, label, limit, fixed) in enumerate(rows):
+            upsert(key, None if builtin else label, None if builtin else limit, fixed, sort, True)
+        hidden = removed = 0
+        rest = [(k, d) for k, d in defs.items() if k not in listed]
+        for sort, (key, d) in enumerate(rest, start=len(rows)):
+            if d["builtin"] or key in used:
+                hidden += 1 if d["use"] else 0
+                upsert(key, None if d["builtin"] else d["label"], None if d["builtin"] else d["limit"], d["fixed"], sort, False)
+            else:
+                cursor.execute("DELETE FROM pay_item01t WHERE companyid = %s AND itemkey = %s", (companyid, key))
+                removed += 1
+    result = get_items(user)
+    result.update({"hidden": hidden, "removed": removed})
+    return result
 
 
 def period_ledger(user: dict, from_ym: str, to_ym: str) -> dict:
@@ -324,7 +496,9 @@ def period_ledger(user: dict, from_ym: str, to_ym: str) -> dict:
                  ORDER BY s.payym, COALESCE(u.empno, '') = '', u.empno, u.username""",
             (companyid, from_ym, to_ym),
         )
-        items = [_out(r) for r in _rows(cursor)]
+        rows = _rows(cursor)   # 항목 조회 전에 받아 둔다 (같은 커서)
+        defs = _item_defs(cursor, companyid)
+        items = [_out(r, _limits(defs)) for r in rows]
         # 기간 안 귀속월별 마감 여부 (급여가 있는 달만)
         cursor.execute(
             """SELECT payym, BOOL_AND(closeyn = 'Y') FROM pay_slip01t
@@ -332,15 +506,17 @@ def period_ledger(user: dict, from_ym: str, to_ym: str) -> dict:
             (companyid, from_ym, to_ym),
         )
         months = [{"payym": ym, "closed": bool(closed)} for ym, closed in cursor.fetchall()]
-        enabled = _enabled_items(cursor, companyid)
-    return {"from_ym": from_ym, "to_ym": to_ym, "span": span, "items": items, "months": months, "pay_items": enabled}
+    return {"from_ym": from_ym, "to_ym": to_ym, "span": span, "items": items, "months": months, "pay_items": defs}
 
 
 def calc(user: dict, payym: str, data: dict) -> dict:
     _require(user)
-    slip = _clean(data)
-    result = calc_deductions(payym, slip)
-    return {**result, **_totals({**slip, **result})}
+    with _db.connect() as connection, connection.cursor() as cursor:
+        defs = _item_defs(cursor, user["companyid"])
+    slip = _clean(data, defs)
+    limits = _limits(defs)
+    result = calc_deductions(payym, slip, limits)
+    return {**result, **_totals({**slip, **result}, limits)}
 
 
 def generate(user: dict, payym: str, paydate: date) -> dict:
@@ -355,9 +531,15 @@ def generate(user: dict, payym: str, paydate: date) -> dict:
         targets = [u for u in _active_users(cursor, companyid, payym) if u["email"] not in have]
         if not targets:
             return {"created": 0, "copied": 0}
+        # 복사하는 칸: 계산 기준 · 계좌 + 지급항목 설정에서 '전월 복사'인 사용 중 항목
+        defs = _item_defs(cursor, companyid)
+        limits = _limits(defs)
+        copy_pay = tuple(d["key"] for d in defs if d["builtin"] and d["use"] and d["fixed"])
+        copy_extra = {d["key"] for d in defs if not d["builtin"] and d["use"] and d["fixed"]}
+        copy_fields = BASIS_FIELDS + copy_pay + ("bankname", "accountno")
         # 직원마다 가장 가까운 급여: 이번 달 이전 것이 있으면 그것, 없으면 이후 가장 가까운 달 (지난 급여를 거꾸로 입력할 때)
         cursor.execute(
-            f"""SELECT DISTINCT ON (useremail) useremail, {', '.join(COPY_FIELDS)}
+            f"""SELECT DISTINCT ON (useremail) useremail, {', '.join(copy_fields)}, pay_extra
                   FROM pay_slip01t
                  WHERE companyid = %s AND payym <> %s AND useremail = ANY(%s)
                  ORDER BY useremail, (payym > %s), CASE WHEN payym < %s THEN payym END DESC, payym""",
@@ -368,27 +550,32 @@ def generate(user: dict, payym: str, paydate: date) -> dict:
         for target in targets:
             base = prev.get(target["email"])
             slip = {f: 0 for f in PAY_FIELDS + DED_FIELDS}
-            slip.update({"base_monthly": 0, "family_cnt": 1, "child_cnt": 0, "tax_rate": 100, "bankname": "", "accountno": "", "remark": ""})
+            slip.update({"base_monthly": 0, "family_cnt": 1, "child_cnt": 0, "tax_rate": 100, "bankname": "", "accountno": "", "remark": "", "pay_extra": {}})
             if base:
                 copied += 1
-                slip.update({f: base[f] for f in COPY_FIELDS})
+                slip.update({f: base[f] for f in copy_fields})
+                slip["pay_extra"] = {k: v for k, v in _extra(base).items() if k in copy_extra and v}
             year, month = payym.split("-")
             slip["remark"] = f"{year}년 {int(month)}월 급여"
             slip["base_monthly"] = slip["pay_base"]
             if base:
-                slip.update(calc_deductions(payym, slip))
+                slip.update(calc_deductions(payym, slip, limits))
             _insert(cursor, user, payym, target["email"], paydate, slip)
     return {"created": len(targets), "copied": copied}
 
 
-_WRITE_FIELDS = BASIS_FIELDS + PAY_FIELDS + DED_FIELDS + TEXT_FIELDS
+_WRITE_FIELDS = BASIS_FIELDS + PAY_FIELDS + DED_FIELDS + TEXT_FIELDS + ("pay_extra",)
+
+
+def _values(slip: dict) -> list:
+    return [Json(slip.get(f) or {}) if f == "pay_extra" else slip[f] for f in _WRITE_FIELDS]
 
 
 def _insert(cursor, user: dict, payym: str, email: str, paydate: date, slip: dict):
     cursor.execute(
         f"""INSERT INTO pay_slip01t (companyid, companyname, payym, useremail, paydate, {', '.join(_WRITE_FIELDS)}, created_by)
             VALUES (%s, (SELECT companyname FROM company01t WHERE companyid = %s), %s, %s, %s, {', '.join(['%s'] * len(_WRITE_FIELDS))}, %s)""",
-        (user["companyid"], user["companyid"], payym, email, paydate, *[slip[f] for f in _WRITE_FIELDS], user.get("email")),
+        (user["companyid"], user["companyid"], payym, email, paydate, *_values(slip), user.get("email")),
     )
 
 
@@ -398,7 +585,7 @@ def _upsert(cursor, user: dict, payym: str, email: str, paydate: date, slip: dic
     cursor.execute(
         f"""UPDATE pay_slip01t SET paydate = %s, {sets}, updatedat = CURRENT_TIMESTAMP, updated_by = %s
              WHERE companyid = %s AND payym = %s AND useremail = %s""",
-        (paydate, *[slip[f] for f in _WRITE_FIELDS], user.get("email"), user["companyid"], payym, email),
+        (paydate, *_values(slip), user.get("email"), user["companyid"], payym, email),
     )
     if cursor.rowcount:
         return False
@@ -424,14 +611,15 @@ def save_bulk(user: dict, payym: str, paydate: date, rows: list) -> dict:
         raise ValueError("저장할 급여가 없습니다.")
     if len(rows) > 1000:
         raise ValueError("한 번에 1,000명까지 저장할 수 있습니다.")
-    cleaned = []
-    for row in rows:
-        email = str(row.get("useremail") or "").strip()
-        try:
-            cleaned.append((email, _clean(row.get("slip") or {})))
-        except ValueError as error:
-            raise ValueError(f"{email}: {error}") from error
     with _db.connect() as connection, connection.cursor() as cursor:
+        defs = _item_defs(cursor, companyid)
+        cleaned = []
+        for row in rows:
+            email = str(row.get("useremail") or "").strip()
+            try:
+                cleaned.append((email, _clean(row.get("slip") or {}, defs)))
+            except ValueError as error:
+                raise ValueError(f"{email}: {error}") from error
         if _is_closed(cursor, companyid, payym):
             raise ValueError(f"{payym} 급여는 마감되었습니다. 마감취소 후 고칠 수 있습니다.")
         emails = _company_emails(cursor, companyid)
@@ -484,8 +672,12 @@ def my_slips(user: dict) -> dict:
                  ORDER BY s.payym DESC""",
             (companyid, email),
         )
-        items = [_out(r) for r in _rows(cursor)]
+        # 항목 이름 · 순서 (삭제된 항목 포함 — 지난 명세서에 금액이 있으면 그 이름으로 보인다)
+        rows = _rows(cursor)   # 항목 조회 전에 받아 둔다 (같은 커서)
+        defs = _item_defs(cursor, companyid)
+        items = [_out(r, _limits(defs)) for r in rows]
     # 명세서에 필요 없는 칸은 빼고 내려준다
     for item in items:
         item.pop("retiredate", None)
-    return {"items": items}
+    pay_items = [{k: d[k] for k in ("key", "label", "builtin", "limit", "use")} for d in defs]
+    return {"items": items, "pay_items": pay_items}

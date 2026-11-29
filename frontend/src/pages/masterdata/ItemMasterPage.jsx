@@ -1,9 +1,11 @@
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import axios from 'axios';
-import { ActionIcon, Box, Group, Loader, Modal, Pagination, Paper, Popover, ScrollArea, Select, Stack, Table, Text, TextInput, Tooltip } from '@mantine/core';
+import { ActionIcon, Box, Group, Loader, Modal, Pagination, Paper, ScrollArea, Select, Stack, Table, Text, TextInput } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { IconDatabaseOff, IconSearch, IconTrash, IconX } from '@tabler/icons-react';
-import { TableVirtuoso } from 'react-virtuoso';
+import SmoothTable from '../../components/common/SmoothTable';
+import useStableCallback from '../../utils/useStableCallback';
 import { loadXLSXOrNotify } from '../../utils/excelSafe';
 import { applyExcelHeaderStyle } from '../../utils/excelHeaderStyle';
 import ErpBreadcrumb from '../../components/common/ErpBreadcrumb';
@@ -142,11 +144,30 @@ const resolveShapeCode = (value, options) => {
   return matchedShape?.code || String(value).trim();
 };
 
+// 형태구분 추천 목록: 입력칸 바로 아래 (표 밖 맨 위 층 — 표 칸에 잘리지 않게). 입력 중인 줄에만 그린다.
+function ShapeSuggestions({ rect, options, onPick }) {
+  if (!rect || !options.length) return null;
+  return createPortal(
+    <div className={classes.shapeSuggestions} role="listbox" aria-label="형태구분 검색 결과"
+      style={{ position: 'fixed', top: rect.bottom, left: rect.left, width: rect.width, zIndex: 500 }}>
+      {options.map((option) => (
+        <button key={option.code} type="button" className={classes.shapeSuggestion} role="option" aria-label={`${option.code} ${option.name}`}
+          onMouseDown={(event) => event.preventDefault()} onClick={() => onPick(option)}>
+          <span>{option.name}</span>
+          <small>{option.code}</small>
+        </button>
+      ))}
+    </div>,
+    document.body,
+  );
+}
+
 const ItemCells = memo(function ItemCells({ item, index, selected, disabled, shapeOptions, onSelect, onChange, onPaste, onFindShape, registerCodeInput, registerCellInput, onFocusCell, onCellKeyDown, onDelete }) {
   const selectedShape = shapeOptions.find((option) => option.code === item.itemtypecode);
   const shapeDisplay = item.itemtypecode ? (selectedShape?.name || item.itemtypecodenm || item.itemtypecode) : '';
   const [shapeCodeDraft, setShapeCodeDraft] = useState(item.itemtypecode || '');
   const [isEditingShape, setIsEditingShape] = useState(false);
+  const [shapeRect, setShapeRect] = useState(null);   // 추천 목록 위치 (입력칸 자리)
   const shapeMatches = shapeCodeDraft.trim()
     ? shapeOptions.filter((option) => [option.code, option.name]
       .some((value) => normalizeShapeInput(value).includes(normalizeShapeInput(shapeCodeDraft)))).slice(0, 8)
@@ -184,67 +205,51 @@ const ItemCells = memo(function ItemCells({ item, index, selected, disabled, sha
       {FIELDS.map(({ key, label }) => (
         <Table.Td key={key} className={key === 'use_yn' ? s.useCell : undefined}>
           {key === 'itemtypecode' ? (
-            <Popover opened={isEditingShape && shapeMatches.length > 0} position="bottom-start" withinPortal width="target" shadow="none" offset={0} zIndex={500}>
-              <Popover.Target>
-                <div className={classes.shapeInputTarget}>
-                  <input
-                    ref={(element) => registerCellInput(item.id, key, element)}
-                    className={`${s.cellInput} ${outboundClasses.itemCodePickerInput} ${classes.shapePickerInput}`}
-                    aria-label={label}
-                    aria-autocomplete="list"
-                    aria-expanded={isEditingShape && shapeMatches.length > 0}
-                    data-row-id={item.id}
-                    data-field={key}
-                    value={isEditingShape ? shapeCodeDraft : shapeDisplay}
-                    placeholder=""
-                    title="형태구분 코드 또는 명칭 검색"
-                    disabled={disabled}
-                    onFocus={(event) => {
-                      setShapeCodeDraft(shapeDisplay);
-                      setIsEditingShape(true);
-                      onFocusCell(item.id, key);
-                      event.currentTarget.select();
-                    }}
-                    onBlur={() => {
-                      if (!isEditingShape) return;
-                      const code = shapeCodeDraft === shapeDisplay
-                        ? (item.itemtypecode || '')
-                        : resolveShapeCode(shapeCodeDraft, shapeOptions);
-                      setIsEditingShape(false);
-                      if (code !== (item.itemtypecode || '')) onChange(item.id, key, code);
-                    }}
-                    onChange={(event) => setShapeCodeDraft(event.currentTarget.value)}
-                    onPaste={handlePaste(key)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'F2' || event.key === ' ') {
-                        event.preventDefault();
-                        if (!disabled) onFindShape(item.id);
-                      } else if (event.key === 'Enter' && shapeMatches.length > 0) {
-                        event.preventDefault();
-                        chooseShape(shapeMatches[0]);
-                      } else onCellKeyDown(event);
-                    }}
-                    onDoubleClick={() => { if (!disabled) onFindShape(item.id); }}
-                  />
-                </div>
-              </Popover.Target>
-              <Popover.Dropdown className={classes.shapeSuggestions} role="listbox" aria-label="형태구분 검색 결과">
-                {shapeMatches.map((option) => (
-                  <button
-                    key={option.code}
-                    type="button"
-                    className={classes.shapeSuggestion}
-                    role="option"
-                    aria-label={`${option.code} ${option.name}`}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => chooseShape(option)}
-                  >
-                    <span>{option.name}</span>
-                    <small>{option.code}</small>
-                  </button>
-                ))}
-              </Popover.Dropdown>
-            </Popover>
+            <>
+              <div className={classes.shapeInputTarget}>
+                <input
+                  ref={(element) => registerCellInput(item.id, key, element)}
+                  className={`${s.cellInput} ${outboundClasses.itemCodePickerInput} ${classes.shapePickerInput}`}
+                  aria-label={label}
+                  aria-autocomplete="list"
+                  aria-expanded={isEditingShape && shapeMatches.length > 0}
+                  data-row-id={item.id}
+                  data-field={key}
+                  value={isEditingShape ? shapeCodeDraft : shapeDisplay}
+                  placeholder=""
+                  title="형태구분 코드 또는 명칭 검색"
+                  disabled={disabled}
+                  onFocus={(event) => {
+                    setShapeRect(event.currentTarget.getBoundingClientRect());
+                    setShapeCodeDraft(shapeDisplay);
+                    setIsEditingShape(true);
+                    onFocusCell(item.id, key);
+                    event.currentTarget.select();
+                  }}
+                  onBlur={() => {
+                    if (!isEditingShape) return;
+                    const code = shapeCodeDraft === shapeDisplay
+                      ? (item.itemtypecode || '')
+                      : resolveShapeCode(shapeCodeDraft, shapeOptions);
+                    setIsEditingShape(false);
+                    if (code !== (item.itemtypecode || '')) onChange(item.id, key, code);
+                  }}
+                  onChange={(event) => { setShapeRect(event.currentTarget.getBoundingClientRect()); setShapeCodeDraft(event.currentTarget.value); }}
+                  onPaste={handlePaste(key)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'F2' || event.key === ' ') {
+                      event.preventDefault();
+                      if (!disabled) onFindShape(item.id);
+                    } else if (event.key === 'Enter' && shapeMatches.length > 0) {
+                      event.preventDefault();
+                      chooseShape(shapeMatches[0]);
+                    } else onCellKeyDown(event);
+                  }}
+                  onDoubleClick={() => { if (!disabled) onFindShape(item.id); }}
+                />
+              </div>
+              {isEditingShape && <ShapeSuggestions rect={shapeRect} options={shapeMatches} onPick={chooseShape} />}
+            </>
           ) : key === 'use_yn' ? (
             <UseSwitch inputRef={(element) => registerCellInput(item.id, key, element)} label={label} data-row-id={item.id} data-field={key} checked={(item.use_yn || 'Y') !== 'N'} disabled={disabled} onFocus={() => onFocusCell(item.id, key)} onKeyDown={onCellKeyDown} onPaste={handlePaste(key)} onToggle={(next) => onChange(item.id, key, next ? 'Y' : 'N')} />
           ) : (
@@ -270,9 +275,7 @@ const ItemCells = memo(function ItemCells({ item, index, selected, disabled, sha
         </Table.Td>
       ))}
       <Table.Td className={s.actionCell}>
-        <Tooltip label="품목 삭제">
-          <ActionIcon variant="subtle" color="red" aria-label="품목 삭제" disabled={disabled} onClick={() => onDelete(item)}><IconTrash size={16} /></ActionIcon>
-        </Tooltip>
+        <ActionIcon variant="subtle" color="red" aria-label="품목 삭제" title="품목 삭제" disabled={disabled} onClick={() => onDelete(item)}><IconTrash size={16} /></ActionIcon>
       </Table.Td>
     </>
   );
@@ -821,23 +824,30 @@ export default function ItemMaster() {
     }
   }, [filteredRows, shapeOptions]);
 
+  // 리본 버튼 함수는 항상 같은 함수 — 줄 데이터가 바뀔 때마다 리본을 다시 등록하면 입력할 때마다 화면 틀(사이드 메뉴 등) 전체가 다시 그려진다
+  const ribbonSearch = useStableCallback(applySearch);
+  const ribbonAdd = useStableCallback(addRow);
+  const ribbonCopy = useStableCallback(copySelectedRow);
+  const ribbonExcel = useStableCallback(exportExcel);
+  const ribbonSave = useStableCallback(saveRows);
+  const ribbonDelete = useStableCallback(deleteSelectedRows);
   useEffect(() => {
     if (!registerPageRibbon) return undefined;
     registerPageRibbon(
       <ErpRibbon
-        onSearch={applySearch}
-        onAdd={addRow}
-        onCopy={copySelectedRow}
-        onExcel={exportExcel}
-        onSave={saveRows}
-        onDelete={deleteSelectedRows}
+        onSearch={ribbonSearch}
+        onAdd={ribbonAdd}
+        onCopy={ribbonCopy}
+        onExcel={ribbonExcel}
+        onSave={ribbonSave}
+        onDelete={ribbonDelete}
         useSaveColor={false}
         disabled={{ search: loading, add: loading || saving || uploading, copy: selectedIds.length !== 1 || saving || uploading, excel: loading || exporting, save: loading || uploading || saving, delete: !selectedIds.length || saving || uploading }}
         loading={{ excel: exporting, save: saving }}
       />,
     );
     return () => registerPageRibbon(null);
-  }, [registerPageRibbon, applySearch, addRow, copySelectedRow, exportExcel, saveRows, deleteSelectedRows, loading, saving, uploading, exporting, selectedIds.length]);
+  }, [registerPageRibbon, ribbonSearch, ribbonAdd, ribbonCopy, ribbonExcel, ribbonSave, ribbonDelete, loading, saving, uploading, exporting, selectedIds.length]);
 
   const uploadExcel = useCallback(async (event) => {
     const file = event.currentTarget.files?.[0];
@@ -946,6 +956,12 @@ export default function ItemMaster() {
   }, [requireNoPendingChanges, loadItems, rows, filteredRows, shapeOptions]);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  // 줄에 넘기는 함수는 항상 같은 함수 — 한 글자 칠 때 그 줄만 다시 그린다 (안 그러면 모든 줄이 다시 그려져 버벅임)
+  const rowToggleSelection = useStableCallback(toggleSelection);
+  const rowPasteRange = useStableCallback(pasteRange);
+  const rowFindShape = useStableCallback(openShapePicker);
+  const rowKeyDown = useStableCallback(handleTableKeyDown);
+  const rowDelete = useStableCallback(deleteOneRow);
   const rowContent = useCallback((index, item) => (
     <ItemCells
       item={item}
@@ -953,17 +969,17 @@ export default function ItemMaster() {
       selected={selectedSet.has(item.id)}
       disabled={saving || uploading}
       shapeOptions={shapeOptions}
-      onSelect={toggleSelection}
+      onSelect={rowToggleSelection}
       onChange={changeCell}
-      onPaste={pasteRange}
-      onFindShape={openShapePicker}
+      onPaste={rowPasteRange}
+      onFindShape={rowFindShape}
       registerCodeInput={registerCodeInput}
       registerCellInput={registerCellInput}
       onFocusCell={setActiveCell}
-      onCellKeyDown={handleTableKeyDown}
-      onDelete={deleteOneRow}
+      onCellKeyDown={rowKeyDown}
+      onDelete={rowDelete}
     />
-  ), [selectedSet, saving, uploading, shapeOptions, toggleSelection, changeCell, pasteRange, openShapePicker, registerCodeInput, registerCellInput, setActiveCell, handleTableKeyDown, deleteOneRow]);
+  ), [selectedSet, saving, uploading, shapeOptions, rowToggleSelection, changeCell, rowPasteRange, rowFindShape, registerCodeInput, registerCellInput, setActiveCell, rowKeyDown, rowDelete]);
   const headerColumns = [
     { key: 'select', width: 46, minWidth: 42, className: s.checkCol, label: <input type="checkbox" aria-label="현재 목록 전체 선택" checked={filteredRows.length > 0 && filteredRows.every((row) => selectedSet.has(row.id))} onChange={(event) => toggleAll(event.currentTarget.checked)} /> },
     { key: 'number', width: 62, minWidth: 48, className: s.centerCol, label: 'No.' },
@@ -1010,7 +1026,7 @@ export default function ItemMaster() {
         <Box className={`${codeClasses.tableWrap} ${s.tableWrap}`} style={{ '--code-table-min-width': `${Math.max(900, tableWidth)}px` }}>
           {/* 캐시로 먼저 띄운 행이 있으면 새로고침 중에도 표를 그대로 보인다 (처음 열 때만 불러오는 중 표시) */}
           {loading && !showCachedRows ? <Box className={s.loading}><Loader color="red" size="sm" /></Box> : (
-            <TableVirtuoso
+            <SmoothTable
               ref={virtuosoRef}
               data={filteredRows}
               context={{
@@ -1020,9 +1036,11 @@ export default function ItemMaster() {
               }}
               style={{ height: '100%' }}
               components={virtuosoComponents}
+              // 줄 높이 고정(CSS td 34px): 줄마다 높이를 재지 않아 스크롤 중 일이 적고, 전체 높이가 바뀌지 않아 스크롤바가 튀지 않는다
+              fixedItemHeight={34}
+              // 화면 위아래로 미리 그려 둘 범위 — 스크롤할 때 새 줄을 한꺼번에 만들지 않게
+              increaseViewportBy={{ top: 600, bottom: 900 }}
               computeItemKey={(_index, item) => item.id}
-              defaultItemHeight={58}
-              increaseViewportBy={{ top: 160, bottom: 320 }}
               key={`${query}-${statusFilter}`}
               fixedHeaderContent={() => <Table.Tr>{headerColumns.map(renderResizableHeader)}</Table.Tr>}
               itemContent={rowContent}

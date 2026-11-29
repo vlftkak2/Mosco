@@ -10,6 +10,8 @@ _ITEM_USAGE = [
     ("기초재고", "StandStock01t", ("itemcode",)),
     ("입고", "Inbound02t", ("itemcode",)),
     ("출고", "Outbound02t", ("itemcode",)),
+    ("매입반품", "inboundreturn02t", ("itemcode",)),
+    ("매출반품", "outboundreturn02t", ("itemcode",)),
     ("현재고", "CurrentStock01t", ("itemcode",)),
     ("재고수불", "Iniop01t", ("itemcode",)),
     ("재고이전", "inoutmove02t", ("itemcode",)),
@@ -17,7 +19,8 @@ _ITEM_USAGE = [
     ("가공공정", "ItemProcessrule01t", ("itemcode",)),
 ]
 _STOCK_TABLES = [
-    ("기초재고", "StandStock01t"), ("입고", "Inbound02t"), ("출고", "Outbound02t"), ("현재고", "CurrentStock01t"),
+    ("기초재고", "StandStock01t"), ("입고", "Inbound02t"), ("출고", "Outbound02t"),
+    ("매입반품", "inboundreturn02t"), ("매출반품", "outboundreturn02t"), ("현재고", "CurrentStock01t"),
     ("재고수불", "Iniop01t"), ("재고이전", "inoutmove02t"), ("가공", "Process02t"),
 ]
 _CODE_USAGE = {

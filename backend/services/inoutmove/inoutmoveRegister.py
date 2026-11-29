@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from psycopg2 import IntegrityError
 import idempotency
+import report_cache
 import db as _shared_db
 from services.inventory import stock_cost as stock_cost_module
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -143,8 +144,8 @@ def list_available_stock(
             params.append(f"%{value.strip()}%")
     where_sql = " AND ".join(where)
     with _connect() as connection, connection.cursor() as cursor:
-        cursor.execute(f"SELECT COUNT(*) FROM CurrentStock01t AS stock WHERE {where_sql}", params)
-        total = cursor.fetchone()[0]
+        # 전체 건수는 쪽을 넘겨도 같으므로 캐시 (그 회사에서 저장 · 수정 · 삭제가 있으면 즉시 무효 — report_cache.py)
+        total = report_cache.count_rows(companyid, f"SELECT COUNT(*) FROM CurrentStock01t AS stock WHERE {where_sql}", tuple(params))
         cursor.execute(
             f"""SELECT stock.sourcetype AS stocksourcetype,
                        stock.sourceno AS stocksourceno,
@@ -494,6 +495,24 @@ def delete_transfer(companyid: str, receiptno: str, actor: str | None = None):
         # 이전으로 생긴 현재고(또는 예전 방식으로 창고만 옮긴 원천 재고)가 주문·계획에 잡혀 있으면 삭제하지 않는다
         ensure_not_linked(cursor, companyid, {("INBOUND", receiptno, lineno * 2) for lineno, *_ in details}
                           | {(t, n, int(l)) for _lineno, t, n, l, _q, _w in details}, action="삭제")
+        # 이전으로 생긴 재고를 한 번이라도 쓴 기록이 있으면 삭제하지 않는다 (지금 남은 양만 보면, 매출 뒤 전량
+        # 매출반품되어 양이 돌아온 재고도 통과해 그 매출 · 반품이 사라진 재고를 가리키게 된다)
+        cursor.execute(
+            """SELECT k.l FROM unnest(%s::integer[]) AS k(l)
+               WHERE EXISTS (SELECT 1 FROM Outbound02t o WHERE o.companyid = %s AND o.stocksourcetype = 'INBOUND'
+                             AND o.stocksourceno = %s AND o.stocksourceline = k.l)
+                  OR EXISTS (SELECT 1 FROM Process02t p WHERE p.companyid = %s AND p.linetype = 'SOURCE' AND p.stocksourcetype = 'INBOUND'
+                             AND p.stocksourceno = %s AND p.stocksourceline = k.l)
+                  OR EXISTS (SELECT 1 FROM inoutmove02t m WHERE m.companyid = %s AND m.stocksourcetype = 'INBOUND'
+                             AND m.stocksourceno = %s AND m.stocksourceline = k.l)
+                  OR EXISTS (SELECT 1 FROM outboundreturn02t r WHERE r.companyid = %s AND r.stocksourcetype = 'INBOUND'
+                             AND r.stocksourceno = %s AND r.stocksourceline = k.l)
+               LIMIT 1""",
+            ([lineno * 2 for lineno, *_ in details], companyid, receiptno, companyid, receiptno, companyid, receiptno,
+             companyid, receiptno),
+        )
+        if cursor.fetchone():
+            raise ValueError("이전된 재고가 출고·가공·추가 이동에 사용된 기록이 있어 전표를 삭제할 수 없습니다.")
         for lineno, source_type, source_no, source_line, qty, weight in details:
             cursor.execute(
                 """SELECT qty, weight, originalqty, originalweight, warehousecode
