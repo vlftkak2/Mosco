@@ -25,6 +25,7 @@ import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
 import { apiErrorMessage } from '../../utils/apiError';
 import { todayKST } from '../../utils/dateFormat';
 import { fetchAllPages, loadMaster, peekMaster } from '../../utils/masterCache';
+import { FastTd, FastTr } from '../../components/common/FastTable';
 
 // 품목 목록 · 형태구분: 지난번 값(메모리 캐시)으로 화면을 바로 채우고 서버 값으로 곧바로 바꾼다
 const ITEM_ROWS_CACHE = 'item-master:items';
@@ -198,12 +199,12 @@ const ItemCells = memo(function ItemCells({ item, index, selected, disabled, sha
   };
   return (
     <>
-      <Table.Td className={s.checkCol}>
+      <FastTd className={s.checkCol}>
         <input type="checkbox" aria-label={`${item.itemcode || '새 품목'} 선택`} checked={selected} onChange={(event) => onSelect(item.id, event.nativeEvent.shiftKey)} />
-      </Table.Td>
-      <Table.Td className={s.rowNumber}>{index + 1}</Table.Td>
+      </FastTd>
+      <FastTd className={s.rowNumber}>{index + 1}</FastTd>
       {FIELDS.map(({ key, label }) => (
-        <Table.Td key={key} className={key === 'use_yn' ? s.useCell : undefined}>
+        <FastTd key={key} className={key === 'use_yn' ? s.useCell : undefined}>
           {key === 'itemtypecode' ? (
             <>
               <div className={classes.shapeInputTarget}>
@@ -272,11 +273,11 @@ const ItemCells = memo(function ItemCells({ item, index, selected, disabled, sha
               onChange={(event) => onChange(item.id, key, event.currentTarget.value)}
             />
           )}
-        </Table.Td>
+        </FastTd>
       ))}
-      <Table.Td className={s.actionCell}>
+      <FastTd className={s.actionCell}>
         <ActionIcon variant="subtle" color="red" aria-label="품목 삭제" title="품목 삭제" disabled={disabled} onClick={() => onDelete(item)}><IconTrash size={16} /></ActionIcon>
-      </Table.Td>
+      </FastTd>
     </>
   );
 });
@@ -333,7 +334,7 @@ const ShapePickerModal = memo(function ShapePickerModal({ opened, onClose, optio
 });
 
 const VirtualRow = ({ item, className, ...props }) => (
-  <Table.Tr {...props} className={[className, item?.is_new && s.newRow].filter(Boolean).join(' ')} />
+  <FastTr {...props} className={[className, item?.is_new && s.newRow].filter(Boolean).join(' ')} />
 );
 
 const virtuosoComponents = {

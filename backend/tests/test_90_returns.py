@@ -512,3 +512,120 @@ def test_profit_summary_path_matches_detail_with_returns(api):
     ok(api.delete(f"/api/inbound-register/receipts/{inno2}"))
     ok(api.delete(f"/api/inbound-register/receipts/{inno}"))
     assert_consistent(C, "summary path cleanup")
+
+
+def test_original_line_picker_lists_lines_with_same_rules(api):
+    """원전표 줄 선택 창: 줄을 펼쳐 보여 주고, '반품 가능만'은 저장 규칙과 같은 줄만 (매출된 줄 · 전량 반품된 줄 제외)."""
+    inno, (key1, key2) = create_inbound(api, "2026-11-02", lines=[
+        inbound_line(qty="10", weight="1000", unitprice="1000"), inbound_line(qty="4", weight="400", unitprice="1000")])
+    sale = create_outbound(api, "2026-11-05", [outbound_line(key1, 2, 200)])
+    p = {"date_from": "2026-11-01", "date_to": "2026-11-30", "receiptno": inno}
+
+    lines = ok(api.get("/api/inbound-return/original-lines", params=p))["items"]
+    assert [(r["receiptno"], r["lineno"]) for r in lines] == [(inno, 2)], "매출에 쓰인 1행은 빠진다"
+    assert D(lines[0]["returnable_weight"]) == D(400) and lines[0]["block_reason"] is None
+    every = ok(api.get("/api/inbound-return/original-lines", params={**p, "only_returnable": False}))
+    assert every["total"] == 2 and {r["lineno"]: r["block_reason"] for r in every["items"]} == {1: "매출됨", 2: None}
+    # 같은 원전표의 get_original 과 같은 판단
+    detail = {r["lineno"]: r["block_reason"] for r in ok(api.get(f"/api/inbound-return/originals/{inno}"))["receipt"]["items"]}
+    assert detail == {1: "매출됨", 2: None}
+    # '반품 가능만' = '전체' 중 불가 사유가 없는 줄 (빠른 조회 경로와 자세한 판정이 같은 규칙인지, 일부 반품 · 원전표 여러 장 섞어서)
+    part = pr(api, inno, [(2, 1, 100)])["receiptno"]
+    inno2, _ = create_inbound(api, "2026-11-03", lines=[inbound_line(qty="3", weight="300"), inbound_line(qty="2", weight="200")])
+    wide = {"date_from": "2026-11-01", "date_to": "2026-11-30"}
+    for kind in ("inbound", "outbound"):
+        everything = ok(api.get(f"/api/{kind}-return/original-lines", params={**wide, "only_returnable": False, "page_size": 100}))["items"]
+        fast = ok(api.get(f"/api/{kind}-return/original-lines", params={**wide, "page_size": 100}))
+        expect = [(r["receiptno"], r["lineno"]) for r in everything if r["block_reason"] is None]
+        assert [(r["receiptno"], r["lineno"]) for r in fast["items"]] == expect and fast["total"] == len(expect), kind
+    ok(api.delete(f"/api/inbound-return/receipts/{part}"))
+    ok(api.delete(f"/api/inbound-register/receipts/{inno2}"))
+    # 조회조건 (품명 · 두께 불일치면 없음)
+    assert ok(api.get("/api/inbound-return/original-lines", params={**p, "item_search": "없는품명"}))["total"] == 0
+
+    out = ok(api.get("/api/outbound-return/original-lines", params={**p, "receiptno": sale}))["items"]
+    assert len(out) == 1 and D(out[0]["returnable_weight"]) == D(200) and out[0]["customcode"] == "C001"
+    back = sr(api, sale, [(1, 2, 200)])["receiptno"]
+    assert ok(api.get("/api/outbound-return/original-lines", params={**p, "receiptno": sale}))["total"] == 0, "전량 반품된 줄은 빠진다"
+    gone = ok(api.get("/api/outbound-return/original-lines", params={**p, "receiptno": sale, "only_returnable": False}))["items"]
+    assert gone[0]["block_reason"] == "전량 반품됨"
+
+    ok(api.delete(f"/api/outbound-return/receipts/{back}"))
+    ok(api.delete(f"/api/outbound-register/receipts/{sale}"))
+    ok(api.delete(f"/api/inbound-register/receipts/{inno}"))
+    assert_consistent(C, "line picker cleanup")
+
+
+def test_lock_messages_name_the_blocking_documents(api):
+    """매입등록은 반품이 붙은 걸 미리 알려 주고, 매출반품 삭제 불가는 다시 쓴 전표번호를 알려 준다."""
+    inno, (k1, k2) = create_inbound(api, "2026-11-02", lines=[inbound_line(qty="10", weight="1000"), inbound_line(qty="10", weight="1000")])
+    assert ok(api.get(f"/api/inbound-register/receipts/{inno}"))["receipt"]["delete_lock"] is None
+    ret = pr(api, inno, [(2, 1, 100)])["receiptno"]
+    lock = ok(api.get(f"/api/inbound-register/receipts/{inno}"))["receipt"]["delete_lock"]
+    assert ret in lock and "삭제할 수 없습니다" in lock
+    sale = create_outbound(api, "2026-11-05", [outbound_line(k1, 10, 1000)])
+    back = sr(api, sale, [(1, 3, 300)], receptdate="2026-11-06")["receiptno"]
+    resale = create_outbound(api, "2026-11-07", [outbound_line(k1, 3, 300)])
+    assert resale in ok(api.get(f"/api/outbound-return/receipts/{back}"))["receipt"]["edit_lock"]
+    response = api.delete(f"/api/outbound-return/receipts/{back}")
+    assert response.status_code == 409 and resale in response.text
+    assert "매출반품" in ok(api.get(f"/api/outbound-register/receipts/{sale}"))["receipt"]["edit_lock"]
+    ok(api.delete(f"/api/outbound-register/receipts/{resale}"))
+    ok(api.delete(f"/api/outbound-return/receipts/{back}"))
+    ok(api.delete(f"/api/outbound-register/receipts/{sale}"))
+    ok(api.delete(f"/api/inbound-return/receipts/{ret}"))
+    ok(api.delete(f"/api/inbound-register/receipts/{inno}"))
+    assert_consistent(C, "lock messages cleanup")
+
+
+def test_outbound_edit_and_sales_return_on_crossed_lots_never_deadlock(api):
+    """매출 X 가 로트 A · B, 매출 Y 가 B 를 쓸 때 Y 를 A 까지 쓰게 고치는 것과 X 의 매출반품이 동시에 와도 교착(500) 없이 끝난다."""
+    import os
+    for round_no in range(int(os.getenv("CROSSED_ROUNDS", "6"))):
+        inno, (ka, kb) = create_inbound(api, "2026-11-02", lines=[inbound_line(qty="10", weight="1000"), inbound_line(qty="10", weight="1000")])
+        x = create_outbound(api, "2026-11-05", [outbound_line(ka, 2, 200), outbound_line(kb, 2, 200)])
+        y = create_outbound(api, "2026-11-05", [outbound_line(kb, 2, 200)])
+        edit = outbound_payload("2026-11-05", [outbound_line(kb, 2, 200), outbound_line(ka, 2, 200)], receiptno=y, is_new=False)
+        calls = [lambda: api.put("/api/outbound-register/receipts", json=edit),
+                 lambda: api.post("/api/outbound-return/receipts", json={"receptdate": "2026-11-06", "orgreceiptno": x, "items": [
+                     {"orglineno": 1, "qty": "1", "weight": "100"}, {"orglineno": 2, "qty": "1", "weight": "100"}]})]
+        results = run_parallel(calls)
+        assert all(not isinstance(r, Exception) and r.status_code == 200 for r in results), \
+            [getattr(r, "status_code", r) for r in results]
+        assert_consistent(C, f"crossed lots round {round_no}")
+        ok(api.delete(f"/api/outbound-return/receipts/{results[1].json()['receiptno']}"))
+        ok(api.delete(f"/api/outbound-register/receipts/{y}"))
+        ok(api.delete(f"/api/outbound-register/receipts/{x}"))
+        ok(api.delete(f"/api/inbound-register/receipts/{inno}"))
+
+
+def test_plan_confirm_and_purchase_return_race(api):
+    """가공계획 확정과 매입반품이 같은 재고로 동시에 오면 둘 중 하나만 된다 (확정이 재고 줄을 잠그고 남은 양을 다시 본다)."""
+    import time
+    for n in range(16):
+        delay = (n % 8) * 0.03   # 반품이 먼저 / 확정이 먼저 / 확정이 재고를 기다리는 순간 — 여러 순서가 나오게
+        inno, (key,) = create_inbound(api, "2026-11-02", lines=[inbound_line(itemcode="I001", itemname="테스트코일", qty="1", weight="5000",
+                                                                             thickness="2.0", width="1219", length=None)])
+        order = ok(api.post("/api/ai-order/confirmed/manual", json={
+            "header": {"buyer": "매출처A", "order_date": "2026-11-20"},
+            "items": [{"source_product_name": "테스트코일", "steel_grade": "SS400", "thickness": "2.0", "width": "600",
+                       "quantity": "1", "quantity_unit": "EA", "weight_kg": "1000"}]}))
+        orderid = order.get("orderid") or order.get("order", {}).get("orderid")
+        ok(api.post(f"/api/ai-order/confirmed/{orderid}/send-to-optimization", json={"linenos": [1]}))
+        keys = [{"orderid": orderid, "lineno": 1}]
+        mine = f"STOCK|INBOUND|{inno}|1"
+        result = ok(api.post("/api/ai-optimization/analyze", json={"keys": keys, "settings": {"raw_id": mine}}))
+        assert result["raw"]["id"] == mine
+        plan = result["plans"][0]
+        confirm, ret = run_parallel([
+            lambda: api.post("/api/ai-optimization/plans", json={"keys": keys, "settings": {"raw_id": mine}, "status": "CONFIRMED",
+                                                                 "plan_id": plan["id"], "expect": plan["signature"]}),
+            lambda: (time.sleep(delay), api.post("/api/inbound-return/receipts", json={
+                "receptdate": "2026-11-10", "orgreceiptno": inno, "items": [{"orglineno": 1, "qty": "1", "weight": "5000"}]}))[1]])
+        assert [confirm.status_code, ret.status_code].count(200) == 1, (confirm.text[:200], ret.text[:200])
+        if confirm.status_code == 200:
+            ok(api.post(f"/api/ai-optimization/plans/{confirm.json()['planno']}/cancel", json={}))
+        else:
+            ok(api.delete(f"/api/inbound-return/receipts/{ret.json()['receiptno']}"))
+        ok(api.post(f"/api/ai-order/confirmed/{orderid}/recall-from-optimization", json={"linenos": [1]}))
+    assert_consistent(C, "plan confirm race")

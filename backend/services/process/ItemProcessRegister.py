@@ -1125,6 +1125,20 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
         ensure_not_linked(cursor, companyid, {
             (source["stocksourcetype"], source["stocksourceno"], source["stocksourceline"]) for source in payload["sources"]
         }, existing_sources | (plan["lot_keys"] if plan else set()))
+        # 수정 전 원래 값: 원래 문서에 있던 가공처·입고창고·공정은 지금 사용중지여도 그대로 둘 수 있다 (바뀐/새 값은 사용 중이어야 함)
+        original_customcode = original_warehousecode = None
+        original_processes = set()
+        if processno:
+            cursor.execute("SELECT customcode, warehousecode FROM Process01t WHERE companyid=%s AND processno=%s",
+                           (companyid, processno))
+            found = cursor.fetchone()
+            if found:
+                original_customcode, original_warehousecode = found[0], found[1]
+            cursor.execute(
+                """SELECT DISTINCT processid FROM Process02t
+                   WHERE companyid=%s AND processno=%s AND processid IS NOT NULL""", (companyid, processno),
+            )
+            original_processes = {row[0] for row in cursor.fetchall()}
         if processno:
             cursor.execute("SELECT created_by FROM Process01t WHERE companyid=%s AND processno=%s", (companyid, processno))
             original = cursor.fetchone()
@@ -1136,16 +1150,16 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
 
         cursor.execute(
             """SELECT customercode, customername FROM customer01t
-               WHERE companyid=%s AND customercode=%s AND UPPER(BTRIM(useyn))='Y'""",
-            (companyid, payload["customcode"]),
+               WHERE companyid=%s AND customercode=%s AND (UPPER(BTRIM(useyn))='Y' OR customercode=%s)""",
+            (companyid, payload["customcode"], original_customcode),
         )
         customer = cursor.fetchone()
         if not customer:
             raise ValueError("사용 중인 가공처를 확인해 주세요.")
         cursor.execute(
             """SELECT code, code_name FROM CodeMaster01t
-               WHERE companyid=%s AND groupcode='WAREHOUSE' AND code=%s AND UPPER(BTRIM(use_yn))='Y'""",
-            (companyid, payload["warehousecode"]),
+               WHERE companyid=%s AND groupcode='WAREHOUSE' AND code=%s AND (UPPER(BTRIM(use_yn))='Y' OR code=%s)""",
+            (companyid, payload["warehousecode"], original_warehousecode),
         )
         warehouse = cursor.fetchone()
         if not warehouse:
@@ -1218,9 +1232,9 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
             requested_processes = sorted({product["processid"] for product in source["products"]})
             cursor.execute(
                 """SELECT code, COALESCE(code_name, code) FROM CodeMaster01t
-                   WHERE companyid=%s AND groupcode='PROCESS' AND UPPER(BTRIM(use_yn))='Y'
-                     AND code=ANY(%s)""",
-                (companyid, requested_processes),
+                   WHERE companyid=%s AND groupcode='PROCESS' AND code=ANY(%s)
+                     AND (UPPER(BTRIM(use_yn))='Y' OR code=ANY(%s))""",
+                (companyid, requested_processes, sorted(original_processes)),
             )
             active_processes = {row[0]: row[1] for row in cursor.fetchall()}
             if len(active_processes) != len(requested_processes):

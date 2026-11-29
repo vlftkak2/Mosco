@@ -346,8 +346,17 @@ export default function InoutmoveRegister() {
   }, []);
   useEffect(() => { if (focusTick) focusToWarehouse(); }, [focusTick, focusToWarehouse]);
   const warehouseData = useMemo(() => warehouses.map((row) => ({ value: row.warehousecode, label: row.warehousecodename })), [warehouses]);
-  const fromWarehouse = warehouses.find((row) => row.warehousecode === header.fromwarehousecode)?.warehousecodename || '';
-  const toWarehouse = warehouses.find((row) => row.warehousecode === header.towarehousecode)?.warehousecodename || '';
+  // 창고 목록은 사용 중인 것만 온다 → 저장된 전표(또는 고른 재고)의 창고가 사용중지면 현재 값을 앞에 끼워 빈칸 대신 보여 준다
+  const withCurrentWarehouse = useCallback((code, name) => {
+    if (!code || warehouseData.some((option) => option.value === code)) return warehouseData;
+    return [{ value: code, label: `${name || code} (사용중지)` }, ...warehouseData];
+  }, [warehouseData]);
+  const fromWarehouseData = useMemo(() => withCurrentWarehouse(header.fromwarehousecode, header.fromwarehousename), [withCurrentWarehouse, header.fromwarehousecode, header.fromwarehousename]);
+  const toWarehouseData = useMemo(() => withCurrentWarehouse(header.towarehousecode, header.towarehousename), [withCurrentWarehouse, header.towarehousecode, header.towarehousename]);
+  const fromWarehouse = warehouses.find((row) => row.warehousecode === header.fromwarehousecode)?.warehousecodename
+    || (header.fromwarehousecode ? header.fromwarehousename || '' : '');
+  const toWarehouse = warehouses.find((row) => row.warehousecode === header.towarehousecode)?.warehousecodename
+    || (header.towarehousecode ? header.towarehousename || '' : '');
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const totals = useMemo(() => items.reduce((sum, row) => ({ qty: sum.qty + Number(row.qty || 0), weight: sum.weight + Number(row.weight || 0) }), { qty: 0, weight: 0 }), [items]);
   const listTableWidth = LIST_COLUMNS.reduce((sum, column) => sum + (listColumnWidths[column.key] ?? column.width), 0);
@@ -704,7 +713,7 @@ export default function InoutmoveRegister() {
       if (!isLatest()) return;
       const document = data.document;
       setSelectedReceiptno(document.receiptno);
-      setHeader({ receptdate: String(document.receptdate).slice(0, 10), fromwarehousecode: document.fromwarehousecode, towarehousecode: document.towarehousecode, manager: document.manager || '', description: document.description || '' });
+      setHeader({ receptdate: String(document.receptdate).slice(0, 10), fromwarehousecode: document.fromwarehousecode, towarehousecode: document.towarehousecode, fromwarehousename: document.fromwarehousename || '', towarehousename: document.towarehousename || '', manager: document.manager || '', description: document.description || '' });
       setItems(document.items || []); setSelectedIds([]);
     } catch (error) {
       if (isLatest()) notifications.show({ title: '재고이전 상세 조회 실패', message: apiErrorMessage(error, '전표 상세를 불러오지 못했습니다.'), color: 'red' });
@@ -737,7 +746,8 @@ export default function InoutmoveRegister() {
     const existing = new Set(items.map(sourceKey));
     const additions = stocks.filter((row) => !existing.has(sourceKey(row)));
     if (additions.length !== stocks.length) notifications.show({ title: '현재고 확인', message: '이미 상세에 추가한 재고는 제외했습니다.', color: 'orange' });
-    setHeader((current) => ({ ...current, fromwarehousecode: selectedSourceCode }));
+    setHeader((current) => ({ ...current, fromwarehousecode: selectedSourceCode,
+      fromwarehousename: stocks.find((row) => row.warehousecode === selectedSourceCode)?.warehousecodename || '' }));
     setItems((current) => [...current, ...additions.map((row) => ({
       ...row,
       available_qty: Number(row.qty || 0),       // 고를 때의 현재고 수량·중량 (이전 수량 상한, 중량 비율 계산 기준)
@@ -956,8 +966,8 @@ export default function InoutmoveRegister() {
             </Group>
             <Box className={inboundClasses.sharedReceiptFields}>
               <Box className={inboundClasses.sharedReceiptField}><Text size="xs" fw={700} mb={4}>이전일자 *</Text><ErpDateInput type="date" value={header.receptdate} disabled={readOnly} onChange={(event) => updateHeader('receptdate', event.currentTarget.value)} /></Box>
-              <Box className={inboundClasses.sharedReceiptField}><Text size="xs" fw={700} mb={4}>출고 창고 *</Text><Select data={warehouseData} value={header.fromwarehousecode || null} disabled placeholder={readOnly ? '' : '재고 선택 시 자동'} /></Box>
-              <Box className={inboundClasses.sharedReceiptField}><Text size="xs" fw={700} mb={4}>입고 창고 *</Text><Select ref={toWarehouseRef} data={warehouseData} value={header.towarehousecode || null} disabled={readOnly} searchable
+              <Box className={inboundClasses.sharedReceiptField}><Text size="xs" fw={700} mb={4}>출고 창고 *</Text><Select data={fromWarehouseData} value={header.fromwarehousecode || null} disabled placeholder={readOnly ? '' : '재고 선택 시 자동'} /></Box>
+              <Box className={inboundClasses.sharedReceiptField}><Text size="xs" fw={700} mb={4}>입고 창고 *</Text><Select ref={toWarehouseRef} data={toWarehouseData} value={header.towarehousecode || null} disabled={readOnly} searchable
                 dropdownOpened={toDropdownOpen} onDropdownOpen={() => { if (!suppressToDropdownRef.current) setToDropdownOpen(true); }} onDropdownClose={() => setToDropdownOpen(false)}
                 onChange={(value) => updateHeader('towarehousecode', value)} /></Box>
               <Box className={inboundClasses.sharedReceiptField}><Text size="xs" fw={700} mb={4}>담당자</Text><HeaderTextInput value={header.manager} disabled={readOnly} inputRef={managerInputRef} onCommit={(value) => updateHeader('manager', value)} /></Box>

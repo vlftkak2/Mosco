@@ -10,6 +10,7 @@ import { IconPackages, IconSearch } from '@tabler/icons-react';
 import { SelectPickerModal } from '../../components/common/PickerModal';
 import itemMasterClasses from '../../styles/pages/ItemMaster.module.css';
 import { apiErrorMessage } from '../../utils/apiError';
+import { onMasterInvalidate } from '../../utils/masterCache';
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } });
 const errorMessage = (error, fallback) => apiErrorMessage(error, fallback);
@@ -173,6 +174,8 @@ const checkCodeCacheOwner = () => {
   try { owner = `${localStorage.getItem('user_company') || ''}|${localStorage.getItem('user_email') || ''}`; } catch { /* 무시 */ }
   if (owner !== codeCacheOwner) { codeCache.clear(); codeCacheOwner = owner; }
 };
+// 일반코드를 저장하면(invalidateMaster) 5분을 기다리지 않고 바로 비운다 · 'customers:' 같은 다른 목록만 비울 때는 그대로
+onMasterInvalidate((prefix) => { if (!prefix || String(prefix).startsWith('code')) codeCache.clear(); });
 export function loadCodeOptions(groupcode) {
   checkCodeCacheOwner();
   const hit = codeCache.get(groupcode);

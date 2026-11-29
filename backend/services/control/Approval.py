@@ -350,7 +350,7 @@ def _credit_check(cursor, companyid: str, op: str, data: dict, ref_no: str | Non
         if not code and str(item.get("customname") or "").strip():
             cursor.execute(
                 """SELECT customercode FROM customer01t WHERE companyid = %s AND LOWER(BTRIM(customername)) = LOWER(BTRIM(%s))
-                   AND UPPER(BTRIM(COALESCE(useyn, 'Y'))) = 'Y' LIMIT 2""",
+                   AND UPPER(BTRIM(COALESCE(useyn, 'N'))) = 'Y' LIMIT 2""",
                 (companyid, item.get("customname")),
             )
             rows = cursor.fetchall()

@@ -23,6 +23,39 @@ def dec(value) -> Decimal:
     return Decimal(str(value if value not in (None, "") else 0))
 
 
+def line_filters(filters: dict) -> tuple[list[str], list]:
+    """원전표 줄 선택 창의 조회조건 (h = 원 전표 머리, d = 원 전표 줄). 매출 재고 선택과 같은 항목 · 같은 규칙."""
+    where: list[str] = []
+    params: list = []
+    text = lambda key: str(filters.get(key) or "").strip()   # noqa: E731
+    if filters.get("date_from"):
+        where.append("h.receptdate >= %s")
+        params.append(filters["date_from"])
+    if filters.get("date_to"):
+        where.append("h.receptdate <= %s")
+        params.append(filters["date_to"])
+    if text("receiptno"):
+        where.append("h.receiptno ILIKE %s")
+        params.append(f"%{text('receiptno')}%")
+    if text("customname"):
+        where.append("(h.customcode ILIKE %s OR h.customname ILIKE %s)")
+        params.extend((f"%{text('customname')}%",) * 2)
+    if text("item_search"):
+        where.append("(d.itemcode ILIKE %s OR d.itemname ILIKE %s OR d.productname ILIKE %s)")
+        params.extend((f"%{text('item_search')}%",) * 3)
+    if text("materialname"):
+        where.append("d.materialname ILIKE %s")
+        params.append(f"%{text('materialname')}%")
+    if text("warehouse_search"):
+        where.append("(d.warehousecode ILIKE %s OR d.warehousecodename ILIKE %s)")
+        params.extend((f"%{text('warehouse_search')}%",) * 2)
+    for column in ("thickness", "width", "length"):
+        if filters.get(column) is not None:
+            where.append(f"d.{column} = %s")
+            params.append(filters[column])
+    return where, params
+
+
 def share(total, remaining_basis, basis, places: Decimal = CENT) -> Decimal:
     """total(남은 금액)에서 basis 만큼의 몫. 남은 기준량을 다 쓰면 남은 금액 전부."""
     total, remaining_basis, basis = dec(total), dec(remaining_basis), dec(basis)

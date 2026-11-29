@@ -2621,6 +2621,8 @@ export default function OutboundRegisterPage() {
   const validateDetailMasters = useCallback((sourceRows) => {
     const errors = [];
     sourceRows.forEach((row, index) => {
+      // 저장된 행은 원래 단가기준이 사용중지됐어도 그대로 저장할 수 있다 (서버가 원래 전표 값만 허용)
+      const savedRow = Boolean(selectedReceiptno) && !row.is_new;
       const checks = [
         { field: 'unit', label: '단가단위', required: true, errorKey: 'unit' },
       ];
@@ -2628,7 +2630,7 @@ export default function OutboundRegisterPage() {
         const value = String(row[field] ?? '').trim();
         const pastedValue = masterPasteErrorsRef.current.get(masterPasteErrorKey(row.id, errorKey));
         const invalidValue = pastedValue || value;
-        const invalid = pastedValue || (required && !value) || (value && !resolveMasterCode(field, value, unitOptions));
+        const invalid = pastedValue || (required && !value) || (value && !savedRow && !resolveMasterCode(field, value, unitOptions));
         if (invalid) errors.push(`${index + 1}행 ${label}: ${invalidValue || '미입력'}`);
       });
     });
@@ -2644,7 +2646,7 @@ export default function OutboundRegisterPage() {
       return false;
     }
     return true;
-  }, [unitOptions]);
+  }, [unitOptions, selectedReceiptno]);
 
   const saveDocument = useCallback(async () => {
     const priceRows = selectedReceiptno ? rows.filter((row) => row.price_dirty && !row.is_new) : [];
@@ -3280,6 +3282,8 @@ export default function OutboundRegisterPage() {
               {selectedReceiptno && <Badge color="gray" variant="light">{selectedReceiptno}</Badge>}
             </Group>
             <Group gap={8} align="center">
+              {/* 왜 수정 · 삭제할 수 없는지 (매출반품 · 월마감 · 승인 대기 · 세금계산서) — 매출반품 화면과 같은 자리 · 모양 */}
+              {selectedReceiptno && locked && !confirmed && header.edit_lock && <Text size="xs" c="red" fw={600} title={header.edit_lock}>{header.edit_lock}</Text>}
               {selectedReceiptno && <Badge color={confirmed ? 'green' : locked ? 'orange' : 'gray'} variant="light" title={locked && !confirmed ? header.edit_lock : undefined}>
                 {confirmed ? '수불 확정' : locked ? '수정 불가' : '저장됨 · 수정 가능'}
               </Badge>}

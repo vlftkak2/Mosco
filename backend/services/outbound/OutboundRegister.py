@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from services.inventory import CurrentStock as current_stock_module
 from services.outbound import OutboundReturn as outbound_return_module
+from services.taxinvoice import guard as tax_invoice_guard
 
 logger = logging.getLogger(__name__)
 
@@ -472,6 +473,11 @@ def _edit_state(cursor, companyid: str, receiptno: str, header: dict) -> dict:
             outbound_return_module.ensure_no_returns(cursor, companyid, receiptno, "수정 · 삭제")
         except ValueError as error:
             lock = str(error)
+    if not lock:
+        try:
+            tax_invoice_guard.ensure_not_invoiced(cursor, companyid, receiptno, "수정 · 삭제")
+        except ValueError as error:
+            lock = str(error)
     stock_dates = [item.get("receiptdate") for item in header.get("items") or [] if item.get("receiptdate")]
     floor = [d for d in (max(stock_dates) if stock_dates else None, (through + timedelta(days=1)) if through else None) if d]
     return {"edit_lock": lock, "min_receptdate": max(floor).isoformat() if floor else None}
@@ -646,11 +652,34 @@ def list_available_stock(
     return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
+def _original_expense_values(cursor, companyid: str, receiptno: str) -> dict:
+    """수정 전 전표의 기타비용 코드 · 거래처 (사용중지된 값이라도 원래 값 그대로면 수정 저장을 허용한다)"""
+    cursor.execute(
+        """SELECT BTRIM(COALESCE(costcode, '')), BTRIM(COALESCE(costname, '')), BTRIM(COALESCE(customcode, ''))
+           FROM Outbound03t WHERE companyid = %s AND receiptno = %s""",
+        (companyid, receiptno),
+    )
+    costcodes, uncoded_names, customcodes = set(), set(), set()
+    for costcode, costname, customcode in cursor.fetchall():
+        if costcode:
+            costcodes.add(costcode)
+        elif costname:
+            uncoded_names.add(costname.casefold())   # 예전에 코드 없이 저장된 비용 구분
+        if customcode:
+            customcodes.add(customcode)
+    return {"costcodes": costcodes, "uncoded_names": uncoded_names, "customcodes": customcodes}
+
+
 def _insert_outbound_expenses(cursor, companyid: str, companyname: str, receiptno: str,
                               expenses: list[dict], created_by: str | None = None,
-                              updated_by: str | None = None):
+                              updated_by: str | None = None, original: dict | None = None):
     if not expenses:
         return
+    # 수정 저장: 원래 전표에 있던 코드 · 거래처는 사용중지됐어도 허용, 새로 바꾼 값은 사용 중이어야 한다
+    original = original or {}
+    original_costcodes = list(original.get("costcodes") or ())
+    original_uncoded_names = original.get("uncoded_names") or set()
+    original_customcodes = list(original.get("customcodes") or ())
     normalized = []
     for index, expense in enumerate(expenses, start=1):
         costcode = str(expense.get("costcode") or "").strip()
@@ -661,23 +690,41 @@ def _insert_outbound_expenses(cursor, companyid: str, companyname: str, receiptn
             cursor.execute(
                 """SELECT code_name FROM CodeMaster01t
                    WHERE companyid = %s AND groupcode = 'OTHER_COST' AND code = %s
-                     AND UPPER(BTRIM(use_yn)) = 'Y'
+                     AND (UPPER(BTRIM(COALESCE(use_yn, 'N'))) = 'Y' OR code = ANY(%s))
                    LIMIT 1""",
-                (companyid, costcode),
+                (companyid, costcode, original_costcodes),
             )
             cost_option = cursor.fetchone()
             if not cost_option:
                 raise ValueError(f"{index}행 비용 구분 코드가 사용 중이 아닙니다.")
             if costname.casefold() != str(cost_option[0] or "").strip().casefold():
                 raise ValueError(f"{index}행 비용 구분 코드와 이름이 일치하지 않습니다.")
+        elif costname.casefold() not in original_uncoded_names:
+            # 이름만 온 경우 (API 직접 호출 등): 사용 중인 비용 구분 중 이름이 정확히 하나 맞아야 한다
+            cursor.execute(
+                """SELECT code, code_name FROM CodeMaster01t
+                   WHERE companyid = %s AND groupcode = 'OTHER_COST'
+                     AND UPPER(BTRIM(COALESCE(use_yn, 'N'))) = 'Y'
+                     AND LOWER(BTRIM(code_name)) = LOWER(%s)
+                   ORDER BY code LIMIT 2""",
+                (companyid, costname),
+            )
+            cost_matches = cursor.fetchall()
+            if not cost_matches:
+                raise ValueError(f"{index}행 사용 중인 비용 구분을 찾을 수 없습니다: {costname}")
+            if len(cost_matches) > 1:
+                raise ValueError(f"{index}행 비용 구분 이름이 중복되어 코드를 결정할 수 없습니다: {costname}")
+            costcode = str(cost_matches[0][0] or "").strip()
+            costname = str(cost_matches[0][1] or "").strip() or costname
         customcode = str(expense.get("customcode") or "").strip()
         customname = str(expense.get("customname") or "").strip()
         if customcode:
             cursor.execute(
                 """SELECT customername FROM customer01t
-                   WHERE companyid = %s AND customercode = %s AND UPPER(BTRIM(useyn)) = 'Y'
+                   WHERE companyid = %s AND customercode = %s
+                     AND (UPPER(BTRIM(COALESCE(useyn, 'N'))) = 'Y' OR customercode = ANY(%s))
                    LIMIT 1""",
-                (companyid, customcode),
+                (companyid, customcode, original_customcodes),
             )
             customer = cursor.fetchone()
             if not customer:
@@ -779,7 +826,7 @@ def _save_new_receipt_groups(companyid: str, companyname: str, payload: dict, ac
             ))
             cursor.execute(
                 """SELECT customercode, customername FROM customer01t
-                   WHERE companyid = %s AND UPPER(BTRIM(useyn)) = 'Y'
+                   WHERE companyid = %s AND UPPER(BTRIM(COALESCE(useyn, 'N'))) = 'Y'
                      AND (customercode = ANY(%s) OR LOWER(BTRIM(customername)) = ANY(%s)
                           OR LOWER(BTRIM(customercode)) = ANY(%s))""",
                 (companyid, customer_codes, customer_names_input, customer_names_input),
@@ -967,12 +1014,31 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
             customcode = (payload.get("customcode") or "").strip()
             supplied_customer_name = (payload.get("customname") or "").strip()
             manager = (payload.get("manager") or "").strip()
+            # 수정: 원래 전표 값 (매출처 · 단가기준 · 기타비용) — 원래 값 그대로면 사용중지됐어도 허용한다
+            original_customcode = None
+            original_units: set[str] = set()
+            original_expenses = None
+            if not payload.get("is_new") and receiptno:
+                cursor.execute(
+                    "SELECT BTRIM(COALESCE(customcode, '')) FROM Outbound01t WHERE companyid = %s AND receiptno = %s",
+                    (companyid, receiptno),
+                )
+                original_header = cursor.fetchone()
+                original_customcode = (original_header[0] or None) if original_header else None
+                cursor.execute(
+                    """SELECT DISTINCT BTRIM(unit) FROM Outbound02t
+                       WHERE companyid = %s AND receiptno = %s AND COALESCE(BTRIM(unit), '') <> ''""",
+                    (companyid, receiptno),
+                )
+                original_units = {str(row[0]) for row in cursor.fetchall()}
+                original_expenses = _original_expense_values(cursor, companyid, receiptno)
             if customcode:
                 cursor.execute(
                     """SELECT customername FROM customer01t
-                       WHERE companyid = %s AND customercode = %s AND UPPER(BTRIM(useyn)) = 'Y'
+                       WHERE companyid = %s AND customercode = %s
+                         AND (UPPER(BTRIM(COALESCE(useyn, 'N'))) = 'Y' OR customercode = %s)
                        LIMIT 1""",
-                    (companyid, customcode),
+                    (companyid, customcode, original_customcode),
                 )
                 customer_row = cursor.fetchone()
                 if not customer_row:
@@ -985,7 +1051,7 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                     raise ValueError("거래처를 선택해 주세요.")
                 cursor.execute(
                     """SELECT customercode, customername FROM customer01t
-                       WHERE companyid = %s AND UPPER(BTRIM(useyn)) = 'Y'
+                       WHERE companyid = %s AND UPPER(BTRIM(COALESCE(useyn, 'N'))) = 'Y'
                          AND LOWER(BTRIM(customername)) = LOWER(%s)
                        ORDER BY customercode LIMIT 2""",
                     (companyid, supplied_customer_name),
@@ -1007,14 +1073,19 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                 idempotency.ensure_unchanged(cursor, "OUTBOUND", companyid, receiptno, payload)
 
             cursor.execute(
-                """SELECT groupcode, code, code_name FROM CodeMaster01t
-                   WHERE companyid = %s AND groupcode = ANY(%s)
-                     AND UPPER(BTRIM(use_yn)) = 'Y'""",
-                (companyid, ["PRICE_UNIT"]),
+                """SELECT code, code_name, UPPER(BTRIM(COALESCE(use_yn, 'N'))) = 'Y' FROM CodeMaster01t
+                   WHERE companyid = %s AND groupcode = 'PRICE_UNIT'""",
+                (companyid,),
             )
             price_unit_names = {}
-            for groupcode, code, code_name in cursor.fetchall():
-                price_unit_names[code] = code_name or ""
+            for code, code_name, active in cursor.fetchall():
+                if active:
+                    price_unit_names[code] = code_name or ""
+                elif original_units and (code in original_units or (code_name or "").strip() in original_units):
+                    # 사용중지된 단가기준이라도 원래 전표 행의 값이면 허용 (상세에는 코드명으로 저장돼 화면이 코드명을 보낸다)
+                    price_unit_names.setdefault(code, code_name or "")
+                    if (code_name or "").strip():
+                        price_unit_names.setdefault(code_name.strip(), code_name.strip())
             unit_errors = [
                 f"{index}행 판매 단가기준 미등록 또는 사용중지({item['unit'].strip()})"
                 for index, item in enumerate(items, start=1)
@@ -1047,6 +1118,7 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                 raise ValueError("수정할 매출전표가 없습니다. 목록을 새로고침해 주세요.")
             if existing:
                 outbound_return_module.ensure_no_returns(cursor, companyid, receiptno, "수정")
+                tax_invoice_guard.ensure_not_invoiced(cursor, companyid, receiptno, "수정")
 
             # 원래 전표에 있던 원천 재고 (주문 연결 검사에서 제외) — 상세를 지우기 전에 읽는다
             existing_sources = set()
@@ -1062,6 +1134,14 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                 existing_sources = set(existing_usage)
 
             if existing:
+                # 원래 재고 + 새로 고른 재고를 한 번에(정렬 순서로) 먼저 잠근다. 원래 재고를 되돌릴 때와 새 재고를 읽을 때
+                # 두 번에 나눠 잠그면, 같은 재고를 엇갈려 쓰는 매출반품 · 다른 매출 수정과 서로 기다리다 교착될 수 있다.
+                new_sources = {
+                    (str(item.get("stocksourcetype") or "").strip().upper(), str(item.get("stocksourceno") or "").strip(),
+                     int(item["stocksourceline"]))
+                    for item in items if str(item.get("stocksourceno") or "").strip() and item.get("stocksourceline") is not None
+                }
+                current_stock_module._lock_rows_sorted(cursor, companyid, list(existing_sources | new_sources))
                 current_stock_module.reverse_document(cursor, companyid, "OUT", receiptno, actor=actor)
                 cursor.execute(
                     """UPDATE Outbound01t
@@ -1189,6 +1269,7 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                 cursor, companyid, companyname, receiptno,
                 payload.get("expenses") or [],
                 created_by=detail_created_by, updated_by=detail_updated_by,
+                original=original_expenses,
             )
         return {"receiptno": receiptno, "saved_count": len(items)}
     except ValueError:
@@ -1268,6 +1349,7 @@ def update_receipt_sales_fields(companyid: str, receiptno: str, data: OutboundSa
             )
             if any(old is None or Decimal(str(old)) != requested[int(no)] for no, old in cursor.fetchall()):
                 outbound_return_module.ensure_no_returns(cursor, companyid, receiptno, "단가 수정")
+                tax_invoice_guard.ensure_not_invoiced(cursor, companyid, receiptno, "단가 수정")
             cursor.execute(
                 """SELECT lineno, qty, weight, length, unit, unitprice FROM Outbound02t
                    WHERE companyid = %s AND receiptno = %s AND lineno = ANY(%s)
@@ -1338,6 +1420,13 @@ def update_receipt_manager(companyid: str, receiptno: str, manager: str, actor: 
         # (stock rows are row-locked), while opening stock / transfer / processing still take
         # the exclusive lock and therefore never overlap with them (same as before).
         cursor.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))", (f"stand-stock:{companyid}",))
+        # 잠금 순서는 매출 수정 · 삭제 · 매출반품과 같게: 매출 전표 잠금 → 월마감 확인 → 머리 행
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"outbound:{companyid}:{receiptno}",))
+        cursor.execute("SELECT receptdate FROM Outbound01t WHERE companyid = %s AND receiptno = %s", (companyid, receiptno))
+        dated = cursor.fetchone()
+        if not dated:
+            raise ValueError("매출전표를 찾을 수 없습니다.")
+        month_close_module.ensure_open(cursor, companyid, [dated[0]], "수정")
         cursor.execute(
             """SELECT COALESCE(subulyn, 'N'), receptdate
                FROM Outbound01t
@@ -1348,7 +1437,6 @@ def update_receipt_manager(companyid: str, receiptno: str, manager: str, actor: 
         receipt = cursor.fetchone()
         if not receipt:
             raise ValueError("매출전표를 찾을 수 없습니다.")
-        month_close_module.ensure_open(cursor, companyid, [receipt[1]], "수정")
         if str(receipt[0] or "N").strip().upper() in {"Y", "YES", "\uD655\uC815"}:
             raise ValueError("수불 확정된 매출전표는 수정할 수 없습니다.")
 
@@ -1403,6 +1491,7 @@ def delete_receipt(companyid: str, receiptno: str, actor: str | None = None):
         if str(row[0] or "N").strip().upper() in {"Y", "YES", "확정"}:
             raise ValueError("수불 확정된 매출전표는 삭제할 수 없습니다.")
         outbound_return_module.ensure_no_returns(cursor, companyid, receiptno, "삭제")
+        tax_invoice_guard.ensure_not_invoiced(cursor, companyid, receiptno, "삭제")
         current_stock_module.reverse_document(cursor, companyid, "OUT", receiptno, actor=actor)
         cursor.execute("DELETE FROM Outbound02t WHERE companyid = %s AND receiptno = %s", (companyid, receiptno))
         cursor.execute("DELETE FROM Outbound01t WHERE companyid = %s AND receiptno = %s", (companyid, receiptno))

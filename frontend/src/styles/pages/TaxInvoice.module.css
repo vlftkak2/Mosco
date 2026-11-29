@@ -1,0 +1,74 @@
+/* 세금계산서 발행 (pages/receiptpayment/TaxInvoice.jsx)
+   틀 · 버튼 · 표 · 상세 패널은 급여등록과 같은 Payroll.module.css 를 그대로 쓰고, 여기에는 이 화면에만 있는 것만 둔다. */
+
+/* 월 머리: 연동 환경 표시 */
+.envTag { padding: 3px 8px; border-radius: 4px; background: var(--dk-bg-f0f0f0, #f0f0f0); color: var(--dk-tx-666666, #666); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.envLive { background: #e0434b; color: #fff; }
+.kpiSmall { color: var(--dk-tx-888888, #888); font-size: 12px; font-weight: 500; }
+.kpiWarn dd { color: var(--dk-tx-e0434b, #e0434b) !important; }
+
+/* 목록 */
+.check { display: inline-flex; align-items: center; gap: 6px; color: var(--dk-tx-333333, #333); font-size: 13px; cursor: pointer; user-select: none; white-space: nowrap; }
+.check input { width: 15px; height: 15px; margin: 0; accent-color: #e0434b; }
+.boxCell { text-align: center; cursor: default; }
+.boxCell input { width: 15px; height: 15px; margin: 0; vertical-align: middle; accent-color: #e0434b; cursor: pointer; }
+.boxCell input:disabled { cursor: not-allowed; opacity: .35; }
+.done td { color: var(--dk-tx-9aa3af, #9aa3af); }
+.issued { color: var(--dk-tx-222222, #222); font-weight: 600; }
+.failed { color: var(--dk-tx-e0434b, #e0434b); font-weight: 600; }
+.waiting { color: var(--dk-tx-3b4a62, #3b4a62); font-weight: 600; }
+.muted { color: var(--dk-tx-999999, #999); }
+
+/* 상세: 이름 · 값 줄 */
+.kv { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: center; gap: 8px; min-height: 36px; padding: 2px 0; border-bottom: 1px solid var(--dk-ln-f2f3f5, #f2f3f5); }
+.kv > span:first-child { color: var(--dk-tx-666666, #666); font-size: 13px; }
+.kv > span:last-child, .kv > div { min-width: 0; overflow: hidden; color: var(--dk-tx-222222, #222); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.kvWrap > span:last-child { white-space: normal; line-height: 1.45; }
+.inline { display: flex; align-items: center; gap: 6px; }
+.inline input { flex: 1 1 auto; min-width: 0; }
+.grow { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.radios { display: flex; align-items: center; gap: 14px; }
+.radio { display: inline-flex; align-items: center; gap: 5px; color: var(--dk-tx-333333, #333); font-size: 13px; cursor: pointer; }
+.radio input { margin: 0; accent-color: #e0434b; }
+.dateInput { width: 150px !important; }
+
+/* 받는 쪽 (거래처별 1장) */
+.group { padding: 10px 0; border-bottom: 1px solid var(--dk-ln-f2f3f5, #f2f3f5); }
+.groupTop { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.groupTop b { color: var(--dk-tx-222222, #222); font-size: 14px; }
+.groupTop span { color: var(--dk-tx-888888, #888); font-size: 12px; }
+.groupTop em { margin-left: auto; color: var(--dk-tx-222222, #222); font-size: 13px; font-style: normal; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* 안내 · 경고 */
+.notice { margin: 10px 0 0; padding: 9px 12px; border-radius: 6px; background: var(--dk-bg-f7f8fa, #f7f8fa); color: var(--dk-tx-666666, #666); font-size: 12.5px; line-height: 1.6; }
+.alert { margin: 0 0 10px; padding: 9px 12px; border: 1px solid var(--dk-ln-f3d6d8, #f3d6d8); border-radius: 6px; background: var(--dk-bg-fdf3f4, #fdf3f4); color: var(--dk-tx-aa3333, #a33); font-size: 12.5px; line-height: 1.6; }
+.empty { display: flex; height: 100%; min-height: 220px; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--dk-tx-999999, #999); font-size: 13px; text-align: center; }
+.empty b { color: var(--dk-tx-333333, #333); font-size: 15px; }
+
+/* 품목 (상세 안의 작은 표) */
+.miniGrid { width: 100%; border-collapse: collapse; font-size: 12.5px; table-layout: fixed; }
+.miniGrid th { height: 30px; padding: 0 6px; border-bottom: 1px solid var(--dk-ln-dcdfe4, #dcdfe4); background: var(--dk-bg-f7f8fa, #f7f8fa); color: var(--dk-tx-333333, #333); font-weight: 600; text-align: center; }
+.miniGrid td { height: 30px; padding: 0 6px; overflow: hidden; border-bottom: 1px solid var(--dk-ln-f2f3f5, #f2f3f5); color: var(--dk-tx-333333, #333); text-overflow: ellipsis; white-space: nowrap; }
+
+/* 결과 창 */
+.resultList { margin: 0; padding: 0; list-style: none; font-size: 13px; text-align: left; }
+.resultList li { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--dk-ln-eef0f3, #eef0f3); }
+.resultList li span:last-child { min-width: 0; overflow: hidden; color: var(--dk-tx-666666, #666); text-overflow: ellipsis; white-space: nowrap; }
+.modalField { display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 4px; font-size: 13px; font-weight: 600; }
+
+/* 목록 | 상세: 두 칸 모두 안에서 스크롤하므로 화면 높이에 맞춰 늘린다 (급여등록은 상세 입력칸 높이로 늘어남) */
+.layout.layout { min-height: max(440px, calc(100vh - 330px)); grid-template-columns: minmax(0, 1fr) clamp(500px, 36vw, 560px); }   /* 목록을 넓게 */
+@media (max-width: 1200px) { .layout.layout { grid-template-columns: minmax(0, 1fr); } }
+.tabs button { white-space: nowrap; }
+.search { flex: 0 1 200px; min-width: 120px; width: auto !important; }
+
+/* 발행할 매출 표 머리 체크 · 품목 미리보기 */
+.headBox { width: 15px; height: 15px; margin: 0; vertical-align: middle; accent-color: #e0434b; cursor: pointer; }
+.headBox:disabled { cursor: not-allowed; opacity: .35; }
+.previewHead { display: flex; align-items: center; justify-content: space-between; margin: 10px 0 6px; color: var(--dk-tx-222222, #222); font-size: 13px; font-weight: 600; }
+.minusRow td { color: var(--dk-tx-e0434b, #e0434b); }
+
+/* 고정 칸의 오른쪽 끝: 스크롤되는 칸과 구분되는 선 */
+.stickyEdge { box-shadow: inset -1px 0 var(--dk-ln-cfd4db, #cfd4db); }
+/* 고른 줄은 마우스를 올려도 고정 칸까지 같은 색 */
+.layout tbody tr[class*="_selected_"] td[class*="_stickyCol_"] { background: var(--dk-bg-fff0f1, #fff0f1) !important; }

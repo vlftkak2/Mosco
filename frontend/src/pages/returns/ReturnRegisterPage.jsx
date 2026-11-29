@@ -184,8 +184,9 @@ export default function ReturnRegisterPage({ kind }) {
       receptdate: current.receptdate < dateText(original.receptdate) ? dateText(original.receptdate) : current.receptdate,
     }));
     setLines(pickedLines.map((line) => {
+      // 불러오기 창에서 입력한 반품 수량 · 중량 그대로 (없으면 남은 양 전부)
       const { qty, weight } = returnableOf(line);
-      return { ...line, input_qty: decimalText(qty), input_weight: decimalText(weight), input_description: '' };
+      return { ...line, input_qty: line.input_qty || decimalText(qty), input_weight: line.input_weight || decimalText(weight), input_description: '' };
     }));
     setChecked([]);
     setPickerOpen(false);
@@ -633,8 +634,7 @@ export default function ReturnRegisterPage({ kind }) {
         {filterOpen && filterSidebar}
       </Box>
 
-      <ReturnOriginalPicker opened={pickerOpen} config={config} onClose={() => setPickerOpen(false)} onApply={applyOriginal}
-        currentNo={header.orgreceiptno} />
+      <ReturnOriginalPicker opened={pickerOpen} config={config} onClose={() => setPickerOpen(false)} onApply={applyOriginal} />
       <ConfirmDeleteModal opened={deleteOpen} onClose={() => { setDeleteOpen(false); setDeleteBlocked(''); }} onConfirm={confirmDelete} loading={saving}
         blocked={deleteBlocked} title={`${config.title} 전표를 삭제할까요?`} target={saved?.receiptno}
         message={config.kind === 'inbound' ? '반품한 재고가 원래 매입 재고로 돌아오고 미지급금이 다시 늘어나며' : '되돌렸던 재고가 다시 빠지고 미수금이 다시 늘어나며'}

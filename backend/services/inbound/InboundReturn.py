@@ -14,6 +14,7 @@ from decimal import Decimal
 
 import db as _shared_db
 import idempotency
+import report_cache
 from psycopg2.extras import execute_values
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -92,40 +93,117 @@ def _block_reason(row: dict) -> str | None:
     return None
 
 
+def _lines_sql(where_sql: str) -> str:
+    """원 매입 줄 + 반품 가능 판단에 쓰는 값. 파라미터: companyid(예약), 그 다음 where_sql 의 값.
+    returnable_ok = _block_reason 이 None 인 줄과 같은 조건 (줄 선택 창의 '반품 가능만' 조회)."""
+    return f"""WITH {reservation_module.reserved_cte()}
+        SELECT h.receiptno, h.receptdate, h.customcode, h.customname,
+               d.lineno, d.itemcode, d.itemname, d.productname, d.materialcode, d.materialname, d.surfacecode, d.surfacename,
+               d.myrtle, d.thickness, d.width, d.length, d.qty, d.qtyunit, COALESCE(qty_code.code_name, d.qtyunit) AS qtyunit_name,
+               d.weight, d.unit, COALESCE(price_code.code_name, d.unit) AS unit_name, d.unitprice, d.supplyamt, d.vat, d.unitamt,
+               d.warehousecode, d.warehousecodename,
+               s.sourceno IS NULL AS lot_missing, s.stockkind, s.qty AS lot_qty, s.weight AS lot_weight,
+               u.sold, u.processed, u.moved,
+               lk.orders AS linked_orders, rsv.requests AS reserved_requests,
+               COALESCE(r.qty, 0) AS returned_qty, COALESCE(r.weight, 0) AS returned_weight,
+               COALESCE(r.supplyamt, 0) AS returned_supply, COALESCE(r.vat, 0) AS returned_vat,
+               (s.sourceno IS NOT NULL AND COALESCE(NULLIF(s.stockkind, ''), 'INBOUND') = 'INBOUND'
+                AND NOT u.sold AND NOT u.processed AND NOT u.moved AND lk.orders IS NULL AND rsv.requests IS NULL
+                AND (s.qty > 0 OR s.weight > 0)) AS returnable_ok
+        FROM Inbound01t h
+        JOIN Inbound02t d ON d.companyid = h.companyid AND d.receiptno = h.receiptno
+        LEFT JOIN CurrentStock01t s ON s.companyid = d.companyid AND s.sourcetype = 'INBOUND'
+                                   AND s.sourceno = d.receiptno AND s.sourceline = d.lineno
+        LEFT JOIN LATERAL ({_USAGE_SQL}) u ON s.sourceno IS NOT NULL
+        LEFT JOIN LATERAL (SELECT {linked_orders_sql("s")} AS orders) lk ON s.sourceno IS NOT NULL
+        LEFT JOIN reserved rsv ON rsv.sourcetype = s.sourcetype AND rsv.sourceno = s.sourceno AND rsv.sourceline = s.sourceline
+        LEFT JOIN LATERAL (SELECT SUM(x.qty) AS qty, SUM(x.weight) AS weight, SUM(x.supplyamt) AS supplyamt, SUM(x.vat) AS vat
+                           FROM inboundreturn02t x
+                           WHERE x.companyid = d.companyid AND x.orgreceiptno = d.receiptno AND x.orglineno = d.lineno) r ON TRUE
+        LEFT JOIN CodeMaster01t qty_code ON qty_code.companyid = d.companyid AND qty_code.groupcode = 'QTY' AND qty_code.code = d.qtyunit
+        LEFT JOIN CodeMaster01t price_code ON price_code.companyid = d.companyid AND price_code.groupcode = 'PRICE_UNIT' AND price_code.code = d.unit
+        WHERE {where_sql}"""
+
+
+def _finish_line(line: dict) -> dict:
+    line["block_reason"] = _block_reason(line)
+    ok = line["block_reason"] is None
+    line["returnable_qty"] = line["lot_qty"] if ok else ZERO
+    line["returnable_weight"] = line["lot_weight"] if ok else ZERO
+    return line
+
+
 def _org_lines(cursor, companyid: str, receiptno: str) -> list[dict]:
     """원 매입전표 줄 + 반품 가능 여부 · 가능 수량/중량 · 이미 반품한 양."""
-    cursor.execute(
-        f"""WITH {reservation_module.reserved_cte()}
-            SELECT d.lineno, d.itemcode, d.itemname, d.productname, d.materialcode, d.materialname, d.surfacecode, d.surfacename,
-                   d.myrtle, d.thickness, d.width, d.length, d.qty, d.qtyunit, COALESCE(qty_code.code_name, d.qtyunit) AS qtyunit_name,
-                   d.weight, d.unit, COALESCE(price_code.code_name, d.unit) AS unit_name, d.unitprice, d.supplyamt, d.vat, d.unitamt,
-                   d.warehousecode, d.warehousecodename,
-                   s.sourceno IS NULL AS lot_missing, s.stockkind, s.qty AS lot_qty, s.weight AS lot_weight,
-                   u.sold, u.processed, u.moved,
-                   {linked_orders_sql("s")} AS linked_orders, rsv.requests AS reserved_requests,
-                   COALESCE(r.qty, 0) AS returned_qty, COALESCE(r.weight, 0) AS returned_weight,
-                   COALESCE(r.supplyamt, 0) AS returned_supply, COALESCE(r.vat, 0) AS returned_vat
-            FROM Inbound02t d
-            LEFT JOIN CurrentStock01t s ON s.companyid = d.companyid AND s.sourcetype = 'INBOUND'
-                                       AND s.sourceno = d.receiptno AND s.sourceline = d.lineno
-            LEFT JOIN LATERAL ({_USAGE_SQL}) u ON s.sourceno IS NOT NULL
-            LEFT JOIN reserved rsv ON rsv.sourcetype = s.sourcetype AND rsv.sourceno = s.sourceno AND rsv.sourceline = s.sourceline
-            LEFT JOIN LATERAL (SELECT SUM(x.qty) AS qty, SUM(x.weight) AS weight, SUM(x.supplyamt) AS supplyamt, SUM(x.vat) AS vat
-                               FROM inboundreturn02t x
-                               WHERE x.companyid = d.companyid AND x.orgreceiptno = d.receiptno AND x.orglineno = d.lineno) r ON TRUE
-            LEFT JOIN CodeMaster01t qty_code ON qty_code.companyid = d.companyid AND qty_code.groupcode = 'QTY' AND qty_code.code = d.qtyunit
-            LEFT JOIN CodeMaster01t price_code ON price_code.companyid = d.companyid AND price_code.groupcode = 'PRICE_UNIT' AND price_code.code = d.unit
-            WHERE d.companyid = %s AND d.receiptno = %s
-            ORDER BY d.lineno""",
-        (companyid, companyid, receiptno),
-    )
-    lines = [_row_dict(cursor, row) for row in cursor.fetchall()]
-    for line in lines:
-        line["block_reason"] = _block_reason(line)
-        ok = line["block_reason"] is None
-        line["returnable_qty"] = line["lot_qty"] if ok else ZERO
-        line["returnable_weight"] = line["lot_weight"] if ok else ZERO
-    return lines
+    cursor.execute(_lines_sql("h.companyid = %s AND h.receiptno = %s") + " ORDER BY d.lineno", (companyid, companyid, receiptno))
+    return [_finish_line(_row_dict(cursor, row)) for row in cursor.fetchall()]
+
+
+def list_original_lines(companyid: str, page: int, page_size: int, filters: dict, only_returnable: bool = True) -> dict:
+    """원전표 줄 선택 창 (매출 재고 선택처럼 줄을 펼쳐서): 매입 줄 + 반품 가능 양 · 불가 사유.
+    ① 이 쪽의 줄 번호만 고르고(전체 건수는 캐시 — 그 회사 저장이 있으면 즉시 무효, report_cache.py) ② 그 줄만 _lines_sql 로 자세히 읽는다.
+    '반품 가능만'은 재고 쪽에서 출발한다: 남은 양이 있고 최초 그대로인 로트(최초수량은 바뀌지 않으므로 줄었다면 이미 쓰인 것)
+    + 매입반품이 있었던 로트만 후보로 잡고, 사용 기록 · 주문 연결 · 승인 예약은 그 후보에만 확인한다.
+    조건은 _lines_sql 의 returnable_ok(= _block_reason 이 None)와 같다."""
+    where, params = rs.line_filters(filters)
+    where_sql = " AND ".join(["h.companyid = %s", *where])
+    joins = """JOIN Inbound02t d ON d.companyid = s.companyid AND d.receiptno = s.sourceno AND d.lineno = s.sourceline
+        JOIN Inbound01t h ON h.companyid = d.companyid AND h.receiptno = d.receiptno"""
+    if only_returnable:
+        lot_dates, date_params = [], []
+        if filters.get("date_from"):
+            lot_dates.append("s.receiptdate >= %s")
+            date_params.append(filters["date_from"])
+        if filters.get("date_to"):
+            lot_dates.append("s.receiptdate <= %s")
+            date_params.append(filters["date_to"])
+        date_sql = "".join(f" AND {cond}" for cond in lot_dates)
+        head = f"""WITH {reservation_module.reserved_cte()},
+            cand AS (
+                SELECT s.sourceno, s.sourceline FROM CurrentStock01t s
+                WHERE s.companyid = %s AND s.sourcetype = 'INBOUND' AND s.qty = s.originalqty AND s.weight = s.originalweight
+                  AND (s.qty > 0 OR s.weight > 0){date_sql}
+                UNION
+                SELECT x.orgreceiptno, x.orglineno FROM inboundreturn02t x WHERE x.companyid = %s
+            ) """
+        body = f"""FROM cand k
+        JOIN CurrentStock01t s ON s.companyid = %s AND s.sourcetype = 'INBOUND' AND s.sourceno = k.sourceno AND s.sourceline = k.sourceline
+        {joins}
+        WHERE {where_sql}
+          AND COALESCE(NULLIF(s.stockkind, ''), 'INBOUND') = 'INBOUND' AND (s.qty > 0 OR s.weight > 0)
+          AND NOT EXISTS (SELECT 1 FROM Outbound02t o WHERE o.companyid = s.companyid AND o.stocksourcetype = s.sourcetype
+                          AND o.stocksourceno = s.sourceno AND o.stocksourceline = s.sourceline)
+          AND NOT EXISTS (SELECT 1 FROM Process02t p WHERE p.companyid = s.companyid AND p.linetype = 'SOURCE'
+                          AND p.stocksourcetype = s.sourcetype AND p.stocksourceno = s.sourceno AND p.stocksourceline = s.sourceline)
+          AND NOT EXISTS (SELECT 1 FROM inoutmove02t m WHERE m.companyid = s.companyid AND m.stocksourcetype = s.sourcetype
+                          AND m.stocksourceno = s.sourceno AND m.stocksourceline = s.sourceline)
+          AND {linked_orders_sql("s")} IS NULL
+          AND NOT EXISTS (SELECT 1 FROM reserved rsv WHERE rsv.sourcetype = s.sourcetype AND rsv.sourceno = s.sourceno
+                          AND rsv.sourceline = s.sourceline)"""
+        # 예약 CTE · 재고 후보 · 매입반품 후보 · 재고 조인 · 머리(h.companyid) 순서
+        key_params = (companyid, companyid, *date_params, companyid, companyid, companyid, *params)
+    else:
+        head = ""
+        body = f"""FROM Inbound01t h
+        JOIN Inbound02t d ON d.companyid = h.companyid AND d.receiptno = h.receiptno
+        WHERE {where_sql}"""
+        key_params = (companyid, *params)
+    total = report_cache.count_rows(companyid, head + "SELECT COUNT(*) " + body, key_params)
+    with _connect() as connection, connection.cursor() as cursor:
+        cursor.execute(head + "SELECT h.receiptno, d.lineno " + body
+                       + " ORDER BY h.receptdate DESC, h.receiptno DESC, d.lineno LIMIT %s OFFSET %s",
+                       (*key_params, page_size, (page - 1) * page_size))
+        keys = [(row[0], int(row[1])) for row in cursor.fetchall()]
+        items = []
+        if keys:
+            cursor.execute(
+                _lines_sql("h.companyid = %s AND h.receiptno = ANY(%s::varchar[])"   # 전표번호로 먼저 좁혀야 이 쪽 줄만 읽는다
+                           " AND (h.receiptno, d.lineno) IN (SELECT * FROM unnest(%s::varchar[], %s::integer[]))"),
+                (companyid, companyid, [k[0] for k in keys], [k[0] for k in keys], [k[1] for k in keys]),
+            )
+            found = {(row["receiptno"], int(row["lineno"])): row for row in (_row_dict(cursor, r) for r in cursor.fetchall())}
+            items = [_finish_line(found[key]) for key in keys if key in found]
+    return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 def list_originals(companyid: str, page: int, page_size: int, q: str = "", date_from: date | None = None,
@@ -434,14 +512,16 @@ def current_units(cursor, companyid: str) -> dict:
 def delete_return(companyid: str, receiptno: str, actor: str | None = None) -> int:
     with _connect() as connection, connection.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))", (f"stand-stock:{companyid}",))
-        cursor.execute(
-            "SELECT receptdate, orgreceiptno FROM inboundreturn01t WHERE companyid = %s AND receiptno = %s FOR UPDATE",
-            (companyid, receiptno),
-        )
+        # 잠금 순서는 저장과 같게: 월마감 확인 → 반품 머리 행 (반품일은 바뀌지 않으므로 먼저 읽어도 같다)
+        cursor.execute("SELECT receptdate, orgreceiptno FROM inboundreturn01t WHERE companyid = %s AND receiptno = %s",
+                       (companyid, receiptno))
         row = cursor.fetchone()
         if not row:
             return 0
         month_close_module.ensure_open(cursor, companyid, [row[0]], "삭제")
+        cursor.execute("SELECT 1 FROM inboundreturn01t WHERE companyid = %s AND receiptno = %s FOR UPDATE", (companyid, receiptno))
+        if not cursor.fetchone():
+            return 0
         cursor.execute(
             """SELECT lineno, stocksourcetype, stocksourceno, stocksourceline FROM inboundreturn02t
                WHERE companyid = %s AND receiptno = %s ORDER BY lineno""",

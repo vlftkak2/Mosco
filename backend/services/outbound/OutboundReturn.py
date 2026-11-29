@@ -15,6 +15,7 @@ from decimal import Decimal
 
 import db as _shared_db
 import idempotency
+import report_cache
 from psycopg2.extras import execute_values
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -23,6 +24,7 @@ from services.closing import MonthClose as month_close_module
 from services.control import reservation as reservation_module
 from services.inventory import return_stock as rs
 from services.inventory import stock_cost as stock_cost_module
+from services.taxinvoice import guard as tax_invoice_guard
 
 logger = logging.getLogger(__name__)
 _connect = _shared_db.connect
@@ -98,40 +100,93 @@ def ensure_no_returns(cursor, companyid: str, receiptno: str, action: str) -> No
         raise ValueError(f"이 매출전표의 매출반품 승인 대기 요청({requestno})이 있어 {action}할 수 없습니다.")
 
 
+def _lines_sql(where_sql: str) -> str:
+    """원 매출 줄 + 이미 반품한 양. 파라미터: where_sql 의 값.
+    pending_request = 원 매출의 승인 대기 요청 (있으면 그 전표 줄 전부 반품 불가),
+    returnable_ok = _finish_line 이 막지 않는 줄과 같은 조건 (줄 선택 창의 '반품 가능만' 조회)."""
+    return f"""SELECT h.receiptno, h.receptdate, h.customcode, h.customname,
+               d.lineno, d.stocksourcetype, d.stocksourceno, d.stocksourceline,
+               d.itemcode, d.itemname, d.productname, d.materialname, d.surfacename, d.myrtle,
+               d.thickness, d.width, d.length, d.qty, d.qtyunit, d.weight, d.adjweight, d.unit, d.unitprice,
+               d.supplyamt, d.vat, d.unitamt, d.warehousecode, d.warehousecodename,
+               s.sourceno IS NULL AS lot_missing,
+               COALESCE(r.qty, 0) AS returned_qty, COALESCE(r.weight, 0) AS returned_weight,
+               COALESCE(r.supplyamt, 0) AS returned_supply, COALESCE(r.vat, 0) AS returned_vat,
+               pq.requestno AS pending_request,
+               (s.sourceno IS NOT NULL AND pq.requestno IS NULL
+                AND (d.qty - COALESCE(r.qty, 0) > 0 OR d.weight - COALESCE(r.weight, 0) > 0)) AS returnable_ok
+        FROM Outbound01t h
+        JOIN Outbound02t d ON d.companyid = h.companyid AND d.receiptno = h.receiptno
+        LEFT JOIN CurrentStock01t s ON s.companyid = d.companyid AND s.sourcetype = d.stocksourcetype
+                                   AND s.sourceno = d.stocksourceno AND s.sourceline = d.stocksourceline
+        LEFT JOIN LATERAL (SELECT SUM(x.qty) AS qty, SUM(x.weight) AS weight, SUM(x.supplyamt) AS supplyamt, SUM(x.vat) AS vat
+                           FROM outboundreturn02t x
+                           WHERE x.companyid = d.companyid AND x.orgreceiptno = d.receiptno AND x.orglineno = d.lineno) r ON TRUE
+        LEFT JOIN LATERAL (SELECT q.requestno FROM approval_request01t q
+                           WHERE q.companyid = h.companyid AND q.target = 'OUTBOUND' AND q.ref_no = h.receiptno
+                             AND q.status IN ('PENDING', 'PROCESSING') LIMIT 1) pq ON TRUE
+        WHERE {where_sql}"""
+
+
+def _finish_line(line: dict) -> dict:
+    left_qty = rs.dec(line["qty"]) - rs.dec(line["returned_qty"])
+    left_weight = rs.dec(line["weight"]) - rs.dec(line["returned_weight"])
+    if line["lot_missing"]:
+        line["block_reason"] = "원래 재고 없음"
+    elif line.get("pending_request"):
+        line["block_reason"] = f"원 매출 승인 대기 ({line['pending_request']})"
+    elif left_qty <= 0 and left_weight <= 0:
+        line["block_reason"] = "전량 반품됨"
+    else:
+        line["block_reason"] = None
+    ok = line["block_reason"] is None
+    line["returnable_qty"] = left_qty if ok else ZERO
+    line["returnable_weight"] = left_weight if ok else ZERO
+    return line
+
+
 def _org_lines(cursor, companyid: str, receiptno: str) -> list[dict]:
     """원 매출전표 줄 + 이미 반품한 양 · 반품 가능 수량/중량."""
-    cursor.execute(
-        """SELECT d.lineno, d.stocksourcetype, d.stocksourceno, d.stocksourceline,
-                  d.itemcode, d.itemname, d.productname, d.materialname, d.surfacename, d.myrtle,
-                  d.thickness, d.width, d.length, d.qty, d.qtyunit, d.weight, d.adjweight, d.unit, d.unitprice,
-                  d.supplyamt, d.vat, d.unitamt, d.warehousecode, d.warehousecodename,
-                  s.sourceno IS NULL AS lot_missing,
-                  COALESCE(r.qty, 0) AS returned_qty, COALESCE(r.weight, 0) AS returned_weight,
-                  COALESCE(r.supplyamt, 0) AS returned_supply, COALESCE(r.vat, 0) AS returned_vat
-           FROM Outbound02t d
-           LEFT JOIN CurrentStock01t s ON s.companyid = d.companyid AND s.sourcetype = d.stocksourcetype
-                                      AND s.sourceno = d.stocksourceno AND s.sourceline = d.stocksourceline
-           LEFT JOIN LATERAL (SELECT SUM(x.qty) AS qty, SUM(x.weight) AS weight, SUM(x.supplyamt) AS supplyamt, SUM(x.vat) AS vat
-                              FROM outboundreturn02t x
-                              WHERE x.companyid = d.companyid AND x.orgreceiptno = d.receiptno AND x.orglineno = d.lineno) r ON TRUE
-           WHERE d.companyid = %s AND d.receiptno = %s
-           ORDER BY d.lineno""",
-        (companyid, receiptno),
-    )
-    lines = [_row_dict(cursor, row) for row in cursor.fetchall()]
-    for line in lines:
-        left_qty = rs.dec(line["qty"]) - rs.dec(line["returned_qty"])
-        left_weight = rs.dec(line["weight"]) - rs.dec(line["returned_weight"])
-        if line["lot_missing"]:
-            line["block_reason"] = "원래 재고 없음"
-        elif left_qty <= 0 and left_weight <= 0:
-            line["block_reason"] = "전량 반품됨"
-        else:
-            line["block_reason"] = None
-        ok = line["block_reason"] is None
-        line["returnable_qty"] = left_qty if ok else ZERO
-        line["returnable_weight"] = left_weight if ok else ZERO
-    return lines
+    cursor.execute(_lines_sql("h.companyid = %s AND h.receiptno = %s") + " ORDER BY d.lineno", (companyid, receiptno))
+    return [_finish_line(_row_dict(cursor, row)) for row in cursor.fetchall()]
+
+
+def list_original_lines(companyid: str, page: int, page_size: int, filters: dict, only_returnable: bool = True) -> dict:
+    """원전표 줄 선택 창 (매출 재고 선택처럼 줄을 펼쳐서): 매출 줄 + 반품 가능 양 · 불가 사유.
+    ① 이 쪽의 줄 번호만 고르고(전체 건수는 캐시) ② 그 줄만 _lines_sql 로 자세히 읽는다.
+    '반품 가능' 조건 = _lines_sql 의 returnable_ok = _finish_line 이 막지 않는 줄 (같은 규칙)."""
+    where, params = rs.line_filters(filters)
+    where_sql = " AND ".join(["h.companyid = %s", *where])
+    # 빠르게: 반품한 적 없는 줄은 매출 줄 숫자를 읽지 않고 통과 (색인만으로 판단). 원래 재고가 없어진 줄(사실상 없음)은
+    # 여기서 거르지 않고 화면에서 _finish_line 이 '원래 재고 없음'으로 막는다 — 저장도 서버가 다시 막는다.
+    returnable = """(NOT EXISTS (SELECT 1 FROM approval_request01t q WHERE q.companyid = h.companyid AND q.target = 'OUTBOUND'
+                            AND q.ref_no = h.receiptno AND q.status IN ('PENDING', 'PROCESSING'))
+        AND (NOT EXISTS (SELECT 1 FROM outboundreturn02t x
+                         WHERE x.companyid = d.companyid AND x.orgreceiptno = d.receiptno AND x.orglineno = d.lineno)
+             OR EXISTS (SELECT 1 FROM (SELECT COALESCE(SUM(x.qty), 0) AS qty, COALESCE(SUM(x.weight), 0) AS weight
+                                       FROM outboundreturn02t x
+                                       WHERE x.companyid = d.companyid AND x.orgreceiptno = d.receiptno AND x.orglineno = d.lineno) r
+                        WHERE d.qty - r.qty > 0 OR d.weight - r.weight > 0)))"""
+    body = f"""FROM Outbound01t h
+        JOIN Outbound02t d ON d.companyid = h.companyid AND d.receiptno = h.receiptno
+        WHERE {where_sql} AND (%s = FALSE OR {returnable})"""
+    key_params = (companyid, *params, bool(only_returnable))
+    total = report_cache.count_rows(companyid, "SELECT COUNT(*) " + body, key_params)
+    with _connect() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT h.receiptno, d.lineno " + body
+                       + " ORDER BY h.receptdate DESC, h.receiptno DESC, d.lineno LIMIT %s OFFSET %s",
+                       (*key_params, page_size, (page - 1) * page_size))
+        keys = [(row[0], int(row[1])) for row in cursor.fetchall()]
+        items = []
+        if keys:
+            cursor.execute(
+                _lines_sql("h.companyid = %s AND h.receiptno = ANY(%s::varchar[])"   # 전표번호로 먼저 좁혀야 이 쪽 줄만 읽는다
+                          " AND (h.receiptno, d.lineno) IN (SELECT * FROM unnest(%s::varchar[], %s::integer[]))"),
+                (companyid, [k[0] for k in keys], [k[0] for k in keys], [k[1] for k in keys]),
+            )
+            found = {(row["receiptno"], int(row["lineno"])): row for row in (_row_dict(cursor, r) for r in cursor.fetchall())}
+            items = [_finish_line(found[key]) for key in keys if key in found]
+    return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 def list_originals(companyid: str, page: int, page_size: int, q: str = "", date_from: date | None = None,
@@ -261,7 +316,7 @@ def get_return(companyid: str, receiptno: str) -> dict | None:
             return None
         header = _row_dict(cursor, row)
         cursor.execute(
-            """SELECT x.lineno, x.orglineno, x.stocksourceno, x.stocksourceline, x.itemcode, x.itemname, x.productname,
+            """SELECT x.lineno, x.orglineno, x.stocksourcetype, x.stocksourceno, x.stocksourceline, x.itemcode, x.itemname, x.productname,
                       x.materialname, x.surfacename, x.myrtle, x.thickness, x.width, x.length, x.qty, x.qtyunit, x.weight,
                       x.unit, x.unitprice, x.supplyamt, x.vat, x.unitamt, x.warehousecodename, x.description,
                       i.costamt, i.expamt, i.feeamt, s.qty AS lot_qty, s.weight AS lot_weight
@@ -276,6 +331,40 @@ def get_return(companyid: str, receiptno: str) -> dict | None:
         header["items"] = [_row_dict(cursor, row) for row in cursor.fetchall()]
         header.update(_edit_state(cursor, companyid, receiptno, header))
     return header
+
+
+def _reused_by(cursor, companyid: str, lot_keys, since, exclude: str, limit: int = 3) -> list[str]:
+    """반품으로 되돌린 재고를 그 뒤(반품일 이후)에 다시 쓴 전표번호 (매출 · 가공 · 재고이동) — 삭제 불가 안내에 보여 준다."""
+    keys = sorted({(str(k[0]), str(k[1]), int(k[2])) for k in lot_keys})
+    if not keys:
+        return []
+    cursor.execute(
+        """WITH k(t, n, l) AS (SELECT * FROM unnest(%s::varchar[], %s::varchar[], %s::integer[]))
+           SELECT docno FROM (
+               SELECT h.receiptno AS docno, h.receptdate AS d FROM k
+               JOIN Outbound02t d ON d.companyid = %s AND d.stocksourcetype = k.t AND d.stocksourceno = k.n AND d.stocksourceline = k.l
+               JOIN Outbound01t h ON h.companyid = d.companyid AND h.receiptno = d.receiptno
+               WHERE h.receptdate >= %s AND h.receiptno <> %s
+               UNION
+               SELECT p.processno, p.processdate FROM k
+               JOIN Process02t d ON d.companyid = %s AND d.linetype = 'SOURCE' AND d.stocksourcetype = k.t
+                                AND d.stocksourceno = k.n AND d.stocksourceline = k.l
+               JOIN Process01t p ON p.companyid = d.companyid AND p.processno = d.processno
+               WHERE p.processdate >= %s
+               UNION
+               SELECT h.receiptno, h.receptdate FROM k
+               JOIN inoutmove02t d ON d.companyid = %s AND d.stocksourcetype = k.t AND d.stocksourceno = k.n AND d.stocksourceline = k.l
+               JOIN inoutmove01t h ON h.companyid = d.companyid AND h.receiptno = d.receiptno
+               WHERE h.receptdate >= %s
+           ) used ORDER BY d DESC, docno DESC LIMIT %s""",
+        ([k[0] for k in keys], [k[1] for k in keys], [k[2] for k in keys],
+         companyid, since, exclude, companyid, since, companyid, since, limit),
+    )
+    return [row[0] for row in cursor.fetchall()]
+
+
+def _reused_text(docs: list[str]) -> str:
+    return f" (다시 쓴 전표: {', '.join(docs)})" if docs else ""
 
 
 def _edit_state(cursor, companyid: str, receiptno: str, header: dict) -> dict:
@@ -301,7 +390,10 @@ def _edit_state(cursor, companyid: str, receiptno: str, header: dict) -> dict:
             qty, weight, lot_qty, lot_weight = need.get(key, (ZERO, ZERO, rs.dec(line["lot_qty"]), rs.dec(line["lot_weight"])))
             need[key] = (qty + rs.dec(line["qty"]), weight + rs.dec(line["weight"]), lot_qty, lot_weight)
         if any(qty > lot_qty or weight > lot_weight for qty, weight, lot_qty, lot_weight in need.values()):
-            lock = "되돌린 재고가 다시 매출 · 가공 · 이동되어 삭제할 수 없습니다."
+            lot_keys = [(line.get("stocksourcetype") or "INBOUND", line["stocksourceno"], line["stocksourceline"])
+                        for line in header.get("items") or []]
+            docs = _reused_by(cursor, companyid, lot_keys, header.get("receptdate"), header.get("orgreceiptno") or "")
+            lock = "되돌린 재고가 다시 매출 · 가공 · 이동되어 삭제할 수 없습니다." + _reused_text(docs)
     return {"edit_lock": lock}
 
 
@@ -331,6 +423,8 @@ def save_return(companyid: str, companyname: str, payload: dict, actor: str | No
             if not header:
                 raise ValueError(f"원 매출전표를 찾을 수 없습니다: {orgreceiptno}")
             org_date, customcode, customname, _destination = header
+            # 세금계산서가 나간 매출의 반품은 금액이 달라진다 → 먼저 취소발행 (수정세금계산서)
+            tax_invoice_guard.ensure_not_invoiced(cursor, companyid, orgreceiptno, "반품 등록")
             if receptdate < org_date:
                 raise ValueError(f"반품일은 원 매출일({org_date:%Y-%m-%d})보다 앞설 수 없습니다.")
             # 원 매출에 승인 대기 요청(수정 · 삭제 · 단가)이 있으면 반품하지 않는다
@@ -460,15 +554,22 @@ def return_amount(cursor, companyid: str, receiptno: str) -> Decimal:
 def delete_return(companyid: str, receiptno: str, actor: str | None = None) -> int:
     with _connect() as connection, connection.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))", (f"stand-stock:{companyid}",))
-        cursor.execute(
-            "SELECT receptdate, orgreceiptno FROM outboundreturn01t WHERE companyid = %s AND receiptno = %s FOR UPDATE",
-            (companyid, receiptno),
-        )
+        # 잠금 순서는 저장과 같게: 원 매출 전표 잠금 → 월마감 확인 → 반품 머리 행 (순서가 엇갈리면 월마감 대기와 겹칠 때 교착)
+        cursor.execute("SELECT orgreceiptno FROM outboundreturn01t WHERE companyid = %s AND receiptno = %s", (companyid, receiptno))
+        found = cursor.fetchone()
+        if not found:
+            return 0
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"outbound:{companyid}:{found[0]}",))
+        cursor.execute("SELECT receptdate, orgreceiptno FROM outboundreturn01t WHERE companyid = %s AND receiptno = %s",
+                       (companyid, receiptno))
         row = cursor.fetchone()
         if not row:
             return 0
         month_close_module.ensure_open(cursor, companyid, [row[0]], "삭제")
-        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"outbound:{companyid}:{row[1]}",))
+        cursor.execute("SELECT 1 FROM outboundreturn01t WHERE companyid = %s AND receiptno = %s FOR UPDATE", (companyid, receiptno))
+        if not cursor.fetchone():
+            return 0
+        tax_invoice_guard.ensure_not_invoiced(cursor, companyid, row[1], "반품 삭제")
         cursor.execute(
             """SELECT lineno, stocksourcetype, stocksourceno, stocksourceline FROM outboundreturn02t
                WHERE companyid = %s AND receiptno = %s ORDER BY lineno""",
@@ -489,7 +590,9 @@ def delete_return(companyid: str, receiptno: str, actor: str | None = None) -> i
         for key, (qty, weight, cost, exp, fee) in need.items():
             lot = lots.get(key)
             if not lot or qty > rs.dec(lot["qty"]) or weight > rs.dec(lot["weight"]):
-                raise ValueError(f"되돌린 재고({key[1]} / {key[2]})가 다시 매출 · 가공 · 이동되어 매출반품을 삭제할 수 없습니다.")
+                docs = _reused_by(cursor, companyid, [key], row[0], row[1])
+                raise ValueError(f"되돌린 재고({key[1]} / {key[2]})가 다시 매출 · 가공 · 이동되어 매출반품을 삭제할 수 없습니다."
+                                 + _reused_text(docs))
             rs.ensure_whole_or_part(f"재고 {key[1]} / {key[2]}", qty, weight, lot["qty"], lot["weight"])
             if weight == rs.dec(lot["weight"]) and (cost != rs.dec(lot["costamt"]) or exp != rs.dec(lot["expamt"])
                                                     or fee != rs.dec(lot["feeamt"])):

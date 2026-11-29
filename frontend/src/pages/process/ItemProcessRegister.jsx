@@ -1376,8 +1376,21 @@ export default function ItemProcessRegister() {
     return () => pageLayout.registerPageRibbon(null);
   }, [pageLayout, ribbonHandlers, ribbonState]);
 
-  const customerData = useMemo(() => options.customers.map((x) => ({ value: x.code, label: x.name })), [options.customers]);
-  const warehouseData = useMemo(() => options.warehouses.map((x) => ({ value: x.code, label: x.name })), [options.warehouses]);
+  // 목록에는 사용 중인 것만 오므로, 저장된 전표의 가공처·창고가 사용중지되면 현재 값을 앞에 끼워 빈칸 대신 보여 준다
+  const customerData = useMemo(() => {
+    const data = options.customers.map((x) => ({ value: x.code, label: x.name }));
+    if (header.customcode && !data.some((x) => x.value === header.customcode)) {
+      data.unshift({ value: header.customcode, label: `${header.customname || header.customcode} (사용중지)` });
+    }
+    return data;
+  }, [options.customers, header.customcode, header.customname]);
+  const warehouseData = useMemo(() => {
+    const data = options.warehouses.map((x) => ({ value: x.code, label: x.name }));
+    if (header.warehousecode && !data.some((x) => x.value === header.warehousecode)) {
+      data.unshift({ value: header.warehousecode, label: `${header.warehousecodename || header.warehousecode} (사용중지)` });
+    }
+    return data;
+  }, [options.warehouses, header.warehousecode, header.warehousecodename]);
   const existingKeys = new Set(sources.map((x) => sourceKey(x.stock)));
   const documentTableWidth = Math.max(1000, DOCUMENT_COLUMNS.reduce((sum, column) => sum + (documentColumnWidths[column.key] ?? column.width), 0));
   const detailTableWidth = Math.max(1320, DETAIL_COLUMNS.reduce((sum, column) => sum + (detailColumnWidths[column.key] ?? column.width), 0));
@@ -1459,8 +1472,8 @@ export default function ItemProcessRegister() {
     <Box className={classes.headerGrid}>
             <ErpDateInput label="가공일자" disabled={readOnly} value={header.processdate} onChange={(e) => { const { value: nextValue } = e.currentTarget; setHeader((h) => ({ ...h, processdate: nextValue })); }} />
             <LazySelect ref={customerRef} label="가공처" searchable autoSelectOnBlur disabled={readOnly} data={customerData}
-              dropdownOpened={customerDropdownOpen} onDropdownOpen={() => { if (!suppressCustomerDropdownRef.current) setCustomerDropdownOpen(true); }} onDropdownClose={() => setCustomerDropdownOpen(false)} value={header.customcode || null} onChange={(value) => { const item = options.customers.find((x) => x.code === value); setHeader((h) => ({ ...h, customcode: value || '', customname: item?.name || '' })); }} />
-            <LazySelect label="입고창고" searchable autoSelectOnBlur disabled={readOnly || hasSources} data={warehouseData} value={header.warehousecode || null} onChange={(value) => { const item = options.warehouses.find((x) => x.code === value); setHeader((h) => ({ ...h, warehousecode: value || '', warehousecodename: item?.name || '' })); }} />
+              dropdownOpened={customerDropdownOpen} onDropdownOpen={() => { if (!suppressCustomerDropdownRef.current) setCustomerDropdownOpen(true); }} onDropdownClose={() => setCustomerDropdownOpen(false)} value={header.customcode || null} onChange={(value) => { const item = options.customers.find((x) => x.code === value); setHeader((h) => ({ ...h, customcode: value || '', customname: item?.name || (value && value === h.customcode ? h.customname : '') })); }} />
+            <LazySelect label="입고창고" searchable autoSelectOnBlur disabled={readOnly || hasSources} data={warehouseData} value={header.warehousecode || null} onChange={(value) => { const item = options.warehouses.find((x) => x.code === value); setHeader((h) => ({ ...h, warehousecode: value || '', warehousecodename: item?.name || (value && value === h.warehousecode ? h.warehousecodename : '') })); }} />
             <TextInput label="담당자" disabled={readOnly} value={header.manager} onChange={(e) => { const { value: nextValue } = e.currentTarget; setHeader((h) => ({ ...h, manager: nextValue })); }} />
             <TextInput label="비고" disabled={readOnly} value={header.description} onChange={(e) => { const { value: nextValue } = e.currentTarget; setHeader((h) => ({ ...h, description: nextValue })); }} />
           </Box>

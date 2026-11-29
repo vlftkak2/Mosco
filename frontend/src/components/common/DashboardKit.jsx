@@ -159,7 +159,7 @@ export function CustomerPicker({ picker, onPick, onClear, onEnter, label = '거�
       {items.length ? items.map((item, index) => <button key={item.ckey} type="button" role="option" aria-selected={index === active}
         className={`${classes.customerOption} ${index === active ? classes.customerOptionActive : ''}`}
         onMouseDown={(event) => event.preventDefault()} onMouseEnter={() => setActive(index)} onClick={() => pick(item)}>
-        <span className={classes.customerOptionName}>{highlight(item.customname, keyword)}</span>
+        <span className={classes.customerOptionName}>{highlight(item.customname, keyword)}{item.useyn === 'N' ? ' (사용중지)' : ''}</span>
         <span className={classes.customerOptionCode}>{highlight(item.customcode, keyword)}</span>
       </button>) : <div className={classes.customerNone}>{busy ? '찾는 중…' : '일치하는 거래처가 없습니다'}</div>}
     </div> : null}

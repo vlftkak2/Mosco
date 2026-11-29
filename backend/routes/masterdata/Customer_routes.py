@@ -6,6 +6,7 @@ from typing import List
 from services.masterdata import Customer as customer_module
 import security as security_module
 from services.control import Approval as approval_module
+from services.receiptpayment import CustomerLedger as ledger_module
 
 router = APIRouter(
     prefix="/api",
@@ -149,6 +150,18 @@ def get_customers(
         raise HTTPException(status_code=404, detail=result["error"])
         
     return result
+
+
+@router.get("/customer-balance")
+def get_customer_balance(
+    customercode: str = Query(..., min_length=1, max_length=100),
+    user: dict = Depends(require_customer_master),
+):
+    """거래처 사용중지 전 경고용: 현재 미수 · 미지급 잔액 (읽기 전용, 로그인 회사 거래처만)."""
+    try:
+        return {"success": True, **ledger_module.customer_balance(user["companyid"], customercode)}
+    except Exception as error:
+        raise HTTPException(status_code=500, detail="거래처 잔액을 조회하지 못했습니다.") from error
 
 
 @router.get("/export")

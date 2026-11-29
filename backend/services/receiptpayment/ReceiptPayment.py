@@ -730,7 +730,7 @@ def search_customers(companyid: str, query: str, limit: int = 30):
         cursor.execute(
             """SELECT customercode AS customcode, customername AS customname
                FROM customer01t
-               WHERE companyid = %s AND useyn = 'Y'
+               WHERE companyid = %s AND UPPER(BTRIM(COALESCE(useyn, 'N'))) = 'Y'
                  AND (%s = '' OR customercode ILIKE %s OR customername ILIKE %s)
                ORDER BY customername, customercode
                LIMIT %s""",

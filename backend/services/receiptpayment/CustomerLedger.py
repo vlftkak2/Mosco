@@ -950,14 +950,44 @@ def search_customers(companyid: str, keyword: str, limit: int = 10) -> list[dict
     escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     with _connect() as connection, connection.cursor() as cursor:
         cursor.execute(
-            """SELECT customercode, customername
+            # 사용중지 거래처도 지난 자료 조회용으로 찾되, 사용 중인 거래처 뒤에 둔다
+            """SELECT customercode, customername,
+                      CASE WHEN UPPER(BTRIM(COALESCE(useyn, 'N'))) = 'Y' THEN 'Y' ELSE 'N' END AS useyn
                FROM customer01t
                WHERE companyid = %(companyid)s AND (customername ILIKE %(like)s OR customercode ILIKE %(like)s)
-               ORDER BY (customername = %(text)s) DESC, (customername ILIKE %(prefix)s) DESC, customername, customercode
+               ORDER BY (UPPER(BTRIM(COALESCE(useyn, 'N'))) = 'Y') DESC,
+                        (customername = %(text)s) DESC, (customername ILIKE %(prefix)s) DESC, customername, customercode
                LIMIT %(limit)s""",
             {"companyid": companyid, "like": f"%{escaped}%", "prefix": f"{escaped}%", "text": text, "limit": limit},
         )
-        return [{"ckey": code, "customcode": code, "customname": name or ""} for code, name in cursor.fetchall()]
+        return [{"ckey": code, "customcode": code, "customname": name or "", "useyn": useyn}
+                for code, name, useyn in cursor.fetchall()]
+
+
+def customer_balance(companyid: str, customercode: str, with_vat: bool = False) -> dict:
+    """거래처 한 곳의 현재 미수 · 미지급 잔액 (거래처원장 기말 잔액과 같은 계산, 날짜 제한 없이 지금까지 저장된 전표 전부).
+    거래처관리에서 사용중지로 바꿀 때 남은 잔액을 경고하는 용도 (읽기 전용). 기본 = 공급가 기준 (거래처원장 화면 기본값과 같음)."""
+    code = str(customercode or "").strip()
+    if not code:
+        return {"customercode": "", "receivable": ZERO, "payable": ZERO}
+    with _connect() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT ledgerstartdate FROM company01t WHERE companyid = %s", (companyid,))
+        row = cursor.fetchone()
+        params = {"companyid": companyid, "with_vat": bool(with_vat), "ckey": code, "start": row[0] if row else None}
+        cursor.execute(
+            _entries_for_customer(code) + """,
+            moves AS (
+                SELECT COALESCE(SUM(sales - receipt), 0) AS recv, COALESCE(SUM(purchase - payment), 0) AS pay
+                FROM entries
+                WHERE ckey = %(ckey)s AND (%(start)s::date IS NULL OR entrydate >= %(start)s::date)
+            )
+            SELECT COALESCE(c.openingreceivable, 0) + m.recv, COALESCE(c.openingpayable, 0) + m.pay
+            FROM moves m
+            LEFT JOIN customer01t c ON c.companyid = %(companyid)s AND c.customercode = %(ckey)s""",
+            params,
+        )
+        receivable, payable = cursor.fetchone()
+    return {"customercode": code, "receivable": _num(receivable), "payable": _num(payable)}
 
 
 def receivable_balance(cursor, companyid: str, customercode: str, exclude_docno: str | None = None) -> Decimal:

@@ -288,15 +288,19 @@ def save_transfer(companyid: str, companyname: str, payload: dict, actor: str | 
             cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"stand-stock:{companyid}",))
             month_close_module.ensure_open(cursor, companyid, [payload["receptdate"]], "등록")
             codes = [payload["fromwarehousecode"], payload["towarehousecode"]]
+            # 출발 창고는 재고가 지금 있는 창고이므로 사용중지여도 내보낼 수 있다 (창고 코드로 존재만 확인) · 도착 창고는 사용 중이어야 한다
             cursor.execute(
-                """SELECT code, code_name FROM CodeMaster01t
-                   WHERE companyid = %s AND groupcode = 'WAREHOUSE'
-                     AND UPPER(BTRIM(use_yn)) = 'Y' AND code = ANY(%s)""",
+                """SELECT code, code_name, UPPER(BTRIM(COALESCE(use_yn, ''))) = 'Y' FROM CodeMaster01t
+                   WHERE companyid = %s AND groupcode = 'WAREHOUSE' AND code = ANY(%s)""",
                 (companyid, codes),
             )
-            warehouse_names = {str(code).strip(): str(name or code).strip() for code, name in cursor.fetchall()}
-            if len(warehouse_names) != 2:
-                raise ValueError("출발 창고와 도착 창고를 현재 회사의 사용 중인 창고에서 선택해 주세요.")
+            warehouse_rows = cursor.fetchall()
+            warehouse_names = {str(code).strip(): str(name or code).strip() for code, name, _ in warehouse_rows}
+            active_warehouses = {str(code).strip() for code, _, active in warehouse_rows if active}
+            if payload["fromwarehousecode"] not in warehouse_names:
+                raise ValueError("출발 창고를 현재 회사의 창고에서 선택해 주세요.")
+            if payload["towarehousecode"] not in active_warehouses:
+                raise ValueError("도착 창고를 현재 회사의 사용 중인 창고에서 선택해 주세요.")
             cursor.execute(
                 """SELECT code, code_name FROM CodeMaster01t
                    WHERE companyid = %s AND groupcode = 'PRICE_UNIT'""",

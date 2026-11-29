@@ -193,19 +193,20 @@ def list_inbound_details(
     rows_sql = _rows_sql(include_sales_cost, include_process_cost)
     with inbound_register_module._connect() as connection, connection.cursor() as cursor:
         receipt_count = detail_count = total_qty = total_weight = total_amount = None
+        return_count = None
         if with_summary:
             # 요약(전표 수·행 수·합계)은 조회조건이 바뀔 때만 계산한다 (쪽 넘김 때는 화면이 이전 값을 그대로 씀).
             # 전표별로 먼저 묶어(해시 집계) 전표 수를 센다 → COUNT(DISTINCT) 정렬보다 가볍다.
             cursor.execute(
                 f"""SELECT COUNT(*), COALESCE(SUM(g.n), 0), COALESCE(SUM(g.qty), 0), COALESCE(SUM(g.weight), 0),
-                           COALESCE(SUM(g.amount), 0)
+                           COALESCE(SUM(g.amount), 0), COUNT(*) FILTER (WHERE g.is_return)
                     FROM (SELECT r.receiptno, COUNT(*) AS n, SUM(r.qty) AS qty, SUM(r.weight) AS weight,
-                                 SUM(r.unitamt) AS amount
+                                 SUM(r.unitamt) AS amount, BOOL_OR(r.kind = 'RETURN') AS is_return
                           FROM ({rows_sql}) AS r WHERE {where_sql}
                           GROUP BY r.receiptno) AS g""",
                 params,
             )
-            receipt_count, detail_count, total_qty, total_weight, total_amount = cursor.fetchone()
+            receipt_count, detail_count, total_qty, total_weight, total_amount, return_count = cursor.fetchone()
         cursor.execute(
             f"""SELECT r.kind, r.lineno, {_SELECT_SQL}
                 FROM (SELECT r.* FROM ({rows_sql}) AS r WHERE {where_sql}
@@ -223,6 +224,7 @@ def list_inbound_details(
         "page_size": page_size,
         "summary": None if not with_summary else {
             "receipt_count": receipt_count,
+            "return_count": return_count,   # 그중 매입반품 전표 수 (수량 · 중량 · 금액은 반품을 뺀 값)
             "detail_count": detail_count,
             "total_qty": total_qty,
             "total_weight": total_weight,

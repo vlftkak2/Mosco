@@ -261,19 +261,20 @@ def list_outbound_details(
     with outbound_register_module._connect() as connection, connection.cursor() as cursor:
         # 수량·중량은 매출 행만(기타비용 행은 비어 있음). 합계금액 = 매출 + 기타비용 '아니오' ('예'는 비용(-) 칸이라 제외)
         receipt_count = detail_count = total_qty = total_weight = total_amount = total_cost = None
+        return_count = None
         if with_summary:
             # 요약(전표 수·행 수·합계)은 조회조건이 바뀔 때만 계산한다 (쪽 넘김 때는 화면이 이전 값을 그대로 씀).
             # 전표별로 먼저 묶어(해시 집계) 전표 수를 센다 → COUNT(DISTINCT) 정렬보다 가볍다.
             cursor.execute(
                 f"""SELECT COUNT(*), COALESCE(SUM(g.n), 0), COALESCE(SUM(g.qty), 0), COALESCE(SUM(g.weight), 0),
-                           COALESCE(SUM(g.amount), 0), COALESCE(SUM(g.cost), 0)
+                           COALESCE(SUM(g.amount), 0), COALESCE(SUM(g.cost), 0), COUNT(*) FILTER (WHERE g.is_return)
                     FROM (SELECT r.receiptno, COUNT(*) AS n, SUM(r.qty) AS qty, SUM(r.totalweight) AS weight,
-                                 SUM(r.unitamt) AS amount, SUM(r.costamt) AS cost
+                                 SUM(r.unitamt) AS amount, SUM(r.costamt) AS cost, BOOL_OR(r.kind = 'RETURN') AS is_return
                           FROM ({_ROWS_SQL}) AS r WHERE {where_sql}
                           GROUP BY r.receiptno) AS g""",
                 params,
             )
-            receipt_count, detail_count, total_qty, total_weight, total_amount, total_cost = cursor.fetchone()
+            receipt_count, detail_count, total_qty, total_weight, total_amount, total_cost, return_count = cursor.fetchone()
         only_period = not any(str(value or "").strip() for value in (
             receiptno, customcode, customname, itemcode, itemname, customer, warehouse, iteminfo, thickness, width, length))
         if only_period:
@@ -296,6 +297,7 @@ def list_outbound_details(
         "page_size": page_size,
         "summary": None if not with_summary else {
             "receipt_count": receipt_count,
+            "return_count": return_count,   # 그중 매출반품 전표 수 (수량 · 중량 · 금액은 반품을 뺀 값)
             "detail_count": detail_count,
             "total_qty": total_qty,
             "total_weight": total_weight,  # 총중량 합계

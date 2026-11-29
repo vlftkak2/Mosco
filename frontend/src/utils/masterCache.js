@@ -31,6 +31,15 @@ export function loadMaster(key, loader) {
 export function invalidateMaster(prefix = '') {
   const start = fullKey(prefix);
   [...store.keys()].forEach((key) => { if (key.startsWith(start)) store.delete(key); });
+  // 이 캐시 밖에서 따로 들고 있는 목록(예: AI 품명 조회의 강종·표면 5분 캐시)도 함께 비운다
+  invalidateListeners.forEach((listener) => { try { listener(prefix); } catch { /* 무시 */ } });
+}
+
+// 별도 캐시를 둔 모듈이 invalidateMaster 때 같이 비워지도록 등록한다 (prefix 를 받아 비울지 정한다)
+const invalidateListeners = new Set();
+export function onMasterInvalidate(listener) {
+  invalidateListeners.add(listener);
+  return () => invalidateListeners.delete(listener);
 }
 
 // 쪽으로 나뉜 목록 전체: 첫 쪽에서 전체 건수를 보고 나머지 쪽은 한꺼번에(병렬) 받는다

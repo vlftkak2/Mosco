@@ -513,12 +513,14 @@ def update_stand_prices(companyid: str, items: list[dict], actor: str | None = N
         # 가공품에는 옛 원가가, 기초재고에는 새 원가가 남는 일을 막는다.
         cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"stand-stock:{companyid}",))
         cursor.execute(
-            "SELECT lineno, qty, length, weight, standdate FROM StandStock01t WHERE companyid = %s AND lineno = ANY(%s) FOR UPDATE",
+            "SELECT lineno, qty, length, weight, standdate, unit FROM StandStock01t WHERE companyid = %s AND lineno = ANY(%s) FOR UPDATE",
             (companyid, linenos),
         )
         fetched = cursor.fetchall()
         month_close_module.ensure_open(cursor, companyid, [row[4] for row in fetched], "수정")
         stock_values = {row[0]: row[1:4] for row in fetched}
+        # 행에 원래 저장된 단가기준은 지금 사용중지여도 그대로 둘 수 있다 (바뀐 값은 사용 중이어야 함)
+        original_units = {row[0]: str(row[5] or "").strip() for row in fetched}
         found = set(stock_values)
         missing = sorted(set(linenos) - found)
         if missing:
@@ -527,14 +529,19 @@ def update_stand_prices(companyid: str, items: list[dict], actor: str | None = N
         price_units = list(dict.fromkeys(item["unit"] for item in items if item["unit"]))
         if price_units:
             cursor.execute(
-                """SELECT code, code_name FROM CodeMaster01t
-                   WHERE companyid = %s AND groupcode = 'PRICE_UNIT'
-                     AND UPPER(BTRIM(use_yn)) = 'Y' AND code = ANY(%s)""",
+                """SELECT code, code_name, UPPER(BTRIM(COALESCE(use_yn, ''))) = 'Y' FROM CodeMaster01t
+                   WHERE companyid = %s AND groupcode = 'PRICE_UNIT' AND code = ANY(%s)""",
                 (companyid, price_units),
             )
-            active_price_units = {str(code).strip(): str(name or "").strip() for code, name in cursor.fetchall()}
-            valid_units = set(active_price_units)
-            invalid_units = [unit for unit in price_units if unit not in valid_units]
+            unit_rows = cursor.fetchall()
+            active_price_units = {str(code).strip(): str(name or "").strip() for code, name, _ in unit_rows}
+            active_codes = {str(code).strip() for code, _, active in unit_rows if active}
+            invalid_units = list(dict.fromkeys(
+                item["unit"] for item in items
+                if item["unit"] and item["unit"] not in active_price_units
+                or (item["unit"] and item["unit"] not in active_codes
+                    and item["unit"] != original_units.get(item["lineno"]))
+            ))
             if invalid_units:
                 raise ValueError("단가기준 코드가 없거나 사용중지 상태입니다: " + ", ".join(invalid_units[:5]))
         else:

@@ -1,7 +1,7 @@
-// 결재양식관리 (메뉴: EAPPROVAL_FORM) — 양식 사용 여부 · 양식별 기본 결재선(고정) · 직원별 연차 발생 일수
+// 결재설정 · 휴가설정 (메뉴: EAPPROVAL_FORM) — 양식 사용 여부 · 양식별 기본 결재선(고정) · 휴가 시간 · 직원별 연차 발생 일수
+// 양식 추가 · 입력칸 수정은 양식관리 화면 (EApprovalFormManage.jsx)
 // 서버: backend/services/eapproval/EApproval.py (admin_settings · save_admin)
 import { memo, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
-import CustomFormEditor from './CustomFormEditor';
 import axios from 'axios';
 import { Box, Group, Loader, Modal, NumberInput, Pagination, Paper, Select, Switch, Text, TextInput, Textarea } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
@@ -307,7 +307,6 @@ export default function EApprovalForm({ screen = 'approval' }) {
   const [year, setYear] = useState(THIS_YEAR);
   const [data, setData] = useState(null);
   const [saving, setSaving] = useState(false);
-  const [editor, setEditor] = useState(null);   // 양식 추가 · 수정 창: { form } (form 이 없으면 새 양식)
   const load = useCallback(async (targetYear) => {
     try {
       const { data: result } = await axios.get('/api/eapproval/admin', { ...authConfig(), params: { year: targetYear } });
@@ -316,16 +315,6 @@ export default function EApprovalForm({ screen = 'approval' }) {
       notifications.show({ title: '설정 조회 실패', message: errorText(error), color: 'red' });
     }
   }, []);
-  // 양식 추가 · 수정 · 삭제 뒤: 양식 목록만 새로 (아직 저장하지 않은 다른 양식의 사용 여부 · 결재선은 그대로)
-  const refreshForms = useCallback(async () => {
-    try {
-      const { data: result } = await axios.get('/api/eapproval/admin', { ...authConfig(), params: { year } });
-      setData((current) => ({ ...result, users: current?.users || result.users, leave_times: current?.leave_times || result.leave_times,
-        forms: result.forms.map((f) => { const mine = current?.forms.find((x) => x.formcode === f.formcode); return mine ? { ...f, useyn: mine.useyn, line: mine.line } : f; }) }));
-    } catch (error) {
-      notifications.show({ title: '설정 조회 실패', message: errorText(error), color: 'red' });
-    }
-  }, [year]);
   const runLoad = useEffectEvent((y) => { void load(y); });
   useEffect(() => { runLoad(year); }, [year]);
   usePageReactivated(() => { void load(year); });
@@ -391,30 +380,26 @@ export default function EApprovalForm({ screen = 'approval' }) {
           {pane('times', <TimesSection leaveTimes={data.leave_times} setData={setData} />)}
           {pane('leave', <LeaveSection users={data.users} year={year} setYear={setYear} setData={setData} />)}
         </> : <>
-          {pane('forms', <FormsSection forms={data.forms} users={data.users} setData={setData} onEdit={setEditor} />)}
+          {pane('forms', <FormsSection forms={data.forms} users={data.users} setData={setData} />)}
           {pane('pending', <PendingTab reloadKey={pendingKey} />)}
         </>}
       </Paper>}
     </div>
-    {editor && <CustomFormEditor form={editor.form} canTemplate={Boolean(data?.can_template)} onClose={() => setEditor(null)}
-      onSaved={() => { setEditor(null); void refreshForms(); }} />}
   </Box>;
 }
 
 // 각 탭은 자기 데이터가 바뀔 때만 다시 그린다 (다른 탭 입력이 이 탭을 다시 그리지 않게)
-const FormsSection = memo(function FormsSection({ forms, users, setData, onEdit }) {
+const FormsSection = memo(function FormsSection({ forms, users, setData }) {
   const setForm = (code, patch) => setData((current) => ({ ...current, forms: current.forms.map((f) => (f.formcode === code ? { ...f, ...patch } : f)) }));
   const nameOf = (email) => users.find((u) => u.email === email);
   const userOptions = (exclude) => users.filter((u) => !exclude.includes(u.email))
     .map((u) => ({ value: u.email, label: `${u.username}${u.team ? ` · ${u.team}` : ''}${u.position ? ` ${u.position}` : ''}` }));
   return <section className={own.block}>
-    <div className={own.blockHead}><h3>양식 · 결재선</h3>
-      <button type="button" className={ea.cfAddForm} onClick={() => onEdit({ form: null })}>+ 양식 추가</button></div>
+    <div className={own.blockHead}><h3>양식 · 결재선</h3><span>양식 추가 · 입력칸 수정은 결재 › 양식관리</span></div>
     <div className={ea.gridScroll}><GridTable columns={FORM_COLUMNS} className={own.ruleTable}>
         {forms.map((form) => <tr key={form.formcode}>
           <th scope="row">{form.formname}
-            {form.custom && <><span className={ea.cfTag}>추가</span>
-              <button type="button" className={ea.cfEdit} onClick={() => onEdit({ form })}>수정</button></>}</th>
+            {form.custom && <span className={ea.cfTag}>추가</span>}</th>
           <td><Switch color="red" size="sm" checked={form.useyn} className={own.switch} withThumbIndicator={false}
             onChange={(event) => setForm(form.formcode, { useyn: event.currentTarget.checked })} aria-label={`${form.formname} 사용`} /></td>
           <td>
@@ -431,7 +416,7 @@ const FormsSection = memo(function FormsSection({ forms, users, setData, onEdit 
           </td>
         </tr>)}
     </GridTable></div>
-    <div className={own.blockHead}><span>신청하면 이 결재선이 문서에 그대로 복사되어 1차부터 차례로 결재됩니다. 새로 추가한 양식은 결재선을 정하고 사용을 켠 뒤 저장하세요. 저장은 위 [저장]</span></div>
+    <div className={own.blockHead}><span>신청하면 이 결재선이 문서에 그대로 복사되어 1차부터 차례로 결재됩니다. 양식관리에서 새로 추가한 양식은 결재선을 정하고 사용을 켠 뒤 저장하면 새 문서 작성에 나옵니다. 저장은 위 [저장]</span></div>
   </section>;
 });
 

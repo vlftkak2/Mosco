@@ -64,6 +64,7 @@ from routes.ai import AIChat_routes as AIChat_routes
 from routes.control import Approval_routes as Approval_routes
 from routes.eapproval import EApproval_routes as EApproval_routes
 from routes.payroll import Payroll_routes as Payroll_routes
+from routes.taxinvoice import TaxInvoice_routes as TaxInvoice_routes
 
 import uvicorn
 
@@ -191,6 +192,7 @@ app.include_router(AIChat_routes.router)  # AI 업무비서 (모스코 전용)
 app.include_router(Approval_routes.router)  # 통제관리 (승인요청 · 승인)
 app.include_router(EApproval_routes.router)  # 전자결재 (휴가 · 출장 · 업무보고)
 app.include_router(Payroll_routes.router)  # 급여관리 (급여입력 · 급여대장 · 내 급여현황)
+app.include_router(TaxInvoice_routes.router)  # 세금계산서 발행 (볼타 API · 웹훅 /api/taxinvoice/webhook/bolta)
 
 if __name__ == "__main__":
     uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)

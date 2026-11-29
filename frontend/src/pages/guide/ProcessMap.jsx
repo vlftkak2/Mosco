@@ -26,7 +26,7 @@ const ICONS = {
   '/customerledger': IconScale, '/customerbalancedashboard': IconReportAnalytics, '/monthclose': IconLock,
   '/userinfo': IconId, '/leavesetting': IconCalendarCog, '/leavestatus': IconCalendarCheck, '/payrollentry': IconCoin, '/payrollledger': IconBook,
   '/mypayroll': IconFileInvoice, '/eapproval': IconFilePencil, '/eapprovaldrafts': IconFileText, '/eapprovalinbox': IconInbox,
-  '/eapprovalmine': IconChecklist, '/eapprovalform': IconRoute, '/workplace': IconBuilding, '/controlmanagement': IconShieldCheck,
+  '/eapprovalmine': IconChecklist, '/eapprovalform': IconRoute, '/eapprovalformmanage': IconFileText, '/workplace': IconBuilding, '/controlmanagement': IconShieldCheck,
   '/company': IconBuildingSkyscraper, '/user': IconUsers, '/usermenu': IconLockAccess, '/licenserevenue': IconChartBar,
   '/sharedstock': IconPackages, '/aicost': IconSparkles,
 };

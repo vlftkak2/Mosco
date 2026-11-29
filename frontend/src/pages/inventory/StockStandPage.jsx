@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { usePageActivation } from '../../components/common/usePageReactivated';
 import ErpDateInput from '../../components/common/ErpDateInput';
@@ -27,11 +27,25 @@ import { createPageCache, pageKey } from '../../utils/pageCache';
 import { fetchAllPages, loadMaster, peekMaster } from '../../utils/masterCache';
 
 // 지난번에 받은 코드 목록 (없으면 빈 목록) — 화면 첫 그림부터 창고·단위·강종 선택지가 보이게
-const cachedStandMasters = () => ({
-  quantity: peekMaster('code-all-use:QTY') || [], warehouse: peekMaster('code-all-use:WAREHOUSE') || [],
-  price: peekMaster('code-all-use:PRICE_UNIT') || [], material: peekMaster('code-all-use:MATERIAL') || [],
-  surface: peekMaster('code-all-use:SURFACE') || [],
+// 캐시에는 사용중지 코드까지 담는다(use=false): 선택지는 사용 중인 것만, 사용중지 코드는 저장된 행의 이름 표시에만 쓴다
+const activeStandCodes = (all) => (all || []).filter((item) => item.use !== false).map((item) => ({ code: item.code, name: item.name }));
+const inactiveStandNames = (all) => new Map((all || []).filter((item) => item.use === false).map((item) => [String(item.code || '').trim(), item.name]));
+const buildStandMasters = ({ quantity, warehouse, price, material, surface }) => ({
+  quantity: activeStandCodes(quantity), warehouse: activeStandCodes(warehouse), price: activeStandCodes(price),
+  material: activeStandCodes(material), surface: activeStandCodes(surface),
+  inactiveNames: { unit: inactiveStandNames(price), qtyunit: inactiveStandNames(quantity) },
 });
+const cachedStandMasters = () => buildStandMasters({
+  quantity: peekMaster('code-all-stand:QTY'), warehouse: peekMaster('code-all-stand:WAREHOUSE'),
+  price: peekMaster('code-all-stand:PRICE_UNIT'), material: peekMaster('code-all-stand:MATERIAL'),
+  surface: peekMaster('code-all-stand:SURFACE'),
+});
+// 사용중지된 단가기준 · 수량단위 코드의 표시 이름 ("이름 (사용중지)") · 모르는 값이면 빈 문자열
+const inactiveStandLabel = (field, value, masters) => {
+  const code = String(value ?? '').trim();
+  const name = code ? masters.inactiveNames?.[field]?.get(code) : undefined;
+  return name === undefined ? '' : `${name || code} (사용중지)`;
+};
 // 기초재고가 등록된 기초일자 (지난번 조회에서 서버가 알려 준 값). 처음 열 때 이 날짜로 바로 조회해 요청 한 번을 줄인다.
 const REGISTERED_DATE_KEY = 'stock-stand:registered-date';
 
@@ -898,6 +912,7 @@ function StockMasterPicker({ opened, title, options, onClose, onSelect }) {
 // Same markup as Mantine's <Table.Td> inside a table with column borders, but without reading the Table
 // context: Mantine creates a new context value on every table render, which would re-render every cell.
 const GRID_CELL_CLASS = `${Table.classes.td} mantine-Table-td`;
+const FIRST_GRID_ROWS = 30;   // 저장된 재고 쪽을 넘길 때 먼저 그릴 행 수
 const GridCell = ({ className, children, ...props }) => (
   <td {...props} className={className ? `${GRID_CELL_CLASS} ${className}` : GRID_CELL_CLASS} data-with-column-border="true">{children}</td>
 );
@@ -1007,7 +1022,7 @@ const StockGridRowCells = memo(function StockGridRowCells({ row, rowNumber, isSe
           onPaste={pasted}
           onChange={(event) => handlers.updateRow(row.id, key, event.currentTarget.value)}
         >
-          {row[key] && !resolveMasterCode(key, row[key], masters) && <option value={row[key]}>{row[key]}</option>}
+          {row[key] && !resolveMasterCode(key, row[key], masters) && <option value={row[key]}>{inactiveStandLabel(key, row[key], masters) || row[key]}</option>}
           {masterOptions.map((option) => <option key={option.code} value={option.code}>{option.name || option.code}</option>)}
         </select>
       </GridCell>;
@@ -1146,6 +1161,17 @@ export default function StockStandPage() {
   useUnsavedChanges(hasChanges);   // 탭 닫기 · 브라우저 닫기 전에 확인
   const displayRowCount = hasSavedStock ? totalRows : rows.length;
   const visibleRows = hasSavedStock ? rows : rows.slice((page - 1) * pageSize, page * pageSize);
+  // 쪽을 넘길 때(첫 행이 바뀔 때) 위쪽 FIRST_GRID_ROWS 행을 먼저 그리고 나머지는 바로 이어서 → 100개씩도 바로 바뀐다.
+  // 같은 쪽 안의 편집(입력 · 붙여넣기 · 행 추가)은 첫 행이 그대로라 늘 모든 행을 그린다.
+  const firstVisibleId = visibleRows[0]?.id || '';
+  const [gridRowLimit, setGridRowLimit] = useState({ key: firstVisibleId, limit: Infinity });
+  if (gridRowLimit.key !== firstVisibleId) setGridRowLimit({ key: firstVisibleId, limit: visibleRows.length > FIRST_GRID_ROWS * 1.5 ? FIRST_GRID_ROWS : Infinity });
+  useEffect(() => {
+    if (gridRowLimit.limit === Infinity) return undefined;
+    const frame = requestAnimationFrame(() => startTransition(() => setGridRowLimit((current) => ({ ...current, limit: Infinity }))));
+    return () => cancelAnimationFrame(frame);
+  }, [gridRowLimit]);
+  const gridRows = gridRowLimit.limit === Infinity ? visibleRows : visibleRows.slice(0, gridRowLimit.limit);
   const pageCount = Math.max(1, Math.ceil(displayRowCount / pageSize));
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const { selectedSavedCount, selectedNewCount } = useMemo(() => rows.reduce((counts, row) => {
@@ -1269,12 +1295,12 @@ export default function StockStandPage() {
   };
 
   // 코드 목록: 지난번 값(메모리 캐시)으로 화면을 바로 채우고 서버 값으로 곧바로 바꾼다. 여러 쪽은 병렬로 받는다 (값 모양은 예전과 같음)
-  const loadCodes = useCallback((groupcode) => loadMaster(`code-all-use:${groupcode}`, async () => {
+  const loadCodes = useCallback((groupcode) => loadMaster(`code-all-stand:${groupcode}`, async () => {
     const all = await fetchAllPages(async (pageNumber) => {
       const { data } = await axios.get(`/api/code-master/groups/${groupcode}/items`, { ...authConfig(), params: { page: pageNumber, page_size: 200, include_total: true } });
       return { items: data.items || [], total: data.total || 0 };
     }, 200);
-    return all.filter((item) => item.use).map((item) => ({ code: item.code, name: item.name }));
+    return all.map((item) => ({ code: item.code, name: item.name, use: Boolean(item.use) }));
   }), []);
 
   useEffect(() => {
@@ -1295,7 +1321,7 @@ export default function StockStandPage() {
   }, []);
   useEffect(() => {
     Promise.all([loadCodes('QTY'), loadCodes('WAREHOUSE'), loadCodes('PRICE_UNIT'), loadCodes('MATERIAL'), loadCodes('SURFACE')])
-      .then(([quantity, warehouse, price, material, surface]) => setMasters({ quantity, warehouse, price, material, surface }))
+      .then(([quantity, warehouse, price, material, surface]) => setMasters(buildStandMasters({ quantity, warehouse, price, material, surface })))
       .catch((error) => notifications.show({ title: '기초재고 코드 조회 실패', message: errorText(error), color: 'red' }));
   }, [loadCodes, pageActivation]);
 
@@ -2408,7 +2434,7 @@ export default function StockStandPage() {
           <Table className={`${sharedClasses.table} ${codeClasses.codeTable} ${classes.table}`} highlightOnHover withTableBorder withColumnBorders verticalSpacing="xs" horizontalSpacing={0}
             style={{ width: '100%', minWidth: 'var(--code-table-min-width)', tableLayout: 'fixed' }}>
             <Table.Thead><Table.Tr>{headerColumns.map(renderHeader)}</Table.Tr></Table.Thead>
-            <Table.Tbody>{visibleRows.map((row, index) => <Table.Tr key={row.id} data-row-id={row.id} className={row.lineno ? undefined : `${codeClasses.newRow} ${classes.newRow}`}>{itemContent(index, row)}</Table.Tr>)}</Table.Tbody>
+            <Table.Tbody>{gridRows.map((row, index) => <Table.Tr key={row.id} data-row-id={row.id} className={row.lineno ? undefined : `${codeClasses.newRow} ${classes.newRow}`}>{itemContent(index, row)}</Table.Tr>)}</Table.Tbody>
           </Table>
         ) : (
           <TableVirtuoso

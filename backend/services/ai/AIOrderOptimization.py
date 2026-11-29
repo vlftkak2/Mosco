@@ -1601,6 +1601,32 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
                          + ". 조합(혼합·등분)을 바꾸거나 품목을 빼고 따로 계획해 주세요.")
     with _connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"ai-plan:{companyid}",))
+        if status == "CONFIRMED" and raw["kind"] == "STOCK":
+            # 확정이 쓰는 재고 줄을 먼저 잠그고(정렬 순서 · 재고 저장들과 같은 순서) 지금 남은 양을 다시 본다.
+            # 잠그지 않으면 같은 순간의 매입반품 · 매출 · 가공이 '계획 연결 없음'으로 통과해, 반품되거나 비어 버린 재고에 계획이 확정될 수 있다.
+            uses = {}
+            for lot in (sheet_lots or [{"sourcetype": raw["sourcetype"], "sourceno": raw["sourceno"], "sourceline": raw["sourceline"], "use": None}]):
+                key = (str(lot["sourcetype"]), str(lot["sourceno"]), int(lot["sourceline"]))
+                uses[key] = uses.get(key, 0) + (float(lot["use"]) if lot.get("use") is not None else 0)
+            ordered = sorted(uses)
+            cur.execute("""SELECT sourcetype, sourceno, sourceline, qty, weight FROM currentstock01t
+                           WHERE companyid = %s AND (sourcetype, sourceno, sourceline) IN (SELECT * FROM unnest(%s::varchar[], %s::varchar[], %s::integer[]))
+                           ORDER BY sourcetype, sourceno, sourceline FOR UPDATE""",
+                        (companyid, [k[0] for k in ordered], [k[1] for k in ordered], [k[2] for k in ordered]))
+            now = {(r["sourcetype"], r["sourceno"], int(r["sourceline"])): r for r in cur.fetchall()}
+            for key in ordered:
+                lot_now = now.get(key)
+                if not lot_now or (float(lot_now["qty"] or 0) <= 0 and float(lot_now["weight"] or 0) <= 0):
+                    raise ValueError(f"선택한 원자재 재고({key[1]} / {key[2]})가 그 사이 출고 · 반품되어 없습니다. 다시 계산해 주세요.")
+                if sheet_lots and uses[key] > float(lot_now["qty"] or 0) + 1e-6:
+                    raise ValueError(f"원판 로트({key[1]} / {key[2]})의 남은 매수가 {int(float(lot_now['qty'] or 0))}매로 줄어 "
+                                     f"필요한 {int(uses[key])}매를 쓸 수 없습니다. 다시 계산해 주세요.")
+            if not sheet_lots:
+                lot_now = now[ordered[0]]
+                need = float(plan.get("int_input") if plan.get("coil") and plan.get("int_input") is not None else plan.get("input_weight") or 0)
+                if need > float(lot_now["weight"] or 0) + 0.0005:
+                    raise ValueError(f"선택한 원자재의 남은 중량 {_kg_text(lot_now['weight'])}kg로는 가공중량 {_kg_text(need)}kg을 채울 수 없습니다. "
+                                     "다시 계산해 주세요.")
         first = None   # 임시저장 수정: 처음 작성자 · 작성 시각은 그대로 둔다
         if planno:
             cur.execute("SELECT status, created_at, created_by FROM aiplan01t WHERE companyid = %s AND planno = %s FOR UPDATE", (companyid, planno))

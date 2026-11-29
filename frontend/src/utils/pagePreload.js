@@ -35,6 +35,7 @@ export const pageLoaders = {
   '/ControlManagement': () => import('../pages/system/ControlManagement'),
   '/EApproval': () => import('../pages/eapproval/EApproval'),
   '/EApprovalForm': () => import('../pages/eapproval/EApprovalForm'),
+  '/EApprovalFormManage': () => import('../pages/eapproval/EApprovalFormManage'),
   // 같은 화면을 메뉴별로 나눈 주소 (결재 문서 4개 · 결재설정 / 휴가설정)
   '/EApprovalDrafts': () => import('../pages/eapproval/EApproval'),
   '/EApprovalMine': () => import('../pages/eapproval/EApproval'),
@@ -43,6 +44,7 @@ export const pageLoaders = {
   '/LeaveStatus': () => import('../pages/eapproval/LeaveStatus'),
   '/PayrollEntry': () => import('../pages/payroll/PayrollEntry'),
   '/PayrollLedger': () => import('../pages/payroll/PayrollLedger'),
+  '/TaxInvoice': () => import('../pages/receiptpayment/TaxInvoice'),
   '/PayrollItems': () => import('../pages/payroll/PayrollItems'),
   '/MyPayroll': () => import('../pages/payroll/MyPayroll'),
   '/AiCost': () => import('../pages/system/AiCost'),

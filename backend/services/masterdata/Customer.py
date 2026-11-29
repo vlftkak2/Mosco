@@ -150,6 +150,18 @@ def _filter_useyn(value: str) -> str:
     return normalized
 
 
+def _useyn_condition(column: str, status: str, params: list) -> str:
+    """사용여부 필터: 다른 화면과 같이 UPPER(BTRIM(COALESCE(useyn,'N'))) = 'Y' 를 사용중으로 본다."""
+    value = _filter_useyn(status)
+    expression = f"UPPER(BTRIM(COALESCE({column}, 'N')))"
+    if value == "Y":
+        return f"{expression} = 'Y'"
+    if value == "N":
+        return f"{expression} <> 'Y'"
+    params.append(value)
+    return f"{column} = %s"
+
+
 def _next_customer_code(cursor, companyid: str) -> str:
     # Serialize code allocation per company so simultaneous registrations cannot get the same preview/save code.
     cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (companyid,))
@@ -233,13 +245,14 @@ def CustomerManagerList(companyid: str):
             conn.close()
 
 
-def _validate_customer_references(cursor, item: CustomModifyRequest):
+def _validate_customer_references(cursor, item: CustomModifyRequest, original_bankcode: str | None = None):
+    """original_bankcode: 수정 전 저장된 은행코드 — 바꾸지 않았으면 그 은행이 사용중지됐어도 허용한다."""
     item.manager = (item.manager or "").strip()
     item.bankcode = (item.bankcode or "").strip()
 
     # 담당자는 거래처 쪽 담당자 이름을 직접 적는 칸이라 회사 계정과 대조하지 않는다.
 
-    if item.bankcode:
+    if item.bankcode and item.bankcode != (original_bankcode or "").strip():
         cursor.execute(
             """
             SELECT 1 FROM CodeMaster01t
@@ -417,7 +430,19 @@ def CustomerBulkCreate(items: List[CustomModifyRequest], actor: str | None = Non
             ]
             execute_values(cursor, query, values, page_size=1000)
         conn.commit()
-        return {"success": True, "count": len(items), "codes": assigned_codes, "generated_codes": generated_codes, "message": f"거래처 {len(items)}건을 일괄 등록했습니다."}
+        message = f"거래처 {len(items)}건을 일괄 등록했습니다."
+        # 경고만 (막지 않음): 사용중지로 올렸는데 기초 미수 · 미지급이 남은 거래처는 수금 · 지급 등록에서 고를 수 없다
+        unpaid_inactive = [
+            f"{item.customername} ({code})"
+            for item, code in zip(items, assigned_codes)
+            if _db_useyn(item.useryn) == "N" and (Decimal(item.openingreceivable or 0) or Decimal(item.openingpayable or 0))
+        ]
+        if unpaid_inactive:
+            message += (f" 사용중지인데 미수 · 미지급 잔액이 있는 거래처 {len(unpaid_inactive)}건: "
+                        f"{', '.join(unpaid_inactive[:10])}{' 외' if len(unpaid_inactive) > 10 else ''}"
+                        " — 수금 · 지급 등록에서 고를 수 없습니다.")
+        return {"success": True, "count": len(items), "codes": assigned_codes, "generated_codes": generated_codes,
+                "message": message, "inactive_with_balance": unpaid_inactive}
     except Exception as e:
         if conn:
             conn.rollback()
@@ -435,7 +460,12 @@ def CustomerModify(item: CustomModifyRequest, actor: str | None = None, update_o
         # DB 연결
         conn = _shared_db.open_connection()
         cursor = conn.cursor()
-        reference_check = _validate_customer_references(cursor, item)
+        cursor.execute(
+            "SELECT bankcode FROM customer01t WHERE companyid = %s AND customercode = %s",
+            (item.companyid, item.customercode),
+        )
+        original = cursor.fetchone()
+        reference_check = _validate_customer_references(cursor, item, original[0] if original else None)
         if not reference_check["success"]:
             return reference_check
 
@@ -510,8 +540,7 @@ def CustomerList(
             params.extend([f"%{search_keyword}%", f"%{search_keyword}%"])
 
         if status and status != "전체":
-            conditions.append("useyn = %s")
-            params.append(_filter_useyn(status))
+            conditions.append(_useyn_condition("useyn", status, params))
 
         if tradetype and tradetype != "전체":
             conditions.append("tradetype = %s")
@@ -527,7 +556,11 @@ def CustomerList(
             f"""
             SELECT page.*,
                    COALESCE((SELECT u.username FROM user01t u WHERE u.email = page.createdby LIMIT 1), page.createdby) AS createdbyname,
-                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = page.updatedby LIMIT 1), page.updatedby) AS updatedbyname
+                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = page.updatedby LIMIT 1), page.updatedby) AS updatedbyname,
+                   -- 은행명: 사용중지된 은행도 상세에서 이름으로 보이게 (목록 API 는 사용 중 은행만 준다)
+                   (SELECT b.code_name FROM CodeMaster01t b
+                     WHERE b.companyid = page.companyid AND b.groupcode = 'BANK' AND b.code = page.bankcode
+                     LIMIT 1) AS bankname
             FROM (
                 SELECT * FROM customer01t
                 WHERE {where_sql}
@@ -574,8 +607,7 @@ def CustomerExport(companyid: str, search_keyword: str = None, status: str = "�
             conditions.append("(c.customername ILIKE %s OR c.customercode ILIKE %s)")
             params.extend([f"%{search_keyword}%", f"%{search_keyword}%"])
         if status and status != "전체":
-            conditions.append("c.useyn = %s")
-            params.append(_filter_useyn(status))
+            conditions.append(_useyn_condition("c.useyn", status, params))
         if tradetype and tradetype != "전체":
             conditions.append("c.tradetype = %s")
             params.append(tradetype)

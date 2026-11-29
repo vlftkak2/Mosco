@@ -194,13 +194,13 @@ export const PROCESS_FLOWS = [
     title: '결재 업무 흐름',
     summary: '양식별 결재선을 정해 두면 문서를 작성 · 신청하고 결재선 순서대로 승인 · 반려합니다.',
     nodes: [
-      ['/EApprovalForm', 0, 0, '양식별 사용 여부 · 결재선'],
+      ['/EApprovalForm', 0, 0, '양식별 사용 여부 · 결재선'], ['/EApprovalFormManage', 0, 1, '양식 추가 · 입력칸'],
       ['/EApproval', 1, 0, '문서 작성 · 신청'], ['/EApprovalDrafts', 1, 1, '작성 중인 문서'],
       ['/EApprovalInbox', 2, 0, '결재선 순서대로 승인 · 반려'],
       ['/EApprovalMine', 3, 0, '신청한 문서 진행 상태'],
     ],
     edges: [
-      ['/EApprovalForm', '/EApproval'], ['/EApproval', '/EApprovalDrafts', '임시저장', { dashed: true }],
+      ['/EApprovalFormManage', '/EApprovalForm', '새 양식'], ['/EApprovalForm', '/EApproval'], ['/EApproval', '/EApprovalDrafts', '임시저장', { dashed: true }],
       ['/EApproval', '/EApprovalInbox', '신청'], ['/EApprovalInbox', '/EApprovalMine', '승인 · 반려'],
     ],
     views: [],

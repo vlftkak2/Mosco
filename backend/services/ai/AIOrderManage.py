@@ -55,8 +55,9 @@ def _name_key(name):
     return " ".join(str(name or "").split()).lower()
 
 
-def _require_master_item_names(cur, companyid, rows):
+def _require_master_item_names(cur, companyid, rows, unchanged_positions=frozenset()):
     """품명은 품목 마스터(사용 중) 품목명과 같아야 저장한다. rows: [(행 번호, 품명)]
+    unchanged_positions: 기존 행에서 품명을 바꾸지 않은 행 번호 → 그 품목이 지금 사용중지여도 저장을 막지 않는다.
     반환: {품명 비교 키: [마스터 표기]} → 저장할 때 마스터의 정확한 표기로 바꿔 넣는다 (예: 'gi  sheet' → 'GI SHEET')."""
     names = {_name_key(name) for _, name in rows if _name_key(name)}
     if not names:
@@ -72,7 +73,7 @@ def _require_master_item_names(cur, companyid, rows):
     )
     spellings = {row["name"]: list(row["spellings"] or []) for row in cur.fetchall()}
     unknown = [f"{position}행 {str(name).strip()}" for position, name in rows
-               if _name_key(name) and _name_key(name) not in spellings]
+               if _name_key(name) and _name_key(name) not in spellings and position not in unchanged_positions]
     if unknown:
         more = f" 외 {len(unknown) - 5}건" if len(unknown) > 5 else ""
         raise ValueError("품목 마스터에 없는 품명입니다: " + " / ".join(unknown[:5]) + more
@@ -423,10 +424,12 @@ def update_order_items(companyid, orderid, items, actor=None):
                 return False
 
             cur.execute(
-                "SELECT lineno, optimize_status FROM aiorder02t WHERE companyid=%s AND orderid=%s ORDER BY lineno FOR UPDATE",
+                "SELECT lineno, optimize_status, itemname FROM aiorder02t WHERE companyid=%s AND orderid=%s ORDER BY lineno FOR UPDATE",
                 (companyid, orderid),
             )
-            line_status = {row["lineno"]: row["optimize_status"] for row in cur.fetchall()}
+            fetched_lines = cur.fetchall()
+            line_status = {row["lineno"]: row["optimize_status"] for row in fetched_lines}
+            original_names = {row["lineno"]: _name_key(row["itemname"]) for row in fetched_lines}
             existing_lines = list(line_status)
             locked_lines = {lineno for lineno, status in line_status.items() if status != "NONE"}
             submitted_lines = [item.lineno for item in items if item.lineno is not None]
@@ -457,10 +460,13 @@ def update_order_items(companyid, orderid, items, actor=None):
                     missing_rows.append(f"{position}행 {', '.join(missing)}")
             if missing_rows:
                 raise ValueError("필수값을 입력해 주세요: " + " / ".join(missing_rows[:5]))
+            # 기존 행의 품명이 그대로면 그 품목이 사용중지되었어도 저장 가능 (바뀐 품명 · 새 행은 사용 중 품목이어야 함)
             spellings = _require_master_item_names(cur, companyid, [
                 (position, item.itemname) for position, item in enumerate(items, start=1)
                 if item.lineno not in locked_lines
-            ])
+            ], {position for position, item in enumerate(items, start=1)
+                if item.lineno is not None and original_names.get(item.lineno)
+                and original_names[item.lineno] == _name_key(item.itemname)})
             _check_item_values([(position, item) for position, item in enumerate(items, start=1) if item.lineno not in locked_lines])
 
             new_count = sum(1 for item in items if item.lineno is None)

@@ -134,24 +134,30 @@ def list_rules(
 
 def list_filter_options(companyid: str):
     with _connect() as connection, connection.cursor() as cursor:
+        # 사용중지 코드도 규칙에 남아 있을 수 있어 목록에 포함한다: 사용 중인 것 먼저, 사용중지는 뒤에 "(사용중지)" 표시 + active=False
         cursor.execute(
-            """SELECT code, code_name
+            """SELECT code, code_name, UPPER(BTRIM(COALESCE(use_yn, ''))) = 'Y' AS active
                FROM CodeMaster01t
                WHERE companyid = %s AND groupcode = 'PROCESS'
-                 AND UPPER(BTRIM(use_yn)) = 'Y'
-               ORDER BY sort_order, code""",
+               ORDER BY active DESC, sort_order, code""",
             (companyid,),
         )
-        processes = [{"code": row[0], "name": row[1] or row[0]} for row in cursor.fetchall()]
+        processes = [
+            {"code": row[0], "name": (row[1] or row[0]) if row[2] else f"{row[1] or row[0]} (사용중지)", "active": row[2]}
+            for row in cursor.fetchall()
+        ]
         cursor.execute(
-            """SELECT DISTINCT itemtypecode, itemtypecodenm
+            """SELECT itemtypecode, MAX(itemtypecodenm), BOOL_OR(UPPER(BTRIM(COALESCE(use_yn, ''))) = 'Y') AS active
                FROM ItemCode01t
-               WHERE companyid = %s AND UPPER(BTRIM(use_yn)) = 'Y'
-                 AND COALESCE(itemtypecode, '') <> ''
-               ORDER BY itemtypecode""",
+               WHERE companyid = %s AND COALESCE(itemtypecode, '') <> ''
+               GROUP BY itemtypecode
+               ORDER BY active DESC, itemtypecode""",
             (companyid,),
         )
-        itemtypes = [{"code": row[0], "name": row[1] or row[0]} for row in cursor.fetchall()]
+        itemtypes = [
+            {"code": row[0], "name": (row[1] or row[0]) if row[2] else f"{row[1] or row[0]} (사용중지)", "active": row[2]}
+            for row in cursor.fetchall()
+        ]
     return {"processes": processes, "itemtypes": itemtypes}
 
 
@@ -214,32 +220,42 @@ def save_rules(companyid: str, companyname: str, items: list[dict], actor: str |
         itemcodes = sorted({item["itemcode"] for item in items})
         processids = sorted({item["processid"] for item in items})
 
+        # 기존 규칙 수정: 원래 품목·공정은 지금 사용중지여도 그대로 저장할 수 있다 (새 규칙·바뀐 공정은 사용 중이어야 함)
         cursor.execute(
-            """SELECT itemcode, itemname, COALESCE(itemtypecode, ''), COALESCE(itemtypecodenm, '')
+            """SELECT itemcode, itemname, COALESCE(itemtypecode, ''), COALESCE(itemtypecodenm, ''),
+                      UPPER(BTRIM(COALESCE(use_yn, ''))) = 'Y'
                FROM ItemCode01t
                WHERE companyid = %s AND itemcode = ANY(%s)
-                 AND UPPER(BTRIM(use_yn)) = 'Y'
                FOR SHARE""",
             (companyid, itemcodes),
         )
-        item_master = {
-            row[0]: {"itemname": row[1], "itemtypecode": row[2], "itemtypecodenm": row[3]}
-            for row in cursor.fetchall()
-        }
-        missing_items = [code for code in itemcodes if code not in item_master]
+        item_master = {}
+        active_items = set()
+        for row in cursor.fetchall():
+            item_master[row[0]] = {"itemname": row[1], "itemtypecode": row[2], "itemtypecodenm": row[3]}
+            if row[4]:
+                active_items.add(row[0])
+        missing_items = sorted({
+            item["itemcode"] for item in items
+            if item["itemcode"] not in item_master or (item["itemcode"] not in active_items and item.get("is_new"))
+        })
         if missing_items:
             raise ValueError(f"사용 중인 원소재 품목을 확인해 주세요: {', '.join(missing_items[:5])}")
 
         cursor.execute(
-            """SELECT code
+            """SELECT code, UPPER(BTRIM(COALESCE(use_yn, ''))) = 'Y'
                FROM CodeMaster01t
                WHERE companyid = %s AND groupcode = 'PROCESS' AND code = ANY(%s)
-                 AND UPPER(BTRIM(use_yn)) = 'Y'
                FOR SHARE""",
             (companyid, processids),
         )
-        active_processes = {row[0] for row in cursor.fetchall()}
-        missing_processes = [code for code in processids if code not in active_processes]
+        process_use = {row[0]: row[1] for row in cursor.fetchall()}
+        missing_processes = sorted({
+            item["processid"] for item in items
+            if item["processid"] not in process_use
+            or (not process_use[item["processid"]]
+                and (item.get("is_new") or (item.get("original_processid") or item["processid"]) != item["processid"]))
+        })
         if missing_processes:
             raise ValueError(f"사용 중인 가공공정 코드를 확인해 주세요: {', '.join(missing_processes[:5])}")
 

@@ -29,9 +29,20 @@ import { fetchAllPages, loadMaster, peekMaster } from '../../utils/masterCache';
 
 const INBOUND_CODE_GROUPS = ['PRICE_UNIT', 'QTY', 'WAREHOUSE', 'MATERIAL', 'SURFACE', 'OTHER_COST'];
 // 지난번에 받은 코드 목록 (없으면 빈 목록) — 화면 첫 그림부터 단위·창고 선택지가 보이게
-const cachedInboundUnitOptions = () => {
-  const [price, quantity, warehouse, material, surface] = INBOUND_CODE_GROUPS.slice(0, 5).map((groupcode) => peekMaster(`code-use:${groupcode}`) || []);
-  return { price, quantity, warehouse, material, surface };
+// 캐시에는 사용중지 코드까지 담는다: 선택지는 사용 중인 것만, 사용중지 코드는 저장된 행의 이름 표시에만 쓴다
+const activeCodeOptions = (all) => (all || []).filter((option) => option.use !== false);
+const inactiveCodeNames = (all) => new Map((all || []).filter((option) => option.use === false).map((option) => [option.code, option.name]));
+const buildInboundUnitOptions = ([price, quantity, warehouse, material, surface]) => ({
+  price: activeCodeOptions(price), quantity: activeCodeOptions(quantity), warehouse: activeCodeOptions(warehouse),
+  material: activeCodeOptions(material), surface: activeCodeOptions(surface),
+  inactiveNames: { unit: inactiveCodeNames(price), qtyunit: inactiveCodeNames(quantity) },
+});
+const cachedInboundUnitOptions = () => buildInboundUnitOptions(INBOUND_CODE_GROUPS.slice(0, 5).map((groupcode) => peekMaster(`code-all:${groupcode}`) || []));
+// 사용중지된 단가기준 · 수량단위 코드의 표시 이름 ("이름 (사용중지)") · 모르는 값이면 빈 문자열
+const inactiveUnitLabel = (field, value, unitOptions) => {
+  const code = String(value ?? '').trim();
+  const name = code ? unitOptions.inactiveNames?.[field]?.get(code) : undefined;
+  return name === undefined ? '' : `${name || code} (사용중지)`;
 };
 
 const PAGE_SIZE_OPTIONS = [
@@ -1298,7 +1309,7 @@ const DetailCells = memo(function DetailCells({ row, index, selected, disabled, 
             onPaste={pasteHandler(key)}
             onChange={(event) => onChange(row.id, key, event.currentTarget.value)}
           >
-            {row[key] && !resolveMasterCode(key, row[key], unitOptions) && <option value={row[key]}>{row[key]}</option>}
+            {row[key] && !resolveMasterCode(key, row[key], unitOptions) && <option value={row[key]}>{inactiveUnitLabel(key, row[key], unitOptions) || row[key]}</option>}
             {(key === 'unit' ? unitOptions.price : unitOptions.quantity)
               .map((option) => <option key={option.code} value={option.code}>{option.name || option.code}</option>)}
           </select>
@@ -1463,12 +1474,13 @@ export default function InboundRegisterPage() {
   const [expenses, setExpenses] = useState([]);
   const expenseRowsRef = useRef(expenses);
   useLayoutEffect(() => { expenseRowsRef.current = expenses; }, [expenses]);
-  const [expenseOptions, setExpenseOptions] = useState(() => peekMaster('code-use:OTHER_COST') || []);
+  const [expenseOptions, setExpenseOptions] = useState(() => activeCodeOptions(peekMaster('code-all:OTHER_COST')));
   const [expenseCostPickerId, setExpenseCostPickerId] = useState('');
   const [selectedExpenseIds, setSelectedExpenseIds] = useState([]);
   const [detailTab, setDetailTab] = useState('details');
   const [selectedReceiptno, setSelectedReceiptno] = useState('');
   const [subulyn, setSubulyn] = useState('N');
+  const [deleteLock, setDeleteLock] = useState('');   // 삭제를 막는 사유 (매입반품이 붙은 전표) — 미리 보여 주고 삭제 창에도 띄운다
   const [documentDirty, setDocumentDirty] = useState(false);
   const [selectedIds, setSelectedIds] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -1627,17 +1639,19 @@ export default function InboundRegisterPage() {
   }, [loadReceipts, filters]);
 
   // 코드 · 매입처 목록: 지난번 값(메모리 캐시)으로 화면을 바로 채우고, 서버 값으로 곧바로 바꾼다. 여러 쪽은 병렬로 받는다.
-  const loadUnitOptions = useCallback((groupcode) => loadMaster(`code-use:${groupcode}`, async () => {
+  const loadUnitOptions = useCallback((groupcode) => loadMaster(`code-all:${groupcode}`, async () => {
     const items = await fetchAllPages(async (pageNumber) => {
       const { data } = await axios.get(`/api/code-master/groups/${groupcode}/items`, {
         ...authConfig(), params: { page: pageNumber, page_size: 200, include_total: true },
       });
       return { items: data.items || [], total: data.total || 0 };
     }, 200);
+    // 사용 중인 코드를 우선 (같은 코드가 겹치면 사용 중인 쪽), 사용중지 코드는 use=false 로 함께 둔다
     const uniqueOptions = new Map();
-    items.filter((item) => item.use).forEach((item) => {
+    [...items.filter((item) => item.use), ...items.filter((item) => !item.use)].forEach((item) => {
       const code = String(item.code || '').trim();
-      if (code) uniqueOptions.set(code.toLocaleUpperCase(), { code, name: item.name || code });
+      const key = code.toLocaleUpperCase();
+      if (code && !uniqueOptions.has(key)) uniqueOptions.set(key, { code, name: item.name || code, use: Boolean(item.use) });
     });
     return [...uniqueOptions.values()];
   }), []);
@@ -1657,7 +1671,7 @@ export default function InboundRegisterPage() {
     let cancelled = false;
     Promise.all(INBOUND_CODE_GROUPS.map((groupcode) => loadUnitOptions(groupcode)))
       .then(([price, quantity, warehouse, material, surface, expensesList]) => {
-        if (!cancelled) { setUnitOptions({ price, quantity, warehouse, material, surface }); setExpenseOptions(expensesList); }
+        if (!cancelled) { setUnitOptions(buildInboundUnitOptions([price, quantity, warehouse, material, surface])); setExpenseOptions(activeCodeOptions(expensesList)); }
       })
       .catch((error) => {
         if (!cancelled) notifications.show({ title: '단위 코드 조회 실패', message: errorMessage(error), color: 'red' });
@@ -2043,6 +2057,7 @@ export default function InboundRegisterPage() {
       expenseSelectionAnchorRef.current = '';
       setSelectedReceiptno(receipt.receiptno);
       setSubulyn(receipt.subulyn || 'N');
+      setDeleteLock(receipt.delete_lock || '');
       setDocumentDirty(false);
       setSelectedIds([]);
       setDetailTab('details');
@@ -2086,6 +2101,7 @@ export default function InboundRegisterPage() {
     expenseSelectionAnchorRef.current = '';
     setSelectedReceiptno('');
     setSubulyn('N');
+    setDeleteLock('');
     setDocumentDirty(false);
     setSelectedIds([]);
     setDetailTab('details');
@@ -2951,7 +2967,7 @@ export default function InboundRegisterPage() {
         else {
           setHeader({ ...EMPTY_HEADER, receptdate: localDate() });
           setRows([]); setExpenses([]); setSelectedExpenseIds([]); expenseSelectionAnchorRef.current = '';
-          setSubulyn('N'); setDocumentDirty(false); setDetailTab('details');
+          setSubulyn('N'); setDeleteLock(''); setDocumentDirty(false); setDetailTab('details');
         }
         return true;
       }
@@ -3141,8 +3157,9 @@ export default function InboundRegisterPage() {
       notifications.show({ title: '저장되지 않은 변경사항', message: '삭제 전에 현재 변경사항을 먼저 정리해 주세요.', color: 'orange' });
       return;
     }
+    setDeleteBlocked(deleteLock);   // 매입반품이 붙은 전표: 확인 대신 바로 사유를 보여 준다 (서버도 같은 조건으로 막는다)
     setDeleteOpen(true);
-  }, [detailTab, selectedExpenseIds.length, removeSelectedExpenses, selectedIds.length, readOnly, deleteSelectedDetails, selectedReceiptno, hasPendingChanges]);
+  }, [detailTab, selectedExpenseIds.length, removeSelectedExpenses, selectedIds.length, readOnly, deleteSelectedDetails, selectedReceiptno, hasPendingChanges, deleteLock]);
 
   const ribbonActionsRef = useRef({});
   ribbonActionsRef.current = { runSearch, handleAddAction, copySelectedDetails, exportDocument, saveDocument, requestToolbarDelete };
@@ -3180,7 +3197,7 @@ export default function InboundRegisterPage() {
       setDeleteOpen(false);
       setHeader({ ...EMPTY_HEADER, receptdate: localDate() });
       setRows([]); setExpenses([]); setSelectedExpenseIds([]); expenseSelectionAnchorRef.current = '';
-      setSelectedReceiptno(''); setSubulyn('N'); setDocumentDirty(false); setDetailTab('details');
+      setSelectedReceiptno(''); setSubulyn('N'); setDeleteLock(''); setDocumentDirty(false); setDetailTab('details');
       await loadReceipts(page, filters);
     } catch (error) {
       setDeleteBlocked(errorMessage(error));   // 월마감 · 사용된 재고 등: 같은 창에서 사유를 보여 준다
@@ -3447,7 +3464,10 @@ export default function InboundRegisterPage() {
               {selectedReceiptno && <Badge color="gray" variant="light">{selectedReceiptno}</Badge>}
             </Group>
             <Group gap={8} align="center">
-              {selectedReceiptno && <Badge color={locked ? 'green' : 'gray'} variant="light">{locked ? '수불 확정' : '저장됨 · 담당자 수정 가능'}</Badge>}
+              {selectedReceiptno && deleteLock && !locked && <Text size="xs" c="red" fw={600} title={deleteLock}>{deleteLock}</Text>}
+              {selectedReceiptno && <Badge color={locked ? 'green' : deleteLock ? 'orange' : 'gray'} variant="light">
+                {locked ? '수불 확정' : deleteLock ? '반품 등록 · 삭제 불가' : '저장됨 · 담당자 수정 가능'}
+              </Badge>}
               {selectedIds.length > 0 && <Badge color="gray" variant="light">{selectedIds.length}개 선택</Badge>}
             </Group>
           </Group>

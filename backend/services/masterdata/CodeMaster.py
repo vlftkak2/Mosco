@@ -166,6 +166,7 @@ def list_group_items(
     page_size: int,
     query: str = "",
     include_total: bool = True,
+    active_only: bool = False,
 ) -> dict:
     """Return one company-scoped page of code rows and the matching total."""
     if groupcode not in GROUP_NAMES:
@@ -174,6 +175,9 @@ def list_group_items(
         search = query.strip()
         where = "companyid = %s AND groupcode = %s"
         params: list = [companyid, groupcode]
+        if active_only:
+            # 사용 중인 코드만 (use_yn 은 CHAR 라 공백이 붙어 있어 BTRIM · UPPER 로 비교)
+            where += " AND UPPER(BTRIM(use_yn)) = 'Y'"
         if search:
             where += " AND (code ILIKE %s OR code_name ILIKE %s)"
             pattern = f"%{search}%"
@@ -203,7 +207,7 @@ def list_group_items(
             "name": code_name,
             "properties": [property1 or "", property2 or "", property3 or "", property4 or ""],
             "order": sort_order,
-            "use": str(use_yn).strip() == ACTIVE_VALUE,
+            "use": str(use_yn or "").strip().upper() == ACTIVE_VALUE,   # SQL 의 UPPER(BTRIM(use_yn))='Y' 와 같은 규칙
             "description": description or "",
             "isNew": False,
             "isDirty": False,

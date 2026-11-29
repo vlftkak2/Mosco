@@ -289,7 +289,22 @@ def get_receipt(companyid: str, receiptno: str):
             (companyid, receiptno),
         )
         header["expenses"] = [_row_dict(cursor, row) for row in cursor.fetchall()]
+        header["delete_lock"] = _return_lock(cursor, companyid, receiptno)
     return header
+
+
+def _return_lock(cursor, companyid: str, receiptno: str) -> str | None:
+    """매입반품이 붙은 입고전표는 지울 수 없다 — 화면이 미리 알려 주는 문구 (삭제할 때 서버가 같은 조건으로 다시 막는다)."""
+    cursor.execute(
+        """SELECT receiptno, COUNT(*) OVER () FROM inboundreturn01t
+           WHERE companyid = %s AND orgreceiptno = %s ORDER BY receiptno LIMIT 1""",
+        (companyid, receiptno),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return None
+    more = f" 외 {row[1] - 1}건" if row[1] > 1 else ""
+    return f"매입반품({row[0]}{more})이 등록된 입고전표는 삭제할 수 없습니다. 매입반품을 먼저 삭제해 주세요."
 
 
 def _next_receiptno(cursor, companyid: str) -> str:
@@ -334,6 +349,25 @@ def _insert_inbound_expenses(cursor, companyid: str, companyname: str, receiptno
                 raise ValueError(f"{index}행 비용 구분이 사용 중인 일반코드가 아닙니다.")
             if costname.casefold() != str(option[0] or "").strip().casefold():
                 raise ValueError(f"{index}행 비용 구분 코드와 이름이 일치하지 않습니다.")
+        else:
+            # 이름만 온 경우(API 등): 사용 중인 기타비용 코드 중 이름이 같은 것이 정확히 하나일 때만 그 코드로 저장
+            cursor.execute(
+                """SELECT code, code_name FROM CodeMaster01t
+                   WHERE companyid = %s AND groupcode = 'OTHER_COST'
+                     AND UPPER(BTRIM(use_yn)) = 'Y'
+                     AND LOWER(BTRIM(COALESCE(code_name, ''))) = LOWER(%s)
+                   LIMIT 2""",
+                (companyid, costname),
+            )
+            matches = cursor.fetchall()
+            if len(matches) != 1:
+                raise ValueError(
+                    f"{index}행 기타비용 구분 '{costname}'"
+                    + ("이(가) 사용 중인 일반코드에 여러 개 있습니다." if matches else "은(는) 사용 중인 일반코드가 아닙니다.")
+                    + " 목록에서 선택해 주세요."
+                )
+            costcode = str(matches[0][0]).strip()
+            costname = str(matches[0][1] or costname).strip()
 
         customcode = str(expense.get("customcode") or "").strip()
         customname = str(expense.get("customname") or "").strip()
@@ -647,6 +681,12 @@ def update_receipt_manager(companyid: str, receiptno: str, manager: str, actor: 
         # (stock rows are row-locked), while opening stock / transfer / processing still take
         # the exclusive lock and therefore never overlap with them (same as before).
         cursor.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))", (f"stand-stock:{companyid}",))
+        # 잠금 순서는 매입반품 저장과 같게: 월마감 확인 → 입고 머리 행 (입고일은 바뀌지 않으므로 먼저 읽어도 같다)
+        cursor.execute("SELECT receptdate FROM Inbound01t WHERE companyid = %s AND receiptno = %s", (companyid, receiptno))
+        dated = cursor.fetchone()
+        if not dated:
+            raise ValueError("수정할 입고전표를 찾을 수 없습니다.")
+        month_close_module.ensure_open(cursor, companyid, [dated[0]], "수정")
         cursor.execute(
             """SELECT COALESCE(subulyn, 'N'), receptdate
                FROM Inbound01t
@@ -657,7 +697,6 @@ def update_receipt_manager(companyid: str, receiptno: str, manager: str, actor: 
         receipt = cursor.fetchone()
         if not receipt:
             raise ValueError("수정할 입고전표를 찾을 수 없습니다.")
-        month_close_module.ensure_open(cursor, companyid, [receipt[1]], "수정")
         if str(receipt[0] or "N").strip().upper() in {"Y", "YES", "확정"}:
             raise ValueError("수불 확정된 입고전표의 담당자는 수정할 수 없습니다.")
 
@@ -707,6 +746,12 @@ def delete_receipt(companyid: str, receiptno: str):
         # (stock rows are row-locked), while opening stock / transfer / processing still take
         # the exclusive lock and therefore never overlap with them (same as before).
         cursor.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))", (f"stand-stock:{companyid}",))
+        # 잠금 순서는 매입반품 저장과 같게: 월마감 확인 → 입고 머리 행 (입고일은 바뀌지 않으므로 먼저 읽어도 같다)
+        cursor.execute("SELECT receptdate FROM Inbound01t WHERE companyid = %s AND receiptno = %s", (companyid, receiptno))
+        dated = cursor.fetchone()
+        if not dated:
+            return 0
+        month_close_module.ensure_open(cursor, companyid, [dated[0]], "삭제")
         cursor.execute(
             "SELECT COALESCE(subulyn, 'N'), receptdate FROM Inbound01t WHERE companyid = %s AND receiptno = %s FOR UPDATE",
             (companyid, receiptno),
@@ -714,7 +759,6 @@ def delete_receipt(companyid: str, receiptno: str):
         row = cursor.fetchone()
         if not row:
             return 0
-        month_close_module.ensure_open(cursor, companyid, [row[1]], "삭제")
         if str(row[0] or "N").strip().upper() in {"Y", "YES", "확정"}:
             raise ValueError("수불 확정된 입고전표는 삭제할 수 없습니다.")
         # 매입반품이 붙은 매입은 지울 수 없다 (반품 줄이 원 매입 줄 · 재고를 가리킨다 — DB 외래키도 거부)

@@ -372,10 +372,12 @@ export default function ItemProcessMaster() {
   const loadOptions = useCallback(async () => {
     try {
       // 지난번 값(메모리 캐시)으로 먼저 채우고 서버 값으로 바꾼다
+      // 서버 목록에는 사용중지 공정도 (사용중지) 표시로 뒤에 붙어 온다 → 행 입력용 선택지는 사용 중인 것만
+      const activeOnly = (list) => (list || []).filter((option) => option.active !== false);
       const cached = peekMaster('item-process-master:options');
-      if (cached) setProcessOptions(cached.processes || []);
+      if (cached) setProcessOptions(activeOnly(cached.processes));
       const data = await loadMaster('item-process-master:options', async () => (await axios.get('/api/item-process-master/options', { headers: authHeaders() })).data);
-      setProcessOptions(data.processes || []);
+      setProcessOptions(activeOnly(data.processes));
     } catch {
       notifications.show({ title: '조회조건 조회 실패', message: '가공공정과 형태구분을 불러오지 못했습니다.', color: 'red' });
     }

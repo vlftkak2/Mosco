@@ -150,6 +150,7 @@ const toCustomer = (row) => ({
   fax: row.fax ?? "",
   email: row.email ?? "",
   bankcode: row.bankcode ?? "",
+  bankname: row.bankname ?? "",   // 사용중지된 은행도 이름으로 보이게 (목록 API 가 함께 준다)
   accountno: row.accountno ?? "",
   address: row.address ?? "",
   address2: row.address2 ?? "",
@@ -539,6 +540,15 @@ const CustomerFormPanel = memo(function CustomerFormPanel({
 }) {
   const [addressOpen, setAddressOpen] = useState(false);
   const postcodeContainerRef = useRef(null);
+  // 은행 목록은 사용 중인 은행만 온다 → 저장된 은행이 사용중지됐으면 앞에 넣어 빈칸으로 보이지 않게
+  const bankOptions = useMemo(() => {
+    const options = banks.map((bank) => ({ value: bank.bankcode, label: bank.bankname }));
+    const current = String(draft.bankcode || "");
+    if (current && !options.some((option) => option.value === current)) {
+      options.unshift({ value: current, label: `${draft.bankname || current} (사용중지)` });
+    }
+    return options;
+  }, [banks, draft.bankcode, draft.bankname]);
 
   const embedPostcode = useCallback(() => {
     if (!addressOpen) return;
@@ -744,7 +754,7 @@ const CustomerFormPanel = memo(function CustomerFormPanel({
             label="은행"
             value={draft.bankcode}
             onChange={(value) => onChange("bankcode", value || "")}
-            data={banks.map((bank) => ({ value: bank.bankcode, label: bank.bankname }))}
+            data={bankOptions}
             searchable
             clearable
             placeholder="은행 선택"
@@ -1105,6 +1115,36 @@ export default function CustomerPage() {
   const updateDraft = useCallback((field, value) => {
     setDraft((current) => ({ ...current, [field]: value }));
   }, []);
+  // 사용중지 경고: 미수 · 미지급 잔액이 남은 거래처를 사용중지로 바꾸면 확인을 받는다 (막지는 않음)
+  const deactivateConfirmedRef = useRef("");
+  const confirmDeactivate = useCallback(async (customercode) => {
+    const code = String(customercode || "").trim();
+    if (!code || deactivateConfirmedRef.current === code) return true;
+    try {
+      const { data } = await axios.get("/api/customer-balance", { ...authConfig(), params: { customercode: code } });
+      const receivable = Number(data.receivable || 0);
+      const payable = Number(data.payable || 0);
+      if (!receivable && !payable) return true;
+      const ok = window.confirm(
+        `미수 ${receivable.toLocaleString()}원 / 미지급 ${payable.toLocaleString()}원(공급가 기준)이 남아 있습니다. `
+        + "사용중지하면 수금·지급 등록에서 이 거래처를 고를 수 없습니다. 계속할까요?",
+      );
+      if (ok) deactivateConfirmedRef.current = code;
+      return ok;
+    } catch {
+      return true;   // 경고용 조회가 실패해도 저장은 막지 않는다
+    }
+  }, []);
+  // 저장된 값이 사용중인 거래처를 사용중지로 바꾸는가
+  const isDeactivating = useCallback((nextUseyn) => {
+    if (isNew || !selectedCode || displayUseyn(nextUseyn) !== "사용중지") return false;
+    const saved = customers.find((customer) => customer.customercode === selectedCode);
+    return Boolean(saved) && displayUseyn(saved.useryn) !== "사용중지";
+  }, [customers, isNew, selectedCode]);
+  const changeDraft = useCallback(async (field, value) => {
+    if (field === "useryn" && isDeactivating(value) && !(await confirmDeactivate(selectedCode))) return;
+    updateDraft(field, value);
+  }, [confirmDeactivate, isDeactivating, selectedCode, updateDraft]);
   const startNewCustomer = useCallback(async () => {
     if (!companyid) {
       notifications.show({
@@ -1197,6 +1237,7 @@ export default function CustomerPage() {
       return;
     }
     const creating = isNew;
+    if (!creating && isDeactivating(draft.useryn) && !(await confirmDeactivate(draft.customercode))) return;
     const payload = {
       ...draft,
       customercode: draft.customercode.trim(),
@@ -1225,6 +1266,7 @@ export default function CustomerPage() {
         customercode: data.customercode || payload.customercode,
         creditlimit: payload.creditlimit ?? "",
       };
+      deactivateConfirmedRef.current = "";
       notifications.show({
         title: creating ? "등록 완료" : "수정 완료",
         message: data.message || "거래처 정보를 저장했습니다.",
@@ -1248,7 +1290,7 @@ export default function CustomerPage() {
     } finally {
       setSaving(false);
     }
-  }, [draft, isNew, refreshAfterWrite, startNewCustomer]);
+  }, [confirmDeactivate, draft, isDeactivating, isNew, refreshAfterWrite, startNewCustomer]);
 
   const downloadTemplate = useCallback(async () => {
     // 1번 시트 '거래처' = 업로드할 데이터 (상세 화면 입력 순서), 2번 시트 '작성안내' = 칼럼별 입력 규칙 · 은행 목록
@@ -1453,6 +1495,7 @@ export default function CustomerPage() {
         });
 
         let generatedCount = 0;
+        let inactiveWithBalance = [];   // 사용중지인데 기초 미수 · 미지급이 있는 거래처 (경고만)
         if (validCustomers.length) {
           setUploadProgress(
             `${validCustomers.length.toLocaleString()}건 서버 등록 중`,
@@ -1467,6 +1510,7 @@ export default function CustomerPage() {
             return;
           }
           generatedCount = (data.generated_codes || []).length;
+          inactiveWithBalance = data.inactive_with_balance || [];
         }
         notifications.show({
           title: failures.length
@@ -1477,11 +1521,15 @@ export default function CustomerPage() {
             {failures.length > 0 && <div style={{ maxHeight: 220, overflowY: "auto", marginTop: 6, fontSize: 12, lineHeight: 1.5 }}>
               {failures.map((failure) => <div key={failure}>{failure}</div>)}
             </div>}
+            {inactiveWithBalance.length > 0 && <div style={{ maxHeight: 160, overflowY: "auto", marginTop: 6, fontSize: 12, lineHeight: 1.5 }}>
+              <div>사용중지인데 미수 · 미지급 잔액이 있는 거래처 {inactiveWithBalance.length.toLocaleString()}건 (수금 · 지급 등록에서 고를 수 없습니다)</div>
+              {inactiveWithBalance.map((name) => <div key={name}>{name}</div>)}
+            </div>}
           </div>,
-          color: failures.length ? "orange" : "teal",
+          color: failures.length || inactiveWithBalance.length ? "orange" : "teal",
           position: "bottom-right",
           // 제외된 행이 있으면 사용자가 닫을 때까지 둔다 (이유를 다 읽을 수 있게)
-          autoClose: failures.length ? false : 7000,
+          autoClose: failures.length || inactiveWithBalance.length ? false : 7000,
         });
         if (validCustomers.length > 0) await refreshAfterWrite(true);
       } catch (error) {
@@ -1554,7 +1602,7 @@ export default function CustomerPage() {
         <CustomerFormPanel
           draft={draft}
           isNew={isNew}
-          onChange={updateDraft}
+          onChange={changeDraft}
           banks={banks}
           managers={managers}
           canEditOpeningBalances={canEditOpeningBalances}

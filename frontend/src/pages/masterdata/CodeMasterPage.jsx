@@ -20,6 +20,7 @@ import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
 import { apiErrorMessage } from '../../utils/apiError';
 import { todayKST } from '../../utils/dateFormat';
 import { invalidateMaster, loadMaster, peekMaster } from '../../utils/masterCache';
+import { FastTd, FastTr } from '../../components/common/FastTable';
 
 // 공통코드 API는 로그인 토큰으로 보호되므로 모든 요청에 인증 헤더를 붙입니다.
 const authHeaders = () => ({
@@ -106,20 +107,20 @@ const CodeMasterTableCells = memo(function CodeMasterTableCells({ row, index, co
   };
   return (
     <>
-      <Table.Td className={s.checkCol}><input aria-label={`${row.name || '새 코드'} 선택`} type="checkbox" checked={selected} disabled={disabled} onChange={(event) => onToggleSelection(row.id, event.nativeEvent.shiftKey)} /></Table.Td>
-      <Table.Td className={s.rowNumber}>{index + 1}</Table.Td>
-      <Table.Td><input ref={(element) => { onRegisterCodeInput(row.id, element); onRegisterCellInput(row.id, 'code', element); }} className={s.cellInput} aria-label={codeLabel} data-row-id={row.id} data-field="code" value={row.code ?? ''} readOnly={!row.isNew} disabled={disabled} onFocus={() => onFocusCell(row.id, 'code')} onPaste={paste('code')} onChange={(event) => onUpdateRow(row.id, 'code', event.currentTarget.value)} placeholder={codeLabel} /></Table.Td>
-      <Table.Td><input ref={(element) => onRegisterCellInput(row.id, 'name', element)} className={s.cellInput} aria-label={nameLabel} data-row-id={row.id} data-field="name" value={row.name ?? ''} disabled={disabled} onFocus={() => onFocusCell(row.id, 'name')} onPaste={paste('name')} onChange={(event) => onUpdateRow(row.id, 'name', event.currentTarget.value)} placeholder={`${nameLabel} 입력`} /></Table.Td>
-      {propertyLabel && <Table.Td><input ref={(element) => onRegisterCellInput(row.id, 'property', element)} className={s.cellInput} aria-label={propertyLabel} data-row-id={row.id} data-field="property" value={row.property ?? ''} disabled={disabled} onFocus={() => onFocusCell(row.id, 'property')} onPaste={paste('property')} onChange={(event) => onUpdateRow(row.id, 'property', event.currentTarget.value)} /></Table.Td>}
-      <Table.Td><input ref={(element) => onRegisterCellInput(row.id, 'order', element)} className={s.cellInput} aria-label="정렬 순서" data-row-id={row.id} data-field="order" type="number" min={0} value={String(row.order)} disabled={disabled} onFocus={() => onFocusCell(row.id, 'order')} onPaste={paste('order')} onChange={(event) => onUpdateRow(row.id, 'order', Number(event.currentTarget.value))} /></Table.Td>
-      <Table.Td className={s.useCell}><UseSwitch inputRef={(element) => onRegisterCellInput(row.id, 'use', element)} label={`${row.code || '코드'} 사용여부`} data-row-id={row.id} data-field="use" checked={Boolean(row.use)} disabled={disabled} onFocus={() => onFocusCell(row.id, 'use')} onPaste={paste('use')} onToggle={(next) => onUpdateRow(row.id, 'use', next)} /></Table.Td>
-      <Table.Td><input ref={(element) => onRegisterCellInput(row.id, 'description', element)} className={s.cellInput} aria-label="비고" data-row-id={row.id} data-field="description" value={row.description ?? ''} disabled={disabled} onFocus={() => onFocusCell(row.id, 'description')} onPaste={paste('description')} onChange={(event) => onUpdateRow(row.id, 'description', event.currentTarget.value)} /></Table.Td>
+      <FastTd className={s.checkCol}><input aria-label={`${row.name || '새 코드'} 선택`} type="checkbox" checked={selected} disabled={disabled} onChange={(event) => onToggleSelection(row.id, event.nativeEvent.shiftKey)} /></FastTd>
+      <FastTd className={s.rowNumber}>{index + 1}</FastTd>
+      <FastTd><input ref={(element) => { onRegisterCodeInput(row.id, element); onRegisterCellInput(row.id, 'code', element); }} className={s.cellInput} aria-label={codeLabel} data-row-id={row.id} data-field="code" value={row.code ?? ''} readOnly={!row.isNew} disabled={disabled} onFocus={() => onFocusCell(row.id, 'code')} onPaste={paste('code')} onChange={(event) => onUpdateRow(row.id, 'code', event.currentTarget.value)} placeholder={codeLabel} /></FastTd>
+      <FastTd><input ref={(element) => onRegisterCellInput(row.id, 'name', element)} className={s.cellInput} aria-label={nameLabel} data-row-id={row.id} data-field="name" value={row.name ?? ''} disabled={disabled} onFocus={() => onFocusCell(row.id, 'name')} onPaste={paste('name')} onChange={(event) => onUpdateRow(row.id, 'name', event.currentTarget.value)} placeholder={`${nameLabel} 입력`} /></FastTd>
+      {propertyLabel && <FastTd><input ref={(element) => onRegisterCellInput(row.id, 'property', element)} className={s.cellInput} aria-label={propertyLabel} data-row-id={row.id} data-field="property" value={row.property ?? ''} disabled={disabled} onFocus={() => onFocusCell(row.id, 'property')} onPaste={paste('property')} onChange={(event) => onUpdateRow(row.id, 'property', event.currentTarget.value)} /></FastTd>}
+      <FastTd><input ref={(element) => onRegisterCellInput(row.id, 'order', element)} className={s.cellInput} aria-label="정렬 순서" data-row-id={row.id} data-field="order" type="number" min={0} value={String(row.order)} disabled={disabled} onFocus={() => onFocusCell(row.id, 'order')} onPaste={paste('order')} onChange={(event) => onUpdateRow(row.id, 'order', Number(event.currentTarget.value))} /></FastTd>
+      <FastTd className={s.useCell}><UseSwitch inputRef={(element) => onRegisterCellInput(row.id, 'use', element)} label={`${row.code || '코드'} 사용여부`} data-row-id={row.id} data-field="use" checked={Boolean(row.use)} disabled={disabled} onFocus={() => onFocusCell(row.id, 'use')} onPaste={paste('use')} onToggle={(next) => onUpdateRow(row.id, 'use', next)} /></FastTd>
+      <FastTd><input ref={(element) => onRegisterCellInput(row.id, 'description', element)} className={s.cellInput} aria-label="비고" data-row-id={row.id} data-field="description" value={row.description ?? ''} disabled={disabled} onFocus={() => onFocusCell(row.id, 'description')} onPaste={paste('description')} onChange={(event) => onUpdateRow(row.id, 'description', event.currentTarget.value)} /></FastTd>
     </>
   );
 });
 
 const CodeMasterVirtualRow = ({ item, className, ...props }) => (
-  <Table.Tr {...props} className={[className, item?.isNew && s.newRow].filter(Boolean).join(' ')} />
+  <FastTr {...props} className={[className, item?.isNew && s.newRow].filter(Boolean).join(' ')} />
 );
 
 const codeMasterVirtuosoComponents = {

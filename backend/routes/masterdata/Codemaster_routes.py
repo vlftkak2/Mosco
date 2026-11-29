@@ -154,13 +154,15 @@ def get_code_group_items(
     page_size: int = Query(default=15, ge=1, le=200),
     q: str = Query(default="", max_length=100),
     include_total: bool = Query(default=True),
+    active_only: bool = Query(default=False),   # true 면 사용 중인 코드만 (기본은 지금처럼 전체)
     user: dict = Depends(security_module.require_any_menu_access(*CODE_ITEMS_MENUS)),
 ):
     """Return one company-scoped page, optionally filtered by code/name."""
     groupcode = groupcode.strip()
     _require_fixed_group(groupcode)
     try:
-        result = code_master_module.list_group_items(user["companyid"], groupcode, page, page_size, q, include_total)
+        result = code_master_module.list_group_items(user["companyid"], groupcode, page, page_size, q, include_total,
+                                                     active_only=active_only)
     except code_master_module.CodeMasterDatabaseError as error:
         raise _database_error(error) from error
     return {"success": True, **result}

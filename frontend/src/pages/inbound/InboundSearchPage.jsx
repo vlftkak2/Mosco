@@ -314,10 +314,10 @@ export default function InboundSearchPage() {
       </Box>
 
       <Box className={classes.summaryGrid} aria-label="입고현황 요약">
-        <SummaryCard label="입고전표 수" value={displayNumber(summary.receipt_count, 0)} unit="건" icon={IconReceipt} accent={classes.accentSlate} />
+        <SummaryCard label={Number(summary.return_count) > 0 ? `입고전표 수 (매입반품 ${displayNumber(summary.return_count, 0)}건 포함)` : '입고전표 수'} value={displayNumber(summary.receipt_count, 0)} unit="건" icon={IconReceipt} accent={classes.accentSlate} />
         <SummaryCard label="총 입고수량" value={displayNumber(summary.total_qty)} icon={IconStack2} accent={classes.accentBlue} />
         <SummaryCard label="총 입고중량" value={displayNumber(summary.total_weight)} unit="KG" icon={IconScale} accent={classes.accentAmber} />
-        <SummaryCard label="총 입고금액" value={displayNumber(summary.total_amount, 0)} unit="원" icon={IconCoin} accent={classes.accentOrange} />
+        <SummaryCard label="총 입고금액 (부가세 포함)" value={displayNumber(summary.total_amount, 0)} unit="원" icon={IconCoin} accent={classes.accentOrange} />
       </Box>
 
       <Box className={classes.inboundWorkspace}>

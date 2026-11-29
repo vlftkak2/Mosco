@@ -45,6 +45,20 @@ const colorSchemeManager = {
 startAppVersionCheck();
 installSessionGuard();
 
+// 개발 중(npm run dev)에만: 코드가 바뀐 뒤 메뉴 · 탭을 누르면 그 화면을 새로 읽어 고친 내용이 바로 보이게 한다.
+// 열어 둔 탭은 처음 받은 화면 코드를 붙잡고 있어서 고친 내용이 새로고침 전까지 안 보일 때가 있다.
+// 작업 중에 저절로 새로고침되지는 않고, 메뉴를 누를 때만. 저장 안 한 입력이 있으면 브라우저가 먼저 묻는다.
+// 빌드(운영)에서는 import.meta.hot 이 없어 이 부분이 통째로 빠진다.
+if (import.meta.hot) {
+  let codeChanged = false;
+  import.meta.hot.on('vite:afterUpdate', () => { codeChanged = true; });
+  const originalPushState = window.history.pushState.bind(window.history);
+  window.history.pushState = (state, title, url) => {
+    originalPushState(state, title, url);
+    if (codeChanged) window.location.reload();
+  };
+}
+
 createRoot(document.getElementById('root')).render(
     <MantineProvider theme={theme} colorSchemeManager={colorSchemeManager} defaultColorScheme="light">
       <Notifications />

@@ -43,9 +43,11 @@ const MonthClose = lazy(pageLoaders['/MonthClose']);
 const ControlManagement = lazy(pageLoaders['/ControlManagement']);
 const EApproval = lazy(pageLoaders['/EApproval']);
 const EApprovalForm = lazy(pageLoaders['/EApprovalForm']);
+const EApprovalFormManage = lazy(pageLoaders['/EApprovalFormManage']);
 const LeaveStatus = lazy(pageLoaders['/LeaveStatus']);
 const PayrollEntry = lazy(pageLoaders['/PayrollEntry']);
 const PayrollLedger = lazy(pageLoaders['/PayrollLedger']);
+const TaxInvoice = lazy(pageLoaders['/TaxInvoice']);
 const PayrollItems = lazy(pageLoaders['/PayrollItems']);
 const MyPayroll = lazy(pageLoaders['/MyPayroll']);
 const AiCost = lazy(pageLoaders['/AiCost']);
@@ -144,11 +146,13 @@ function App() {
           <Route path="/EApprovalMine" element={menuPage('EAPPROVAL', <EApproval box="mine" />)} />
           <Route path="/EApprovalInbox" element={menuPage('EAPPROVAL', <EApproval box="inbox" />)} />
           {/* 결재설정 / 휴가설정: 같은 화면을 탭 묶음별로 (권한은 결재양식관리 하나) */}
+          <Route path="/EApprovalFormManage" element={menuPage('EAPPROVAL_FORM', <EApprovalFormManage />)} />
           <Route path="/EApprovalForm" element={menuPage('EAPPROVAL_FORM', <EApprovalForm screen="approval" />)} />
           <Route path="/LeaveSetting" element={menuPage('EAPPROVAL_FORM', <EApprovalForm screen="leave" />)} />
           <Route path="/LeaveStatus" element={menuPage('EAPPROVAL', <LeaveStatus />)} />
           <Route path="/PayrollEntry" element={menuPage('PAYROLL', <PayrollEntry />)} />
           <Route path="/PayrollLedger" element={menuPage('PAYROLL', <PayrollLedger />)} />
+          <Route path="/TaxInvoice" element={menuPage('TAX_INVOICE', <TaxInvoice />)} />
           <Route path="/PayrollItems" element={menuPage('PAYROLL', <PayrollItems />)} />
           <Route path="/MyPayroll" element={menuPage('PAYROLL_MY', <MyPayroll />)} />
           <Route path="/UserInfo" element={menuPage('USER_MANAGEMENT', <UserInfo />)} />

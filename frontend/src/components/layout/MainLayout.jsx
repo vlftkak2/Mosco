@@ -171,7 +171,7 @@ const mockdata = [
         { label: '채권채무 분석', link: '/CustomerBalanceDashboard', MenuID: 'CUSTOMER_BALANCE_DASHBOARD' },
       ] },
       { label: '계산서 관리', links: [
-        { label: '세금계산서 발행', disabled: true },
+        { label: '세금계산서 발행', link: '/TaxInvoice', MenuID: 'TAX_INVOICE' },
       ] },
     ],
   },
@@ -203,7 +203,7 @@ const mockdata = [
         { label: '결재함', link: '/EApprovalInbox', MenuID: 'EAPPROVAL_INBOX', access: 'EAPPROVAL' },
       ] },
       { label: '결재 관리', links: [
-        { label: '양식관리', disabled: true },
+        { label: '양식관리', link: '/EApprovalFormManage', MenuID: 'EAPPROVAL_FORM_MANAGE', access: 'EAPPROVAL_FORM' },
         { label: '결재설정', link: '/EApprovalForm', MenuID: 'EAPPROVAL_FORM' },
       ] },
     ],
@@ -340,7 +340,7 @@ export default function MainLayout({ children }) {
     '/inboundregisterpage', '/inboundregister', '/inboundsearchpage', '/inboundsearch', '/inboundreturnpage', '/outboundreturnpage',
     '/customerpage', '/itemmasterpage', '/codemasterpage', '/aiorderpage',
     '/currentstockpage', '/iniopstockpage', '/stockstandpage', '/aiordermanage', '/aiorderoptimization', '/itemprocessmaster', '/itemprocessregister', '/itemprocesssearch', '/customersupport', '/board',
-    '/outboundregisterpage', '/outboundsearchpage', '/inoutmoveregister', '/inoutmovesearch', '/receiptpayment', '/receiptpaymentsearch', '/instrumentstatus', '/customerledger', '/customerbalancedashboard', '/grossprofit', '/grossprofitdashboard', '/company', '/licenserevenue', '/aicost', '/aiassistant', '/sharedstock', '/user', '/usermenu', '/workplace', '/monthclose', '/userinfo', '/controlmanagement', '/eapproval', '/eapprovaldrafts', '/eapprovalmine', '/eapprovalinbox', '/eapprovalform', '/leavesetting', '/leavestatus', '/payrollentry', '/payrollledger', '/payrollitems', '/mypayroll', '/processmap',
+    '/outboundregisterpage', '/outboundsearchpage', '/inoutmoveregister', '/inoutmovesearch', '/receiptpayment', '/receiptpaymentsearch', '/instrumentstatus', '/customerledger', '/customerbalancedashboard', '/grossprofit', '/grossprofitdashboard', '/company', '/licenserevenue', '/aicost', '/aiassistant', '/sharedstock', '/user', '/usermenu', '/workplace', '/monthclose', '/userinfo', '/controlmanagement', '/eapproval', '/eapprovaldrafts', '/eapprovalmine', '/eapprovalinbox', '/eapprovalform', '/eapprovalformmanage', '/leavesetting', '/leavestatus', '/payrollentry', '/payrollledger', '/payrollitems', '/mypayroll', '/processmap',
   ].includes(String(pathname || '').replace(/\/+$/, '').toLowerCase());
   // 탭별 화면 / 리본 보관 (key = 경로)
   const [pageCache, setPageCache] = useState({});
