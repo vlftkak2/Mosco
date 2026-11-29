@@ -333,12 +333,14 @@ def _reserve_request(
                     )
 
                 # 고객사등록의 AI 월 호출 한도: 이번 달 성공한 분석 + 지금 대기 · 분석 중인 요청 (실패는 비용 0이라 빼고 센다)
+                # [새 주문으로 저장] 복사본(error_type 'reorder_copy')은 AI 를 다시 부르지 않아 비용 0 → 횟수에서 뺀다
                 monthly_limit = _company_monthly_limit(cursor, companyid)
                 if monthly_limit is not None:
                     month_start = datetime(day.year, day.month, 1, tzinfo=SEOUL)
                     cursor.execute(
                         """SELECT (SELECT COUNT(*) FROM aiorderanalysis01t
-                                    WHERE companyid = %s AND created_at >= %s AND status = 'succeeded')
+                                    WHERE companyid = %s AND created_at >= %s AND status = 'succeeded'
+                                      AND COALESCE(error_type, '') <> 'reorder_copy')
                                 + (SELECT COUNT(*) FROM aiorderusage01t
                                     WHERE companyid = %s AND usage_month = %s AND status IN ('queued', 'processing'))""",
                         (companyid, month_start, companyid, month),
@@ -395,7 +397,8 @@ def month_quota(companyid: str) -> dict[str, Any]:
         with db, db.cursor() as cursor:
             limit = _company_monthly_limit(cursor, companyid)
             cursor.execute(
-                """SELECT (SELECT COUNT(*) FROM aiorderanalysis01t WHERE companyid = %s AND created_at >= %s AND status = 'succeeded'),
+                """SELECT (SELECT COUNT(*) FROM aiorderanalysis01t WHERE companyid = %s AND created_at >= %s AND status = 'succeeded'
+                                  AND COALESCE(error_type, '') <> 'reorder_copy'),
                           (SELECT COUNT(*) FROM aiorderusage01t WHERE companyid = %s AND usage_month = %s AND status IN ('queued', 'processing'))""",
                 (companyid, month_start, companyid, month),
             )

@@ -186,7 +186,7 @@ def list_companies(q: str = "", plan_code: str = "", company_status: str = "", p
                        MAX(c.licensed_seats * l.unit_price) AS license_fee,
                        MAX(q.monthly_limit) AS ai_monthly_limit,
                        (SELECT COUNT(*) FROM aiorderanalysis01t a
-                         WHERE a.companyid = c.companyid AND a.status = 'succeeded'
+                         WHERE a.companyid = c.companyid AND a.status = 'succeeded' AND COALESCE(a.error_type, '') <> 'reorder_copy'
                            AND a.created_at >= date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul')::integer AS ai_used_month
                 FROM company01t c
                 LEFT JOIN user01t u ON u.companyid = c.companyid

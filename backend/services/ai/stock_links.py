@@ -28,10 +28,12 @@ def linked_orders_sql(alias: str) -> str:
 
 
 def plan_outstanding_sql(alias: str, exclude_sql: str = "''") -> str:
-    """코일 확정 계획이 `alias` 현재고에 아직 잡아 둔 중량 (kg).
+    """코일 확정 계획이 `alias` 현재고(코일)에 아직 잡아 둔 중량 (kg).
 
     계획마다 가공중량(inputweight) − 이미 가공등록한 투입중량. 일부가공 · 등분이면 원코일 전체가 아니라
-    가공할 만큼만 잡히고, 남는 중량은 다른 계획이 쓸 수 있다. exclude_sql = 빼고 셀 계획번호 (SQL 식)."""
+    가공할 만큼만 잡히고, 남는 중량은 다른 계획이 쓸 수 있다. exclude_sql = 빼고 셀 계획번호 (SQL 식).
+    코일 슬리팅(COIL) 계획과 시트 '코일 길이 절단' 계획(SHEET · 원자재 길이 없음)을 함께 센다
+    → 같은 코일을 두 종류 계획이 겹쳐 잡지 못한다."""
     return f"""(SELECT COALESCE(SUM(GREATEST(pl.inputweight - COALESCE((
                     SELECT SUM(d.weight) FROM process02t d
                       JOIN process01t h ON h.companyid = d.companyid AND h.processno = d.processno
@@ -40,7 +42,8 @@ def plan_outstanding_sql(alias: str, exclude_sql: str = "''") -> str:
                        AND d.stocksourceline = pl.stocksourceline), 0), 0)), 0)
                   FROM aiplan01t pl
                  WHERE pl.companyid = {alias}.companyid AND pl.status = 'CONFIRMED' AND pl.rawkind = 'STOCK'
-                   AND pl.materialtype = 'COIL' AND pl.planno <> {exclude_sql}
+                   AND (pl.materialtype = 'COIL' OR (pl.materialtype = 'SHEET' AND COALESCE(pl.length, 0) = 0))
+                   AND pl.planno <> {exclude_sql}
                    AND pl.stocksourcetype = {alias}.sourcetype AND pl.stocksourceno = {alias}.sourceno
                    AND pl.stocksourceline = {alias}.sourceline)"""
 
@@ -155,25 +158,37 @@ def stock_shares(cursor, companyid: str, keys) -> dict:
     return result
 
 
-def allocate_coil_run(weight, raw_width, groups) -> dict:
-    """코일 한 차수의 kg 정수 배부 (가공최적화 결과 표 · 재고가공등록 계획 불러오기가 같은 규칙을 쓴다).
+def kg_step(input_kg) -> Decimal:
+    """생산 · 로스 배부 단위: 투입중량이 kg 정수면 1kg, 소수가 있으면 0.01kg (소수 둘째 자리까지).
+    투입은 받은 그대로 쓰고 (반올림하지 않음), 로스 = 투입 − 생산 이라 합계가 항상 정확히 맞는다.
+    가공최적화 결과 · 계획 확정 · 재고가공등록 초안이 같은 규칙을 쓴다."""
+    value = Decimal(str(input_kg or 0))
+    return Decimal("1") if value == value.to_integral_value() else Decimal("0.01")
 
-    groups = [(폭, 칼수)].  ① 제품 합계 = 투입 × 사용폭 ÷ 원코일 폭 (반올림), 로스 = 투입 − 제품
-    ② 폭별 몫 = 폭 × 칼수 비율 (정수, 남는 kg 는 끝수 큰 폭부터 1kg 씩), 로스도 폭별 제품 비율로
-    ③ 같은 폭 안에서는 똑같이 나누고, 나누어 떨어지지 않는 kg 는 그 폭의 첫 줄에 몰아준다."""
+
+
+def allocate_coil_run(weight, raw_width, groups) -> dict:
+    """코일 한 차수의 kg 배부 (가공최적화 결과 표 · 재고가공등록 계획 불러오기가 같은 규칙을 쓴다).
+
+    groups = [(폭, 칼수)].  투입 = 받은 중량 그대로 (반올림 없음) · 단위 = kg_step(투입) (정수 투입 1kg / 소수 투입 0.01kg)
+    ① 제품 합계 = 투입 × 사용폭 ÷ 원코일 폭 (단위 반올림), 로스 = 투입 − 제품 (합계가 정확히 맞음)
+    ② 폭별 몫 = 폭 × 칼수 비율 (단위, 남는 단위는 끝수 큰 폭부터), 로스도 폭별 제품 비율로
+    ③ 같은 폭 안에서는 똑같이 나누고, 나누어 떨어지지 않는 단위는 앞 줄부터 1단위씩 (칼당 차이 최대 1단위)."""
     from decimal import ROUND_HALF_UP
     weight, raw = Decimal(str(weight)), Decimal(str(raw_width))
+    step = kg_step(weight)
     groups = [(Decimal(str(w)), int(n)) for w, n in groups if int(n) > 0]
     used = sum(w * n for w, n in groups)
-    produced = (weight * used / raw).quantize(Decimal("1"), rounding=ROUND_HALF_UP) if raw > 0 else Decimal("0")
+    produced = (weight * used / raw).quantize(step, rounding=ROUND_HALF_UP) if raw > 0 else Decimal("0")
+    if produced > weight:
+        produced = weight
     loss = weight - produced
-    group_weights = _allocate(produced, [w * n for w, n in groups], "1")
-    group_losses = _allocate(loss, group_weights, "1") if loss > 0 else [0.0] * len(groups)
+    group_weights = _allocate(produced, [w * n for w, n in groups], str(step))
+    group_losses = _allocate(loss, group_weights, str(step)) if loss > 0 else [0.0] * len(groups)
 
     def spread(total, count):
-        total = Decimal(str(total))
-        each = (total / count).quantize(Decimal("1"), rounding=ROUND_FLOOR)
-        return [float(total - each * (count - 1))] + [float(each)] * (count - 1)
+        # 같은 폭 칼끼리 똑같이: 나누어 떨어지지 않는 단위는 앞 줄부터 1단위씩 (한 줄에 몰지 않음 · 칼당 차이 최대 1단위)
+        return _allocate(total, [1] * count, str(step))
     return {"weight": float(weight), "produced": float(produced), "loss": float(loss), "widths": [
         {"width": float(w), "cuts": n, "weight": g, "loss": l, "lines": spread(g, n), "losses": spread(l, n)}
         for (w, n), g, l in zip(groups, group_weights, group_losses)]}

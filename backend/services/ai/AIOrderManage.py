@@ -16,11 +16,18 @@ from zoneinfo import ZoneInfo
 from psycopg2.extras import RealDictCursor
 
 import db as _shared_db
+from services.ai.numbering import next_number, reserve_numbers
 from services.ai.stock_links import stock_shares
 
 OPTIMIZE_STATUSES = ("NONE", "WAITING", "PLANNED", "DONE")
 LOCKED_MESSAGE = "가공 최적화로 보낸 품목은 수정할 수 없습니다. 가공 최적화에서 돌려받은 뒤 수정해 주세요."
 ORDER_PROGRESS = ("NONE", "PARTIAL", "SENT", "DONE")
+# 컬럼 길이 (information_schema): 로그인 회사명 · 사용자명이 길어도 500 이 나지 않게 잘라서 저장
+HEADER_COMPANYNAME_MAX = 50   # aiorder01t.companyname varchar(50)
+LINE_COMPANYNAME_MAX = 100    # aiorder02t.companyname varchar(100)
+USERNAME_MAX = 100            # aiorder01t.username varchar(100)
+# 화면 순서 (행 중간 삽입 유지): sortno 우선, 없으면(예전 데이터) lineno
+LINE_ORDER_SQL = "COALESCE(sortno, lineno), lineno"
 # 주문 진행: NONE 전부 미전송 / PARTIAL 일부 전송 / SENT 전부 전송 / DONE 전부 가공완료
 _PROGRESS_SQL = """COALESCE((SELECT CASE
         WHEN COUNT(*) = 0 OR BOOL_AND(d.optimize_status = 'NONE') THEN 'NONE'
@@ -43,23 +50,49 @@ def connection():
         conn.close()
 
 
+def _name_key(name):
+    """품명 비교 키: 대소문자 · 앞뒤/연속 공백 무시 (아래 SQL 의 LOWER(REGEXP_REPLACE(BTRIM(..))) 와 같은 규칙)."""
+    return " ".join(str(name or "").split()).lower()
+
+
 def _require_master_item_names(cur, companyid, rows):
-    """품명은 품목 마스터(사용 중) 품목명과 같아야 저장한다. rows: [(행 번호, 품명)]"""
-    names = {str(name or "").strip().lower() for _, name in rows if str(name or "").strip()}
+    """품명은 품목 마스터(사용 중) 품목명과 같아야 저장한다. rows: [(행 번호, 품명)]
+    반환: {품명 비교 키: [마스터 표기]} → 저장할 때 마스터의 정확한 표기로 바꿔 넣는다 (예: 'gi  sheet' → 'GI SHEET')."""
+    names = {_name_key(name) for _, name in rows if _name_key(name)}
     if not names:
-        return
+        return {}
     cur.execute(
-        """SELECT DISTINCT LOWER(BTRIM(itemname)) AS name FROM ItemCode01t
-           WHERE companyid = %s AND UPPER(BTRIM(use_yn)) = 'Y' AND LOWER(BTRIM(itemname)) = ANY(%s)""",
+        r"""SELECT LOWER(REGEXP_REPLACE(BTRIM(itemname), '\s+', ' ', 'g')) AS name,
+                  ARRAY_AGG(DISTINCT BTRIM(itemname) ORDER BY BTRIM(itemname)) AS spellings
+           FROM ItemCode01t
+           WHERE companyid = %s AND UPPER(BTRIM(use_yn)) = 'Y'
+             AND LOWER(REGEXP_REPLACE(BTRIM(itemname), '\s+', ' ', 'g')) = ANY(%s)
+           GROUP BY 1""",
         (companyid, list(names)),
     )
-    known = {row["name"] for row in cur.fetchall()}
+    spellings = {row["name"]: list(row["spellings"] or []) for row in cur.fetchall()}
     unknown = [f"{position}행 {str(name).strip()}" for position, name in rows
-               if str(name or "").strip() and str(name).strip().lower() not in known]
+               if _name_key(name) and _name_key(name) not in spellings]
     if unknown:
         more = f" 외 {len(unknown) - 5}건" if len(unknown) > 5 else ""
         raise ValueError("품목 마스터에 없는 품명입니다: " + " / ".join(unknown[:5]) + more
                          + ". 품목 마스터에 등록된 품명을 선택해 주세요.")
+    return spellings
+
+
+def _canonical_name(spellings, name):
+    """마스터 표기로 바꾼 품명. 입력과 똑같은 표기가 마스터에 있으면 그대로, 아니면 마스터 표기(여럿이면 첫 번째)."""
+    text = str(name or "").strip()
+    options = spellings.get(_name_key(text)) if text else None
+    if not options:
+        return text or None
+    return text if text in options else options[0]
+
+
+def _check_dates(order_date, due_date):
+    """납기일은 선택 · 둘 다 있으면 납기일이 주문일자보다 빠를 수 없다 (생성 · 수정 공통)."""
+    if order_date and due_date and due_date < order_date:
+        raise ValueError(f"납기일({due_date.isoformat()})이 주문일자({order_date.isoformat()})보다 빠를 수 없습니다.")
 
 
 def as_dict(row):
@@ -195,13 +228,13 @@ def get_order(companyid, orderid):
                               COALESCE((SELECT username FROM user01t WHERE email = %(u)s LIMIT 1), %(u)s) AS updated_by_name""",
                     {"c": header.get("created_by") or header.get("useremail"), "u": header.get("updated_by")})
         header.update(cur.fetchone())
-        cur.execute("""
+        cur.execute(f"""
             SELECT lineno, itemname, steelgrade, surface, size, thickness, width, length,
                    quantity, quantity_unit, weight_kg, notes, quantity_raw, weight_raw,
-                   optimize_status, created_at, updated_at,
+                   optimize_status, sortno, created_at, updated_at,
                    COALESCE((SELECT u.username FROM user01t u WHERE u.email = aiorder02t.created_by LIMIT 1), aiorder02t.created_by) AS created_by,
                    COALESCE((SELECT u.username FROM user01t u WHERE u.email = aiorder02t.updated_by LIMIT 1), aiorder02t.updated_by) AS updated_by
-            FROM aiorder02t WHERE companyid=%s AND orderid=%s ORDER BY lineno
+            FROM aiorder02t WHERE companyid=%s AND orderid=%s ORDER BY {LINE_ORDER_SQL}
         """, (companyid, orderid))
         items = [as_dict(row) for row in cur.fetchall()]
         # 가공 최적화 계획(임시저장 · 계획확정)에 들어 있는 품목: [보내기 취소]를 막는 데 쓴다
@@ -263,6 +296,7 @@ def get_order(companyid, orderid):
 
 def update_order(companyid, orderid, buyer, recipient, order_date, due_date, delivery_location, actor=None):
     """Update editable confirmed-order header fields within the tenant."""
+    _check_dates(order_date, due_date)
     with connection() as conn:
         with conn.cursor() as cur:
             cur.execute("""
@@ -313,8 +347,11 @@ def _insert_order(cur, companyid, companyname, username, email, request_id, head
             missing_rows.append(f"{position}행 {', '.join(missing)}")
     if missing_rows:
         raise ValueError("필수값을 입력해 주세요: " + " / ".join(missing_rows[:5]))
-    _require_master_item_names(cur, companyid, [(position, item.source_product_name) for position, item in enumerate(items, start=1)])
+    _check_dates(header.order_date, header.due_date)
+    spellings = _require_master_item_names(cur, companyid, [(position, item.source_product_name) for position, item in enumerate(items, start=1)])
     _check_item_values(list(enumerate(items, start=1)))
+    companyname = str(companyname or "")[:HEADER_COMPANYNAME_MAX]
+    username = str(username or "")[:USERNAME_MAX]
 
     prefix = datetime.now(ZoneInfo("Asia/Seoul")).strftime("AI%Y%m%d")
     # Advisory transaction lock serializes numbering only within this company.
@@ -331,7 +368,8 @@ def _insert_order(cur, companyid, companyname, username, email, request_id, head
         SELECT COALESCE(MAX(substring(orderid from %s)::integer), 0) AS last_number
         FROM aiorder01t WHERE companyid = %s AND orderid ~ %s
     """, (r"[0-9]{5}$", companyid, f"^{prefix}[0-9]{{5}}$"))
-    number = cur.fetchone()["last_number"] + 1
+    # 번호 카운터(ainumber01t): 삭제된 주문의 번호도 다시 쓰지 않는다 · 예전 데이터의 MAX 뒤부터 이어서
+    number = next_number(cur, companyid, f"AIORDER:{prefix}", cur.fetchone()["last_number"])
     if number > 99999:
         raise ValueError("오늘의 주문번호 한도를 초과했습니다.")
     orderid = f"{prefix}{number:05d}"
@@ -343,14 +381,16 @@ def _insert_order(cur, companyid, companyname, username, email, request_id, head
     """, (companyid, companyname, orderid, request_id, username, email,
           header.buyer, header.recipient, header.order_date, header.due_date, header.delivery_location,
           sourcefilename, email or None))
-    for lineno, item in enumerate(items, start=1):
+    # 상세 행 번호도 카운터로 받는다 (새 주문이라 1..n) · sortno = 화면 순서
+    linenos = reserve_numbers(cur, companyid, f"AILINE:{orderid}", len(items), 0)
+    for position, (lineno, item) in enumerate(zip(linenos, items), start=1):
         cur.execute("""
             INSERT INTO aiorder02t
-                (companyid, companyname, orderid, lineno, itemname, steelgrade, surface, size,
+                (companyid, companyname, orderid, lineno, sortno, itemname, steelgrade, surface, size,
                  thickness, width, length, quantity, quantity_unit, weight_kg, notes,
                  quantity_raw, weight_raw, created_by)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        """, (companyid, companyname, orderid, lineno, item.source_product_name,
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """, (companyid, companyname, orderid, lineno, position, _canonical_name(spellings, item.source_product_name),
               item.steel_grade, item.surface, item.spec_raw, item.thickness, item.width, item.length,
               item.quantity, item.quantity_unit, item.weight_kg, item.notes,
               item.quantity_raw, item.weight_raw, email or None))
@@ -367,7 +407,11 @@ def create_manual_order(companyid, companyname, username, email, payload):
 
 
 def update_order_items(companyid, orderid, items, actor=None):
-    """Save editable order rows, retaining existing line IDs and appending new IDs."""
+    """Save editable order rows, retaining existing line IDs and appending new IDs.
+    새 행 번호는 카운터(ainumber01t 'AILINE:<주문번호>')로 받아 지운 행 번호를 다시 쓰지 않는다 (aiplan02t · aiorder03t 가 lineno 를 참조).
+    화면 순서는 sortno(1..n)에 저장한다 (기존 lineno 는 절대 바꾸지 않는다)."""
+    if not items:
+        raise ValueError("상세 품목이 없습니다. 품목을 1건 이상 입력해 주세요. (주문 전체를 지우려면 주문 삭제를 사용해 주세요.)")
     with connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
@@ -413,41 +457,45 @@ def update_order_items(companyid, orderid, items, actor=None):
                     missing_rows.append(f"{position}행 {', '.join(missing)}")
             if missing_rows:
                 raise ValueError("필수값을 입력해 주세요: " + " / ".join(missing_rows[:5]))
-            _require_master_item_names(cur, companyid, [
+            spellings = _require_master_item_names(cur, companyid, [
                 (position, item.itemname) for position, item in enumerate(items, start=1)
                 if item.lineno not in locked_lines
             ])
             _check_item_values([(position, item) for position, item in enumerate(items, start=1) if item.lineno not in locked_lines])
 
-            next_lineno = max(existing_lines, default=0)
+            new_count = sum(1 for item in items if item.lineno is None)
+            new_linenos = iter(reserve_numbers(cur, companyid, f"AILINE:{orderid}", new_count, max(existing_lines, default=0)))
+            line_companyname = str(header["companyname"] or "")[:LINE_COMPANYNAME_MAX]
 
-            for item in items:
+            for position, item in enumerate(items, start=1):
                 if item.lineno in locked_lines:
-                    continue  # 보낸 품목은 그대로 둔다 (화면에서도 잠김)
+                    # 보낸 품목은 내용을 그대로 두고 화면 순서(sortno)만 맞춘다 (바뀐 경우만 · 수정일시는 그대로)
+                    cur.execute("UPDATE aiorder02t SET sortno=%s WHERE companyid=%s AND orderid=%s AND lineno=%s AND sortno IS DISTINCT FROM %s",
+                                (position, companyid, orderid, item.lineno, position))
+                    continue
                 text = lambda value: (str(value).strip() or None) if value is not None else None  # 빈칸은 NULL 로
                 values = (
-                    text(item.itemname), text(item.steelgrade), text(item.surface), text(item.size), item.thickness, item.width,
+                    _canonical_name(spellings, item.itemname), text(item.steelgrade), text(item.surface), text(item.size), item.thickness, item.width,
                     item.length, item.quantity, text(item.quantity_unit), item.weight_kg,
                     text(item.notes), text(item.quantity_raw), text(item.weight_raw),
                 )
                 if item.lineno is None:
-                    next_lineno += 1
                     cur.execute("""
                         INSERT INTO aiorder02t
-                            (companyid, companyname, orderid, lineno, itemname, steelgrade, surface, size,
+                            (companyid, companyname, orderid, lineno, sortno, itemname, steelgrade, surface, size,
                              thickness, width, length, quantity, quantity_unit, weight_kg, notes,
                              quantity_raw, weight_raw, created_by)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    """, (companyid, header["companyname"], orderid, next_lineno, *values, actor or None))
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    """, (companyid, line_companyname, orderid, next(new_linenos), position, *values, actor or None))
                 else:
                     cur.execute("""
                         UPDATE aiorder02t
-                        SET itemname=%s, steelgrade=%s, surface=%s, size=%s, thickness=%s, width=%s,
+                        SET sortno=%s, itemname=%s, steelgrade=%s, surface=%s, size=%s, thickness=%s, width=%s,
                             length=%s, quantity=%s, quantity_unit=%s, weight_kg=%s,
                             notes=%s, quantity_raw=%s, weight_raw=%s,
                             updated_at=CURRENT_TIMESTAMP, updated_by=COALESCE(%s, updated_by)
                         WHERE companyid=%s AND orderid=%s AND lineno=%s
-                    """, (*values, actor or None, companyid, orderid, item.lineno))
+                    """, (position, *values, actor or None, companyid, orderid, item.lineno))
                     if cur.rowcount != 1:
                         raise ValueError("주문 상세 행을 찾을 수 없습니다. 다시 조회한 뒤 저장해 주세요.")
             cur.execute(
@@ -474,6 +522,8 @@ def cancel_order(companyid, orderid):
                 raise ValueError("가공 최적화로 보낸 품목이 있어 주문을 삭제할 수 없습니다.")
             cur.execute("DELETE FROM aiorder02t WHERE companyid=%s AND orderid=%s", (companyid, orderid))
             cur.execute("DELETE FROM aiorder01t WHERE companyid=%s AND orderid=%s", (companyid, orderid))
+            # 주문번호는 다시 쓰지 않으므로(AIORDER 카운터) 이 주문의 행 번호 카운터는 더 쓸 일이 없다
+            cur.execute("DELETE FROM ainumber01t WHERE companyid=%s AND numkey=%s", (companyid, f"AILINE:{orderid}"))
         conn.commit()
     return True
 
@@ -583,6 +633,11 @@ def set_optimize_status(companyid, orderid, linenos, send, actor=None):
         raise ValueError("품목을 선택해 주세요.")
     source, target = ("NONE", "WAITING") if send else ("WAITING", "NONE")
     with connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        if not send:
+            # 보내기 취소는 가공 최적화의 계획 저장(save_plan)과 같은 회사 단위 잠금을 먼저 잡는다.
+            # 계획 저장은 품목 행을 잠그지 않고 상태만 읽으므로, 잠금 없이 동시에 실행되면
+            # '계획에 없음' 확인 뒤 계획에 들어간 품목이 미전송으로 돌아갈 수 있다. (잠금 순서: 회사 잠금 → 행 잠금, 계획 저장과 같음)
+            cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"ai-plan:{companyid}",))
         cur.execute("SELECT 1 FROM aiorder01t WHERE companyid=%s AND orderid=%s FOR UPDATE", (companyid, orderid))
         if cur.fetchone() is None:
             return None

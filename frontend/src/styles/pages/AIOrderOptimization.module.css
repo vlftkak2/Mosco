@@ -1293,3 +1293,177 @@
 :global([data-steel-theme='dark']) .pickState.statePicked { --st-fg: #5fd08f; }
 :global([data-steel-theme='dark']) .pickState.stateOff { --st-fg: #ff7e7b; }
 :global([data-steel-theme='dark']) .pickState.stateWarn { --st-fg: #f5b455; }
+
+/* 과거 매입이력 · 가공이력 창 (대기 품목 창과 같은 flat 모양): 적합 표시는 점 + 색 글자(고를 수 있음 초록 · 없음 빨강), 행은 흰색(보고 있는 행은 왼쪽 빨간 줄만),
+   오른쪽 상세는 상자 없이 흰 바탕 + 얇은 선 */
+.hxFitOk.hxFitOk.hxFitOk, .hxFitNo.hxFitNo.hxFitNo { height: auto; padding: 0; border-radius: 0; background: transparent; font-weight: 700; }
+.hxFitOk.hxFitOk.hxFitOk::before, .hxFitNo.hxFitNo.hxFitNo::before { width: 7px; height: 7px; }
+.hxFitOk.hxFitOk.hxFitOk { color: #15803d; }
+.hxFitNo.hxFitNo.hxFitNo { color: #d9343a; }
+:global([data-steel-theme='dark']) .hxFitOk.hxFitOk.hxFitOk { background: transparent; color: #5fd08f; }
+:global([data-steel-theme='dark']) .hxFitNo.hxFitNo.hxFitNo { background: transparent; color: #ff7e7b; }
+.hxFocusRow.hxFocusRow td, .hxFocusBg.hxFocusBg td { background: var(--dk-bg-ffffff, #fff) !important; }
+.hxSplitDetail.hxSplitDetail.hxSplitDetail { gap: 0; padding: 16px 20px; border-left: 1px solid var(--dk-ln-eef1f4, #eef1f4); background: var(--dk-bg-ffffff, #fff); }
+.hxSplitDetail.hxSplitDetail.hxSplitDetail .hxCard { padding: 0 0 14px; border: 0; border-bottom: 1px solid var(--dk-ln-eef1f4, #eef1f4); border-radius: 0; background: transparent; box-shadow: none; }
+.hxSplitDetail.hxSplitDetail.hxSplitDetail .hxCard + .hxCard { padding-top: 12px; }
+.hxSplitDetail.hxSplitDetail.hxSplitDetail .hxCard:last-child { border-bottom: 0; }
+.hxSplitDetail.hxSplitDetail.hxSplitDetail .hxPillOk, .hxSplitDetail.hxSplitDetail.hxSplitDetail .hxPillNo { display: inline-flex; align-items: center; gap: 5px; height: auto; padding: 0; border-radius: 0; background: transparent; font-weight: 700; line-height: 1.4; }
+.hxSplitDetail.hxSplitDetail.hxSplitDetail .hxPillOk::before, .hxSplitDetail.hxSplitDetail.hxSplitDetail .hxPillNo::before { width: 7px; height: 7px; border-radius: 50%; background: currentColor; content: ""; }
+.hxSplitDetail.hxSplitDetail.hxSplitDetail .hxPillOk { color: #15803d; }
+.hxSplitDetail.hxSplitDetail.hxSplitDetail .hxPillNo { color: #d9343a; }
+:global([data-steel-theme='dark']) .hxSplitDetail.hxSplitDetail.hxSplitDetail .hxPillOk { color: #5fd08f; }
+:global([data-steel-theme='dark']) .hxSplitDetail.hxSplitDetail.hxSplitDetail .hxPillNo { color: #ff7e7b; }
+.hxSplitDetail.hxSplitDetail.hxSplitDetail .hxResult, .hxSplitDetail.hxSplitDetail.hxSplitDetail .hxBlocked { margin-top: 12px; padding: 12px 0 0; border: 0; border-top: 1px solid var(--dk-ln-eef1f4, #eef1f4); border-radius: 0; background: transparent; box-shadow: none; }
+
+/* 이력 상세 (오른쪽): 상태 → 규격(크게) → 판정 · 이유 → 세부 2열. 상자 없이 흰 바탕 · 왼쪽 색 줄만 */
+.hxD { display: flex; min-width: 0; flex-direction: column; }
+.hxDStatus { display: inline-flex; align-self: flex-start; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; }
+.hxDStatus::before { width: 7px; height: 7px; border-radius: 50%; background: currentColor; content: ""; }
+.hxDOk { color: #15803d; } .hxDNo { color: #d9343a; }
+.hxDHero { margin-top: 10px; overflow: hidden; color: var(--dk-tx-0f172a, #0f172a); font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -.02em; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
+.hxDSub { margin-top: 6px; color: var(--dk-tx-64748b, #64748b); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.hxDNote { display: flex; flex-direction: column; gap: 3px; margin-top: 16px; padding: 2px 0 2px 12px; border-left: 2px solid; color: var(--dk-tx-475569, #475569); font-size: 12.5px; line-height: 1.6; word-break: keep-all; }
+.hxDNote b { font-size: 12.5px; font-weight: 700; }
+.hxDNoteOk { border-left-color: #15803d; } .hxDNoteOk b { color: #15803d; }
+.hxDNoteNo { border-left-color: #d9343a; } .hxDNoteNo b { color: #d9343a; }
+.hxDNoteInfo { border-left-color: var(--dk-ln-cbd5e1, #cbd5e1); } .hxDNoteInfo b { color: var(--dk-tx-334155, #334155); }
+.hxDPattern { margin-top: 14px; }
+.hxDSection { margin-top: 22px; padding-bottom: 8px; border-bottom: 1px solid var(--dk-ln-eef1f4, #eef1f4); color: var(--dk-tx-94a3b8, #94a3b8); font-size: 11.5px; font-weight: 700; }
+.hxDFacts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px 18px; margin: 12px 0 0; }
+.hxDFacts > div { min-width: 0; }
+.hxDFacts > .hxDWide { grid-column: 1 / -1; }
+.hxDFacts dt { margin: 0 0 3px; color: var(--dk-tx-94a3b8, #94a3b8); font-size: 11.5px; font-weight: 600; }
+.hxDFacts dd { margin: 0; overflow: hidden; color: var(--dk-tx-1e293b, #1e293b); font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+:global([data-steel-theme='dark']) .hxDOk, :global([data-steel-theme='dark']) .hxDNoteOk b { color: #5fd08f; }
+:global([data-steel-theme='dark']) .hxDNoteOk { border-left-color: #5fd08f; }
+:global([data-steel-theme='dark']) .hxDNo, :global([data-steel-theme='dark']) .hxDNoteNo b { color: #ff7e7b; }
+:global([data-steel-theme='dark']) .hxDNoteNo { border-left-color: #ff7e7b; }
+
+/* 이력 상세 다듬기: 규격 3칸(두께 · 폭 · 길이) · 세부는 이름 | 값 한 줄 목록 (스크롤 없이 한눈에) */
+.hxDDims { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 12px; }
+.hxDDims > div { display: flex; min-width: 0; flex-direction: column; gap: 4px; padding: 0 12px; border-left: 1px solid var(--dk-ln-eef1f4, #eef1f4); }
+.hxDDims > div:first-child { padding-left: 0; border-left: 0; }
+.hxDDims span { color: var(--dk-tx-94a3b8, #94a3b8); font-size: 11.5px; font-weight: 600; }
+.hxDDims strong { overflow: hidden; color: var(--dk-tx-0f172a, #0f172a); font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -.02em; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
+.hxDDims small { margin-left: 2px; color: var(--dk-tx-94a3b8, #94a3b8); font-size: 11px; font-weight: 600; letter-spacing: 0; }
+.hxDDims + .hxDSub { margin-top: 10px; }
+.hxD .hxDFacts { display: block; margin: 18px 0 0; padding-top: 4px; border-top: 1px solid var(--dk-ln-eef1f4, #eef1f4); }
+.hxD .hxDFacts > div, .hxD .hxDFacts > .hxDWide { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: baseline; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--dk-ln-f4f5f7, #f4f5f7); }
+.hxD .hxDFacts > div:last-child { border-bottom: 0; }
+.hxD .hxDFacts dt { margin: 0; font-size: 12px; }
+.hxD .hxDFacts dd { font-size: 12.5px; }
+:global([data-steel-theme='dark']) .hxD .hxDFacts > div { border-bottom-color: #23272e; }
+
+/* 이력 상세 v2: 상단 = 상태 칩 + 중량 · 구분 · 일자 · 규격 카드 · 안내 상자는 차분한 파란 계열 (고를 수 있으면 초록) */
+.hxDTop { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; }
+.hxDMeta { color: var(--dk-tx-64748b, #64748b); font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.hxD .hxDStatus { height: 24px; padding: 0 10px 0 9px; border-radius: 999px; font-size: 12px; }
+.hxD .hxDOk { background: #e9f7ef; color: #1f8a52; }
+.hxD .hxDNo { background: #e8f0fc; color: #2f64b5; }
+.hxD .hxDDims { margin-top: 12px; padding: 12px 14px; border: 1px solid #e1eaf7; border-radius: 10px; background: #f5f8fe; }
+.hxD .hxDDims > div { border-left-color: #e1eaf7; }
+.hxD .hxDHero { margin-top: 12px; }
+.hxD .hxDNote { gap: 4px; margin-top: 14px; padding: 11px 13px; border: 1px solid; border-radius: 10px; }
+.hxD .hxDNoteNo { border-color: #d5e3f8; background: #f1f6fe; color: #44536a; }
+.hxD .hxDNoteNo b { color: #2f64b5; }
+.hxD .hxDNoteOk { border-color: #cdebd9; background: #f2faf5; color: #3f5a4b; }
+.hxD .hxDNoteOk b { color: #1f8a52; }
+.hxD .hxDNoteInfo { border-color: #e1eaf7; background: #f5f8fe; }
+.hxD .hxDFacts { margin-top: 16px; }
+.hxD .hxDFacts dt { color: var(--dk-tx-8b95a3, #8b95a3); }
+:global([data-steel-theme='dark']) .hxD .hxDOk { background: #15291e; color: #6fd39a; }
+:global([data-steel-theme='dark']) .hxD .hxDNo { background: #16243a; color: #8db8f2; }
+:global([data-steel-theme='dark']) .hxD .hxDDims { border-color: #243247; background: #18212e; }
+:global([data-steel-theme='dark']) .hxD .hxDDims > div { border-left-color: #243247; }
+:global([data-steel-theme='dark']) .hxD .hxDNoteNo { border-color: #26405f; background: #152235; color: #c3d2e6; }
+:global([data-steel-theme='dark']) .hxD .hxDNoteNo b { color: #8db8f2; }
+:global([data-steel-theme='dark']) .hxD .hxDNoteOk { border-color: #1f4a33; background: #13241b; color: #b9d8c6; }
+:global([data-steel-theme='dark']) .hxD .hxDNoteOk b { color: #6fd39a; }
+:global([data-steel-theme='dark']) .hxD .hxDNoteInfo { border-color: #243247; background: #18212e; }
+
+/* 대기 품목 상태: 더 부드럽게 (추가 = Mantine red.8 · 추가 불가 = 회색 · 추가는 연한 초록 · 굵기 낮춤) */
+.state.state.pickState { font-weight: 600; }
+.pickState.stateWait { --st-fg: #3b74c9; }
+.pickState.statePicked { --st-fg: #e03131; }
+.pickState.stateOff { --st-fg: #a3adba; }
+.pickState.stateWarn { --st-fg: #c98a3d; }
+:global([data-steel-theme='dark']) .pickState.stateOff { --st-fg: #7d8794; }
+:global([data-steel-theme='dark']) .pickState.statePicked { --st-fg: #ff8787; }
+.state.state.pickState::before { display: none; }   /* 대기 품목 상태: 앞 동그라미 없이 글자만 */
+
+/* 과거 매입이력: 적합 상태(기추천 · 폭 부족 · 적합 등) 앞 동그라미 없이 글자만 */
+.hxFitOk.hxFitOk.hxFitOk::before, .hxFitNo.hxFitNo.hxFitNo::before, .hxDStatus.hxDStatus::before,
+.hxSplitDetail.hxSplitDetail.hxSplitDetail .hxPillOk.hxPillOk::before, .hxSplitDetail.hxSplitDetail.hxSplitDetail .hxPillNo.hxPillNo::before { display: none; }
+.hxD .hxDStatus.hxDStatus { padding: 0 10px; }
+/* 왼쪽 표: 고를 수 없는 이력은 비활성 회색 (오른쪽 상세 배지는 파란색 그대로) */
+.hxFitNo.hxFitNo.hxFitNo { color: #9aa3ae; font-weight: 600; }
+:global([data-steel-theme='dark']) .hxFitNo.hxFitNo.hxFitNo { color: #8590a0; }
+
+/* 계산 보기: 생산 막대 = 메뉴 포인트(빨강)의 연한 톤 + 진한 빨강 글자 (진한 회색 → 부드럽게) · 로스는 연회색 빗금 그대로 */
+.calcBalanceProd.calcBalanceProd.calcBalanceProd { background: linear-gradient(90deg, #fbd5d7, #f7c1c4) !important; color: #b4232a !important; }
+.calcBalanceBar > .calcBalanceProd.calcBalanceProd.calcBalanceProd { box-shadow: inset 0 0 0 1px rgba(224, 67, 75, .18); }
+:global([data-steel-theme='dark']) .calcBalanceProd.calcBalanceProd.calcBalanceProd { background: linear-gradient(90deg, #4a2226, #5a262b) !important; color: #ffa3a6 !important; }
+:global([data-steel-theme='dark']) .calcBalanceLoss.calcBalanceLoss { background: repeating-linear-gradient(45deg, #3a4049 0 5px, #2a2f38 5px 10px) !important; color: #aeb5c0 !important; }
+.calcBalanceLegend i.calcBalanceProd { box-shadow: inset 0 0 0 1px rgba(224, 67, 75, .35); }
+
+/* 과거 가공이력 상세: 가공패턴 줄 (매입이력 규격 카드 아래 · 같은 파란 계열) */
+.hxDPat { display: flex; min-width: 0; flex-direction: column; gap: 4px; margin-top: 10px; padding: 10px 14px; border: 1px solid #e1eaf7; border-radius: 10px; background: #f5f8fe; }
+.hxDPat span { color: var(--dk-tx-94a3b8, #94a3b8); font-size: 11.5px; font-weight: 600; }
+.hxDPat strong { overflow: hidden; color: var(--dk-tx-0f172a, #0f172a); font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+:global([data-steel-theme='dark']) .hxDPat { border-color: #243247; background: #18212e; }
+
+/* 과거 가공이력 · 직접 입력 탭: 매입이력 상세와 같은 흰 바탕 + 연한 파랑 카드 */
+.hxManualPane.hxManualPane { background: var(--dk-bg-ffffff, #fff); }
+.hxManualPane .hxChips { align-self: flex-start; padding: 12px 14px; border: 1px solid #e1eaf7; border-radius: 10px; background: #f5f8fe; }
+.hxManualPane .hxChips span { border-color: #d5e3f8; background: #fff; color: #2f64b5; }
+:global([data-steel-theme='dark']) .hxManualPane.hxManualPane { background: transparent; }
+:global([data-steel-theme='dark']) .hxManualPane .hxChips { border-color: #243247; background: #18212e; }
+:global([data-steel-theme='dark']) .hxManualPane .hxChips span { border-color: #26405f; background: #152235; color: #8db8f2; }
+
+/* ③ 추가한 가공 후보 칩: 빨간 알약 → 이름표 + 연한 파랑 칩 (이력 상세와 같은 톤) · × 는 작은 원 */
+.refs.refs { align-items: center; gap: 6px; margin: 0 0 10px; padding: 8px 10px; border: 1px dashed #cfdcf0; border-radius: 10px; background: #f7faff; }
+.refsLabel { margin-right: 2px; color: var(--dk-tx-64748b, #64748b); font-size: 11.5px; font-weight: 600; }
+.refs .ref.ref { height: 26px; gap: 4px; padding: 0 4px 0 10px; border: 1px solid #d5e3f8; border-radius: 8px; background: #fff; color: #2f64b5; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.refs .ref.ref button { display: inline-flex; width: 18px; height: 18px; align-items: center; justify-content: center; padding: 0; border-radius: 50%; color: #8aa4c8; font-size: 13px; }
+.refs .ref.ref button:hover { background: #e8f0fc; color: #2f64b5; }
+:global([data-steel-theme='dark']) .refs.refs { border-color: #2a3c56; background: #151d29; }
+:global([data-steel-theme='dark']) .refs .ref.ref { border-color: #26405f; background: #18243a; color: #8db8f2; }
+:global([data-steel-theme='dark']) .refs .ref.ref button { color: #6f8db5; }
+:global([data-steel-theme='dark']) .refs .ref.ref button:hover { background: #22324a; color: #b5d0f5; }
+
+/* 계산 실패: 빈 결과('후보가 없습니다')와 구분되는 오류 줄 + [다시 시도] */
+.calcError { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border: 1px solid #f3c9cb; border-radius: 8px; background: #fff6f6; }
+.calcError > div { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.calcError strong { color: #b4232a; font-size: 13px; font-weight: 700; }
+.calcError span { color: var(--dk-tx-4a586d, #4a586d); font-size: 12.5px; line-height: 1.5; word-break: keep-all; }
+:global([data-steel-theme='dark']) .calcError { border-color: #5a2a2e; background: #2a1719; }
+:global([data-steel-theme='dark']) .calcError strong { color: #ff8a8f; }
+:global([data-steel-theme='dark']) .calcError span { color: #c9cfd8; }
+
+/* 신규 매입 계획: 재고가공등록 버튼은 끄고 이유를 바로 옆에 */
+.pushRightBlock { margin-left: auto; }
+.processBlocked { display: inline-flex; align-items: center; gap: 8px; }
+.processBlocked small { color: var(--dk-tx-8b95a3, #8b95a3); font-size: 11.5px; white-space: nowrap; }
+.processBlocked button:disabled { cursor: not-allowed; opacity: .45; }
+
+/* ③ 소수점 표시 전환 (화면 표시만 · 계산 · 저장은 항상 소수 셋째 자리) */
+.kgToggle { height: 28px; margin-right: 6px; padding: 0 10px; border: 1px solid var(--dk-ln-dfe4ea, #dfe4ea); border-radius: 6px; background: var(--dk-bg-ffffff, #fff);
+  color: var(--dk-tx-64748b, #64748b); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.kgToggle:hover { border-color: #b9c6d8; color: var(--dk-tx-1e293b, #1e293b); }
+.kgToggleOn { border-color: #cfe0f5; background: #f1f6fe; color: #2f64b5; }
+:global([data-steel-theme='dark']) .kgToggleOn { border-color: #2a4466; background: #172338; color: #8db8f2; }
+
+/* 확정 창 (시트): 필요 원판 · 원판 부족 · 제품 부족 · 제품 초과 매수 */
+.confirmSheets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px; }
+.confirmSheets > div { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border: 1px dashed var(--dk-ln-dfe4ea, #dfe4ea); border-radius: 4px; }
+.confirmSheets span { color: var(--dk-tx-6b7789, #6b7789); font-size: 11.5px; font-weight: 700; }
+.confirmSheets b { color: var(--dk-tx-1e2e45, #1e2e45); font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.confirmSheets small { margin-left: 2px; color: var(--dk-tx-8b95a3, #8b95a3); font-size: 11px; font-weight: 600; }
+.confirmSheets .confirmBad { border-color: #f1b8bb; border-style: solid; background: var(--dk-bg-fff6f6, #fff6f6); }
+.confirmSheets .confirmBad b { color: #c9353d; }
+.confirmSheets .confirmOver { border-color: #f3d3a6; border-style: solid; background: var(--dk-bg-fff9f0, #fff9f0); }
+.confirmSheets .confirmOver b { color: #b2560d; }
+:global([data-steel-theme='dark']) .confirmSheets .confirmBad { border-color: #5a2a2e; background: #2a1719; }
+:global([data-steel-theme='dark']) .confirmSheets .confirmBad b { color: #ff8a8f; }
+:global([data-steel-theme='dark']) .confirmSheets .confirmOver { border-color: #5a4220; background: #2a2114; }
+:global([data-steel-theme='dark']) .confirmSheets .confirmOver b { color: #f0b06a; }

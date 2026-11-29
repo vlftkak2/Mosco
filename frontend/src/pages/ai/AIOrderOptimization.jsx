@@ -2,7 +2,7 @@
 // 주문서 관리에서 보낸 "최적화 대기" 품목 → ① 발주·원자재 확인 → ② 원자재 후보 → ③ 원자재·가공방식 → ④ 추천조합
 // → 임시저장 / 계획 확정 (품목 계획확정, 원자재 현재고 예약) / 계획 취소 / 주문서 관리로 돌려보내기.
 // 계산은 서버(backend/services/ai/AIOrderOptimization.py)에서 하고 화면은 결과를 보여준다.
-import { Component, Fragment, Suspense, lazy, memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Component, Fragment, Suspense, createContext, lazy, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ActionIcon, Box, Button, Group, Modal, NumberInput, Pagination, Paper, Popover, SegmentedControl, Select, Stack, Text, TextInput } from '@mantine/core';
@@ -23,7 +23,7 @@ import outboundClasses from '../../styles/pages/OutboundRegister.module.css';
 import classes from '../../styles/pages/AIOrderOptimization.module.css';
 import confirmBase from '../../styles/components/ConfirmDeleteModal.module.css';
 import m from '../../styles/pages/AIOrderManage.module.css';
-import { HistoryModal, prefetchHistory } from './AIOrderOptimizationHistory';
+import { HistoryModal, prefetchHistory, prefetchSalesHistory } from './AIOrderOptimizationHistory';
 import { CalcPopover, coilCalcSections, sheetCalcSections } from './AIOrderCalcExplain';
 import OptimizationGuideModal from './AIOrderOptimizationGuide';
 import PickerModal, { ColumnResizeHandle, PickerEmpty as SharedPickerEmpty, pickerClasses, useResizableColumns } from '../../components/common/PickerModal';
@@ -34,6 +34,10 @@ const authConfig = () => ({ headers: { Authorization: `Bearer ${localStorage.get
 const errorText = (error, fallback) => apiErrorMessage(error, fallback);
 const fmt = (value, digits = 1) => (value === null || value === undefined || value === '' ? '–'
   : Number(value).toLocaleString('ko-KR', { maximumFractionDigits: digits }));
+// kg 표시: 생산 · 로스는 투입이 정수면 kg 정수, 소수면 소수 둘째 자리까지 계산된다 (서버). 화면은 [소수점] 켜면 둘째 자리까지, 끄면 kg 정수로만 보인다
+const KG_DIGITS_KEY = 'ai-opt-kg-digits';
+const KgDigits = createContext(2);
+const useKg = () => { const digits = useContext(KgDigits); return useCallback((value) => fmt(value, digits), [digits]); };
 const dateText = (value) => (value ? String(value).slice(0, 10) : '');
 const keyOf = (row) => `${row.orderid}|${row.lineno}`;
 const PICKER_PAGE_SIZE = 20;
@@ -242,6 +246,7 @@ function Card({ number, title, actions, children, bodyClass = classes.cardBody }
 
 // 코일 슬리팅 배치 (차수별 막대). 차수마다 칼 배치가 다를 수 있다 (단독 + 등분 = 품목별 차수)
 const CoilViz = memo(function CoilViz({ plan, rawWidth }) {
+  const kg = useKg();
   if (!plan) return null;
   const order = plan.pieces.map((piece) => piece.width);
   const runs = (plan.runs?.length ? plan.runs : [{ weight: plan.input_weight }]).map((run) => {
@@ -257,13 +262,13 @@ const CoilViz = memo(function CoilViz({ plan, rawWidth }) {
     const cuts = run.pieces.reduce((sum, piece) => sum + piece.cuts, 0);
     const colorOf = (piece) => (piece.extra ? '#eef1f4' : sheetColor(Math.max(0, order.indexOf(piece.width))));
     return <div key={index} className={classes.cvRun}>
-      <div className={classes.cvRunHead}><b>{run.label || (runs.length > 1 ? `${index + 1}차 가공` : '가공')}</b><span>투입 {fmt(run.weight)}kg · {cuts}칼</span></div>
+      <div className={classes.cvRunHead}><b>{run.label || (runs.length > 1 ? `${index + 1}차 가공` : '가공')}</b><span>투입 {kg(run.weight)}kg · {cuts}칼</span></div>
       <div className={classes.sheetMeta}>원코일 {fmt(total)}mm · 칼 {cuts}개 · 사용폭 {fmt(run.used)}mm · {run.trim > 0 ? `기본 로스 ${fmt(run.trim)}mm · ` : ''}잔여폭 {fmt(run.spare)}mm</div>
       <div className={`${classes.dim} ${classes.cvDim}`}>
         <div className={classes.cvMain}>
           <div className={classes.cvTopLabel}>원코일 폭 {fmt(total)}</div>
           <div className={classes.cvSegs}>
-            {run.pieces.map((piece) => <div key={piece.width} className={classes.dimSeg} style={{ width: pct(piece.width * piece.cuts) }}>
+            {run.pieces.map((piece, pieceIndex) => <div key={`${piece.width}-${pieceIndex}`} className={classes.dimSeg} style={{ width: pct(piece.width * piece.cuts) }}>
               <span>{piece.cuts > 1 ? `${fmt(piece.width)} × ${piece.cuts}` : fmt(piece.width)}</span></div>)}
             {run.remain > 0.001 && <div className={`${classes.dimSeg} ${classes.dimSegRest} ${classes.cvSegLoss}`} style={{ width: pct(run.remain) }}><span>로스 {fmt(run.remain)}</span></div>}
           </div>
@@ -282,24 +287,29 @@ const CoilViz = memo(function CoilViz({ plan, rawWidth }) {
 
 // 과부족 표시 (주문 대비): 미생산 / 잔여 생산 / 일치 / ▼부족 / ▲초과
 function DeltaText({ piece }) {
+  const kg = useKg();
   if (piece.state === 'none') return <span className={classes.over}>미생산</span>;
   if (piece.extra) return <span className={classes.muted}>{piece.candidate ? '후보 생산' : '예측생산'}</span>;
   if (piece.remainder) return <span className={classes.muted}>잔여 생산</span>;
   const delta = piece.delta ?? 0;
-  if (Math.abs(delta) < 0.05) return <span className={classes.ok}>일치</span>;
-  return delta < 0 ? <span className={classes.under}>▼ {fmt(-delta)}kg 부족</span> : <span className={classes.over}>▲ {fmt(delta)}kg 초과</span>;
+  if (piece.with_remainder) {   // 중량 주문 + '나머지' 주문: 중량 주문만큼 모자라면 부족, 넘치는 양은 나머지 주문 몫
+    return piece.state === 'short' && delta < 0 ? <span className={classes.under}>▼ {kg(-delta)}kg 부족</span> : <span className={classes.muted}>나머지 포함</span>;
+  }
+  if (Math.abs(delta) < 0.0005) return <span className={classes.ok}>일치</span>;
+  return delta < 0 ? <span className={classes.under}>▼ {kg(-delta)}kg 부족</span> : <span className={classes.over}>▲ {kg(delta)}kg 초과</span>;
 }
 
 // ④ 추천안 카드 안: 폭별 주문 충족 한 줄씩 + 소코일 중량 경고
 // 정수 배부(int_produced)가 있으면 그 값으로 (결과 표 · 재고가공등록과 같은 kg)
 function CoilFillLines({ plan }) {
-  return <>{plan.pieces.filter((piece) => !piece.extra && piece.state).map((piece) => {
+  const kg = useKg();
+  return <>{plan.pieces.filter((piece) => !piece.extra && piece.state).map((piece, pieceIndex) => {
     const hasInt = piece.int_produced !== undefined;
-    const produced = hasInt ? fmt(piece.int_produced, 0) : fmt(piece.produced_weight);
+    const produced = hasInt ? kg(piece.int_produced) : kg(piece.produced_weight);
     const shown = hasInt && piece.int_delta !== null && piece.int_delta !== undefined ? { ...piece, delta: piece.int_delta } : piece;
-    return <span key={piece.width} className={`${classes.fill} ${piece.state === 'none' ? classes.fillBad : ''}`}>
-      {fmt(piece.width)}mm {piece.state === 'none' ? `미생산${piece.need_weight !== null && piece.need_weight !== undefined ? ` (주문 ${fmt(piece.need_weight)}kg)` : ''}`
-        : piece.remainder ? <>{produced}kg · 잔여 생산</> : <>{produced} / {fmt(piece.need_weight)}kg <DeltaText piece={shown} /></>}
+    return <span key={`${piece.width}-${pieceIndex}`} className={`${classes.fill} ${piece.state === 'none' ? classes.fillBad : ''}`}>
+      {fmt(piece.width)}mm {piece.state === 'none' ? `미생산${piece.need_weight !== null && piece.need_weight !== undefined ? ` (주문 ${kg(piece.need_weight)}kg)` : ''}`
+        : piece.remainder ? <>{produced}kg · 잔여 생산</> : <>{produced} / {kg(piece.need_weight)}kg{piece.with_remainder ? ' + 나머지' : ''} <DeltaText piece={shown} /></>}
     </span>;
   })}
   {(plan.issues || []).map((issue) => <span key={issue} className={`${classes.fill} ${classes.fillWarn}`}>⚠ {issue}</span>)}</>;
@@ -508,6 +518,7 @@ const PlanViz = memo(function PlanViz({ material, plan, rawWidth, rawLength, pat
 // ③ 코일 길이 샤링: 코일 전체 길이를 가로 바 한 줄로 (발주 순서대로 규격별 사용 구간 · 주문 초과 · 보관 코일)
 const COIL_SEG_STYLE = { over: '#f6d7b0', tail: '#e5e9ed' };
 function CoilBar({ plan }) {
+  const kg = useKg();
   const total = Number(plan.total_m) || 0;
   const segs = (plan.segments || []).filter((seg) => seg.m > 0);
   if (!total || !segs.length) return null;
@@ -520,15 +531,16 @@ function CoilBar({ plan }) {
     <div className={classes.coilBar}>{segs.map((seg, i) => <div key={i} className={`${classes.coilSeg} ${hatch(seg) ? classes.coilSegHatch : ''}`}
       style={{ width: `${(seg.m / total) * 100}%`, background: hatch(seg) ? undefined : bg(seg) }} title={`${seg.label} · ${fmt(seg.m)}m`}>
       {(seg.m / total) * 100 >= 7 ? <span>{seg.kind === 'over' ? `+${fmt(seg.m)}m` : `${fmt(seg.m)}m`}</span> : null}</div>)}</div>
-    <div className={classes.coilBarScale}><span>0m</span><span>코일 전체 {fmt(plan.total_m)}m ({fmt(plan.coil_weight)}kg)</span></div>
+    <div className={classes.coilBarScale}><span>0m</span><span>코일 전체 {fmt(plan.total_m)}m ({kg(plan.coil_weight)}kg)</span></div>
     <div className={classes.coilLegend}>{legend.map((seg) => <span key={segKey(seg)}>
       <i className={hatch(seg) ? classes.coilSegHatch : ''} style={{ background: hatch(seg) ? undefined : bg(seg) }} />{seg.label}</span>)}</div>
-    <div className={classes.coilBarSum}>가공 <b>{fmt(plan.process_m)}m ({fmt(plan.input_weight)}kg)</b> · 보관 <b>{fmt(plan.keep_m)}m ({fmt(plan.keep_kg)}kg)</b>
-      <span> · 주문 소요 길이 {fmt(plan.need_m)}m ({fmt(plan.need_kg)}kg)</span>
+    <div className={classes.coilBarSum}>가공 <b>{fmt(plan.process_m)}m ({kg(plan.input_weight)}kg)</b> · 보관 <b>{fmt(plan.keep_m)}m ({kg(plan.keep_kg)}kg)</b>
+      <span> · 주문 소요 길이 {fmt(plan.need_m)}m ({kg(plan.need_kg)}kg)</span>
       {diffs.map((piece) => <span key={piece.key} className={piece.short_qty ? classes.under : classes.over}> · {fmt(piece.width)} × {fmt(piece.length)} {piece.short_qty ? `▼ ${fmt(piece.short_qty, 0)}매 부족` : `▲ ${fmt(piece.over_qty, 0)}매 초과`}</span>)}</div>
   </div>;
 }
 function CoilShearResult({ plan, thickness }) {
+  const kg = useKg();
   // 제품 이론중량 = 폭 × 길이 × (두께 × 비중 + 도금상수) ÷ 1,000,000 (계획 값 factor · 예전 계획은 두께 × 7.85)
   const factor = Number(plan.factor) || Number(thickness || 0) * 7.85;
   const unit = (piece) => (Number(piece.width) * Number(piece.length) * factor) / 1e6;
@@ -539,23 +551,23 @@ function CoilShearResult({ plan, thickness }) {
   const orderKg = orders.reduce((sum, piece) => sum + unit(piece) * (piece.need_qty || 0), 0);
   return <div className={classes.result}>
     <div className={classes.flow}>
-      <span><small>코일 재고</small><b>{fmt(plan.coil_weight, 2)}kg</b></span>
-      <span><small>가공 · {meter(plan.used_mm)}</small><b>{fmt(plan.input_weight, 2)}kg</b></span>
-      <span><small>보관 코일 · {meter(plan.remain_mm)}</small><b>{fmt(plan.remain_kg, 2)}kg</b></span>
-      {plan.short_pcs > 0 && <span><small>부족 · {fmt(plan.short_pcs, 0)}매</small><b>{fmt(plan.short_kg, 2)}kg</b></span>}
-      {plan.int_production != null ? <><span><small>생산</small><b>{fmt(plan.int_production, 3)}kg</b></span><span><small>로스</small><b>{fmt(plan.int_loss, 3)}kg</b></span></>
-        : plan.loss_weight > 0.5 && <span><small>로스</small><b>{fmt(plan.loss_weight, 2)}kg</b></span>}
+      <span><small>코일 재고</small><b>{kg(plan.coil_weight)}kg</b></span>
+      <span><small>가공 · {meter(plan.used_mm)}</small><b>{kg(plan.input_weight)}kg</b></span>
+      <span><small>보관 코일 · {meter(plan.remain_mm)}</small><b>{kg(plan.remain_kg)}kg</b></span>
+      {plan.short_pcs > 0 && <span><small>부족 · {fmt(plan.short_pcs, 0)}매</small><b>{kg(plan.short_kg)}kg</b></span>}
+      {plan.int_production != null ? <><span><small>생산</small><b>{kg(plan.int_production)}kg</b></span><span><small>로스</small><b>{kg(plan.int_loss)}kg</b></span></>
+        : plan.loss_weight > 0.5 && <span><small>로스</small><b>{kg(plan.loss_weight)}kg</b></span>}
     </div>
     <div className={classes.resultTitle}>품목별 절단 <small>규격은 폭 × 길이(mm) · 이론중량 = 폭 × 길이 × (두께 × 비중 + 도금상수) ÷ 1,000,000</small></div>
     <div className={classes.resultScroll}><table className={classes.resultTable}>
       <thead><tr><th>제품 규격 (폭 × 길이)</th><th>절단 길이</th><th>발주</th><th>발주 이론중량</th><th>생산</th><th>생산중량</th><th>과부족</th></tr></thead>
       <tbody>
         {orders.map((piece) => <tr key={`o-${piece.key}`}><td>{fmt(piece.width)} × {fmt(piece.length)}</td><td>{meter(piece.used_mm)}</td><td>{fmt(piece.need_qty, 0)}매</td>
-          <td>{fmt(unit(piece) * piece.need_qty)}kg</td><td>{fmt(piece.produced_qty, 0)}매</td><td>{piece.int_produced != null ? `${fmt(piece.int_produced, 3)}kg` : `${fmt(unit(piece) * piece.produced_qty)}kg`}</td><td><SheetDelta value={piece.over_qty} /></td></tr>)}
+          <td>{kg(unit(piece) * piece.need_qty)}kg</td><td>{fmt(piece.produced_qty, 0)}매</td><td>{piece.int_produced != null ? `${kg(piece.int_produced)}kg` : `${kg(unit(piece) * piece.produced_qty)}kg`}</td><td><SheetDelta value={piece.over_qty} /></td></tr>)}
         {extras.map((piece) => <tr key={`x-${piece.key}`}><td>{fmt(piece.width)} × {fmt(piece.length)}<span className={classes.tag}>후보</span></td><td>{meter(piece.used_mm)}</td><td>잔량 활용</td>
-          <td>–</td><td>{fmt(piece.produced_qty, 0)}매</td><td>{fmt(unit(piece) * piece.produced_qty)}kg</td><td><span className={classes.muted}>후보 생산</span></td></tr>)}
+          <td>–</td><td>{fmt(piece.produced_qty, 0)}매</td><td>{kg(unit(piece) * piece.produced_qty)}kg</td><td><span className={classes.muted}>후보 생산</span></td></tr>)}
       </tbody>
-      <tfoot><tr><td>합계</td><td>{meter(plan.used_mm)}</td><td>{fmt(orderQty, 0)}매</td><td>{fmt(orderKg)}kg</td><td>{fmt(produced, 0)}매</td><td>{plan.int_production != null ? `${fmt(plan.int_production, 3)}kg` : `${fmt(plan.production_weight)}kg`}</td><td /></tr></tfoot>
+      <tfoot><tr><td>합계</td><td>{meter(plan.used_mm)}</td><td>{fmt(orderQty, 0)}매</td><td>{kg(orderKg)}kg</td><td>{fmt(produced, 0)}매</td><td>{plan.int_production != null ? `${kg(plan.int_production)}kg` : `${kg(plan.production_weight)}kg`}</td><td /></tr></tfoot>
     </table></div>
     <p className={classes.estimate}>※ 코일 단중(kg/m) = 코일 폭 × (두께 × 비중 + 도금상수) ÷ 1,000 = {fmt(plan.unit_kg_m, 4)}kg/m · 가공 길이 = 가공중량 ÷ 단중. 폭 방향 줄 수 = ⌊(코일 폭 − 폭 여유 {fmt(plan.side_trim ?? 0)}) ÷ 제품 폭⌋, 1장 절단 길이 = 제품 길이 + 길이 여유 {fmt(plan.len_allow ?? 0)}mm. 발주 순서대로 채우고 남는 길이는 마지막 규격에 더합니다(▲ 초과).</p>
   </div>;
@@ -576,6 +588,7 @@ function SheetFillLines({ plan }) {
 
 // ④ 오른쪽 결과: 투입 = 생산 + 로스 띠 + 폭(길이)별 생산 표. 예전에 저장된 계획(과부족 값 없음)도 그대로 보인다.
 const PlanResult = memo(function PlanResult({ plan, material, notes, patIdx = 0 }) {
+  const kg = useKg();
   if (!plan) return null;
   if (material === 'COIL') {
     const knives = plan.knives ?? plan.pieces.reduce((sum, piece) => sum + (piece.knives ?? piece.cuts), 0);
@@ -583,7 +596,7 @@ const PlanResult = memo(function PlanResult({ plan, material, notes, patIdx = 0 
     const runs = (plan.runs || []).filter((run) => (run.weight || 0) > 0);
     const multi = runs.length > 1;
     const runLabel = (run, index) => `${index + 1}차`;
-    // 숫자는 재고가공등록과 같은 kg 정수 배부 (서버 alloc: 차수 → 폭 → 칼, 같은 폭의 남는 kg 는 첫 줄).
+    // 숫자는 재고가공등록과 같은 kg 배부 (서버 alloc: 차수 → 폭 → 칼, 정수 투입 1kg / 소수 투입 0.01kg 단위).
     // 예전에 저장된 계획(alloc 없음)은 폭 비율 이론값으로 보여 준다.
     const hasInt = runs.length > 0 && runs.every((run) => run.alloc);
     const rawWidthOf = (run) => (run.used_width || 0) + (run.remain_width || 0);
@@ -597,23 +610,22 @@ const PlanResult = memo(function PlanResult({ plan, material, notes, patIdx = 0 
     const runLoss = (run) => (hasInt ? run.alloc.loss : run.weight - runProduced(run));
     const production = hasInt ? plan.int_production : plan.production_weight;
     const lossTotal = hasInt ? plan.int_loss : plan.loss_weight;
-    const digits = hasInt ? 0 : 2;
     // 칼당: 같은 폭은 첫 줄만 남는 kg 를 더 받는다 → 나머지 줄 값을 보여 주고 첫 줄은 툴팁
     const perCut = (piece) => {
-      if (!hasInt) return { text: `${fmt(piece.per_cut ?? piece.produced_weight / (piece.knives ?? piece.cuts))}kg`, title: '' };
+      if (!hasInt) return { text: `${kg(piece.per_cut ?? piece.produced_weight / (piece.knives ?? piece.cuts))}kg`, title: '' };
       const groups = runs.map((run) => groupOf(run, piece.width)).filter(Boolean);
       if (!groups.length) return { text: '–', title: '' };
       const each = groups.map((group) => group.lines[group.lines.length - 1]);
-      return { text: `${each.map((value) => fmt(value, 0)).join(' / ')}kg`,
-        title: groups.map((group, index) => `${multi ? `${index + 1}차 ` : ''}첫 줄 ${fmt(group.lines[0], 0)}kg · 나머지 ${fmt(group.lines[group.lines.length - 1], 0)}kg`).join('\n') };
+      return { text: `${each.map((value) => kg(value)).join(' / ')}kg`,
+        title: groups.map((group, index) => `${multi ? `${index + 1}차 ` : ''}첫 줄 ${kg(group.lines[0])}kg · 나머지 ${kg(group.lines[group.lines.length - 1])}kg`).join('\n') };
     };
     return <div className={classes.result}>
-      <CalcPopover sections={coilCalcSections(plan)} title="코일 슬리팅 계산 과정" subtitle={`${plan.pattern || ''}${plan.used_width ? ` · 원코일 ${fmt((plan.used_width || 0) + (plan.remain_width || 0))}mm` : ''}`}><div className={classes.flow}><span><small>투입</small><b>{fmt(plan.input_weight)}kg</b></span><span><small>생산</small><b>{fmt(production, digits ? 1 : 0)}kg</b></span>
-        <span><small>로스</small><b>{fmt(lossTotal, digits ? 1 : 0)}kg</b></span><span><small>수율</small><b>{fmt(plan.yield_rate, 2)}%</b></span></div></CalcPopover>
+      <CalcPopover sections={coilCalcSections(plan)} title="코일 슬리팅 계산 과정" subtitle={`${plan.pattern || ''}${plan.used_width ? ` · 원코일 ${fmt((plan.used_width || 0) + (plan.remain_width || 0))}mm` : ''}`}><div className={classes.flow}><span><small>투입</small><b>{kg(plan.input_weight)}kg</b></span><span><small>생산</small><b>{kg(production)}kg</b></span>
+        <span><small>로스</small><b>{kg(lossTotal)}kg</b></span><span><small>수율</small><b>{fmt(plan.yield_rate, 2)}%</b></span></div></CalcPopover>
       <div className={classes.resultTitle}>폭별 생산중량{multi ? <small>{runs.map(runLabel).join(' + ')} 합계 · 재고가공등록과 같은 kg 배부</small> : <small>재고가공등록과 같은 kg 배부</small>}</div>
       <div className={classes.resultScroll}><table className={`${classes.resultTable} ${multi ? classes.resultTableRuns : ''}`}>
         <thead><tr><th>제품폭</th><th>주문</th><th>칼수</th><th>칼당</th>
-          {multi && runs.map((run, index) => <th key={index} title={`${runLabel(run, index)} 투입 ${fmt(run.weight)}kg`}>{runLabel(run, index)}</th>)}
+          {multi && runs.map((run, index) => <th key={index} title={`${runLabel(run, index)} 투입 ${kg(run.weight)}kg`}>{runLabel(run, index)}</th>)}
           <th>{multi ? '합계' : '생산중량'}</th><th title="차수 로스를 폭별 생산 비율로 나눈 값 (재고가공등록 로스 배부와 같음)">로스</th><th>과부족</th></tr></thead>
         <tbody>{plan.pieces.map((piece, pieceIndex) => {
           const count = piece.knives ?? piece.cuts;
@@ -624,30 +636,30 @@ const PlanResult = memo(function PlanResult({ plan, material, notes, patIdx = 0 
           const deltaPiece = hasInt && piece.int_delta !== null && piece.int_delta !== undefined ? { ...piece, delta: piece.int_delta } : piece;
           return <tr key={`${piece.width}-${pieceIndex}`}>
             <td>{fmt(piece.width)}mm{piece.extra && piece.candidate ? <span className={classes.tag}>후보</span> : null}</td>
-            <td>{piece.extra ? (piece.candidate ? '가공 후보' : '발주 외') : piece.remainder ? '잔여' : `${fmt(piece.need_weight)}kg`}</td>
+            <td>{piece.extra ? (piece.candidate ? '가공 후보' : '발주 외') : piece.remainder ? '잔여' : `${kg(piece.need_weight)}kg${piece.with_remainder ? ' + 나머지' : ''}`}</td>
             <td>{count ? `${count}칼` : '–'}</td><td title={cut.title || undefined}>{cut.text}</td>
-            {multi && runs.map((run, index) => { const value = runWidthWeight(run, piece.width); return <td key={index} className={classes.runCell}>{value ? `${fmt(value, digits)}kg` : '–'}</td>; })}
-            <td>{fmt(produced, digits ? 1 : 0)}kg</td><td className={classes.lossCell}>{fmt(loss, digits ? 1 : 0)}kg</td><td>{piece.state ? <DeltaText piece={deltaPiece} /> : null}</td>
+            {multi && runs.map((run, index) => { const value = runWidthWeight(run, piece.width); return <td key={index} className={classes.runCell}>{value ? `${kg(value)}kg` : '–'}</td>; })}
+            <td>{kg(produced)}kg</td><td className={classes.lossCell}>{kg(loss)}kg</td><td>{piece.state ? <DeltaText piece={deltaPiece} /> : null}</td>
           </tr>;
         })}</tbody>
         {multi
           // 등분: 소계를 투입 → 생산 → 로스 순으로 (투입 = 생산 + 로스), 오른쪽 '합계' 열이 차수 합계
           ? <tfoot>
             <tr className={classes.runSubRow}><td>투입</td><td /><td /><td />
-              {runs.map((run, index) => <td key={index}>{fmt(run.weight, digits)}kg</td>)}
-              <td>{fmt(plan.input_weight)}kg</td><td /><td /></tr>
+              {runs.map((run, index) => <td key={index}>{kg(run.weight)}kg</td>)}
+              <td>{kg(plan.input_weight)}kg</td><td /><td /></tr>
             <tr className={classes.runSubRow}><td>생산</td><td /><td>{knives}칼</td><td />
-              {runs.map((run, index) => <td key={index}>{fmt(runProduced(run), digits)}kg</td>)}
-              <td>{fmt(production, digits ? 1 : 0)}kg</td><td /><td /></tr>
+              {runs.map((run, index) => <td key={index}>{kg(runProduced(run))}kg</td>)}
+              <td>{kg(production)}kg</td><td /><td /></tr>
             <tr className={classes.runSubRow}><td>로스</td><td /><td /><td />
-              {runs.map((run, index) => <td key={index} className={classes.lossCell}>{fmt(runLoss(run), digits)}kg</td>)}
-              <td className={classes.lossCell}>{fmt(lossTotal, digits ? 1 : 0)}kg</td><td /><td /></tr>
+              {runs.map((run, index) => <td key={index} className={classes.lossCell}>{kg(runLoss(run))}kg</td>)}
+              <td className={classes.lossCell}>{kg(lossTotal)}kg</td><td /><td /></tr>
           </tfoot>
           : <tfoot><tr><td>합계</td><td /><td>{knives}칼</td><td />
-            <td>{fmt(production, digits ? 1 : 0)}kg</td><td className={classes.lossCell}>{fmt(lossTotal, digits ? 1 : 0)}kg</td><td /></tr></tfoot>}
+            <td>{kg(production)}kg</td><td className={classes.lossCell}>{kg(lossTotal)}kg</td><td /></tr></tfoot>}
       </table></div>
       {(plan.issues || []).map((issue) => <div key={issue} className={classes.warn}>⚠ 소코일 중량 확인: {issue}</div>)}
-      <p className={classes.estimate}>※ 차수 투입을 폭 비율로 kg 단위로 나눈 이론값입니다 (같은 폭에서 남는 kg 는 첫 줄). 생산 + 로스 = 투입이며, 실중량은 매출에서 조정합니다.</p>
+      <p className={classes.estimate}>※ 차수 투입을 폭 비율로 나눈 값입니다 (투입이 정수면 kg 단위, 소수면 0.01kg 단위 · 칼끼리 차이는 최대 1단위). 생산 + 로스 = 투입이며 재고가공등록과 같은 값입니다. 실중량은 매출에서 조정합니다.</p>
     </div>;
   }
   if (plan.coil) return <CoilShearResult plan={plan} thickness={plan.thickness} />;
@@ -656,7 +668,7 @@ const PlanResult = memo(function PlanResult({ plan, material, notes, patIdx = 0 
   const patCount = plan.sheet_patterns?.length || 0;
   // 단독 여러 품목: 품목마다 자기 패턴 기준 (서버 per_sheet) / 혼합: 선택한 패턴 기준
   const perSheet = (piece) => (plan.single_multi ? piece.per_sheet || 0 : sp ? perSheetOf(sp, piece.key) : piece.per_sheet || 0);
-  const intKg = plan.int_production !== undefined && plan.int_production !== null;   // 현재고 원판: 재고가공등록과 같은 kg 정수
+  const intKg = plan.int_production !== undefined && plan.int_production !== null;   // 현재고 원판: 재고가공등록과 같은 kg 배부
   const orderPieces = plan.pieces.filter((piece) => !piece.extra);
   const extraPieces = plan.pieces.filter((piece) => piece.extra);
   const producedTotal = plan.pieces.reduce((sum, piece) => sum + (piece.produced_qty || 0), 0);
@@ -666,12 +678,12 @@ const PlanResult = memo(function PlanResult({ plan, material, notes, patIdx = 0 
   const perTotal = sp ? sp.columns.reduce((sum, col) => sum + col.pieces.length, 0) : plan.pieces.reduce((sum, piece) => sum + (piece.per_sheet || 0), 0);
   const single = plan.combo !== 'MIXED' && orderPieces.length === 1;
   const one = single ? orderPieces[0] : null;
-  const notesList = [plan.lb_text, plan.excess_weight > 0.005 ? `초과생산 ${fmt(plan.excess_weight, 2)}kg (로스에 포함하지 않음)` : '',
+  const notesList = [plan.lb_text, plan.excess_weight > 0.005 ? `초과생산 ${kg(plan.excess_weight)}kg (로스에 포함하지 않음)` : '',
     plan.side_trim !== undefined ? `폭 여유 ${fmt(plan.side_trim)}mm 반영` : ''].filter(Boolean);
   const dot = (key) => <i className={classes.dot} style={{ background: sheetColor(key) }} />;
   return <div className={classes.result}>
-    <CalcPopover sections={sheetCalcSections(plan)} title="시트 절단 계산 과정" subtitle={`${plan.combo === 'MIXED' ? '혼합절단' : '단독절단'} · ${plan.olabel || ''} · 원판 ${fmt(plan.sheet_w)} × ${fmt(plan.sheet_l)}mm`}><div className={classes.flow}><span><small>투입 · 원판 {fmt(plan.sheets, 0)}매</small><b>{intKg ? fmt(plan.int_input, 3) : fmt(plan.input_weight, 2)}kg</b></span><span><small>생산 · {fmt(producedTotal, 0)}매</small><b>{intKg ? fmt(plan.int_production, 3) : fmt(plan.production_weight, 2)}kg</b></span>
-      <span><small>로스</small><b>{intKg ? fmt(plan.int_loss, 3) : fmt(plan.loss_weight, 2)}kg</b></span><span><small>수율</small><b>{fmt(intKg && plan.int_input > 0 ? (plan.int_production / plan.int_input) * 100 : plan.yield_rate, 2)}%</b></span></div></CalcPopover>
+    <CalcPopover sections={sheetCalcSections(plan)} title="시트 절단 계산 과정" subtitle={`${plan.combo === 'MIXED' ? '혼합절단' : '단독절단'} · ${plan.olabel || ''} · 원판 ${fmt(plan.sheet_w)} × ${fmt(plan.sheet_l)}mm`}><div className={classes.flow}><span><small>투입 · 원판 {fmt(plan.sheets, 0)}매</small><b>{intKg ? kg(plan.int_input) : kg(plan.input_weight)}kg</b></span><span><small>생산 · {fmt(producedTotal, 0)}매</small><b>{intKg ? kg(plan.int_production) : kg(plan.production_weight)}kg</b></span>
+      <span><small>로스</small><b>{intKg ? kg(plan.int_loss) : kg(plan.loss_weight)}kg</b></span><span><small>수율</small><b>{fmt(intKg && plan.int_input > 0 ? (plan.int_production / plan.int_input) * 100 : plan.yield_rate, 2)}%</b></span></div></CalcPopover>
     {one ? <div className={classes.sumLine}><b>{fmt(one.width)} × {fmt(one.length)}</b> : 원판 1장당 <b>{perSheet(one)}장</b> × 원판 <b>{fmt(plan.sheets, 0)}장</b> = {fmt(one.produced_qty, 0)}장 생산 <span>(발주 {fmt(one.need_qty, 0)}장{one.produced_qty > one.need_qty ? ` · 초과 ${fmt(one.produced_qty - one.need_qty, 0)}장` : ''})</span></div>
       : plan.single_multi ? <div className={classes.sumLine}>품목별로 따로 계산 · 원판 <b>{fmt(plan.sheets, 0)}장</b> 투입 → 제품 <b>{fmt(producedTotal, 0)}장</b> 생산 <span>(품목별 필요 원판의 합)</span></div>
       : <div className={classes.sumLine}>원판 <b>{fmt(plan.sheets, 0)}장</b> 투입 → 제품 <b>{fmt(producedTotal, 0)}장</b> 생산 <span>(원판 1장당 {perTotal}장 · 투입 원판은 품목이 공용으로 사용)</span></div>}
@@ -681,14 +693,14 @@ const PlanResult = memo(function PlanResult({ plan, material, notes, patIdx = 0 
       <tbody>
         {orderPieces.map((piece) => <tr key={`o-${piece.key ?? piece.length}`}>
           <td>{dot(piece.key)}{fmt(piece.width)} × {fmt(piece.length)}</td><td><b>{perSheet(piece)}장</b></td><td><b>{fmt(piece.sheets_used ?? plan.sheets, 0)}장</b></td>
-          <td>{fmt(piece.need_qty, 0)}매</td><td>{fmt(piece.produced_qty, 0)}매</td>{intKg && <><td>{fmt(piece.int_produced, 3)}kg</td><td className={classes.lossCell}>{fmt(piece.int_loss, 3)}kg</td></>}<td><SheetDelta value={piece.over_qty} /></td>
+          <td>{fmt(piece.need_qty, 0)}매</td><td>{fmt(piece.produced_qty, 0)}매</td>{intKg && <><td>{kg(piece.int_produced)}kg</td><td className={classes.lossCell}>{kg(piece.int_loss)}kg</td></>}<td><SheetDelta value={piece.over_qty} /></td>
         </tr>)}
         {extraPieces.map((piece) => <tr key={`x-${piece.key ?? piece.length}`}>
           <td>{dot(piece.key)}{fmt(piece.width)} × {fmt(piece.length)}<span className={classes.tag}>후보</span></td><td><b>{perSheet(piece)}장</b></td><td>{fmt(piece.sheets_used ?? 0, 0)}장</td>
-          <td>가공 후보</td><td>{fmt(piece.produced_qty, 0)}매</td>{intKg && <><td>{fmt(piece.int_produced, 3)}kg</td><td className={classes.lossCell}>{fmt(piece.int_loss, 3)}kg</td></>}<td><span className={classes.muted}>후보 생산</span></td>
+          <td>가공 후보</td><td>{fmt(piece.produced_qty, 0)}매</td>{intKg && <><td>{kg(piece.int_produced)}kg</td><td className={classes.lossCell}>{kg(piece.int_loss)}kg</td></>}<td><span className={classes.muted}>후보 생산</span></td>
         </tr>)}
       </tbody>
-      <tfoot><tr><td>합계</td><td>{plan.single_multi ? '' : `${perTotal}장`}</td><td>{fmt(plan.sheets, 0)}장</td><td>{fmt(needTotal, 0)}매</td><td>{fmt(orderProduced, 0)}매</td>{intKg && <><td>{fmt(plan.int_production, 3)}kg</td><td className={classes.lossCell}>{fmt(plan.int_loss, 3)}kg</td></>}
+      <tfoot><tr><td>합계</td><td>{plan.single_multi ? '' : `${perTotal}장`}</td><td>{fmt(plan.sheets, 0)}장</td><td>{fmt(needTotal, 0)}매</td><td>{fmt(orderProduced, 0)}매</td>{intKg && <><td>{kg(plan.int_production)}kg</td><td className={classes.lossCell}>{kg(plan.int_loss)}kg</td></>}
         <td>{deltaTotal > 0 ? <span className={classes.over}>▲ {fmt(deltaTotal, 0)}매</span> : deltaTotal < 0 ? <span className={classes.under}>▼ {fmt(-deltaTotal, 0)}매</span> : null}</td></tr></tfoot>
     </table></div>
     {plan.single_multi && plan.mixed_sheets != null && <div className={classes.mixCompare}>{plan.mixed_sheets < plan.sheets
@@ -736,6 +748,11 @@ export default function AIOrderOptimization() {
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [analysis, setAnalysis] = useState(null);
   const [analyzing, setAnalyzing] = useState(false);
+  const [analysisKey, setAnalysisKey] = useState('');   // 지금 보이는 계산 결과의 입력(품목 · 설정) → 입력이 바뀌었는데 아직 계산 전이면 저장 막음
+  const [analyzeError, setAnalyzeError] = useState('');   // 계산 실패 → 빈 화면 대신 오류 + [다시 시도]
+  const [kgDigits, setKgDigits] = useState(() => (localStorage.getItem(KG_DIGITS_KEY) === '0' ? 0 : 2));
+  const toggleKgDigits = () => setKgDigits((current) => { const next = current ? 0 : 2; localStorage.setItem(KG_DIGITS_KEY, String(next)); return next; });
+  const kgf = useCallback((value) => fmt(value, kgDigits), [kgDigits]);
   const recommendRef = useRef(null);
   const [lockHeight, setLockHeight] = useState(0);
   useEffect(() => { if (!analyzing && lockHeight) { const id = requestAnimationFrame(() => setLockHeight(0)); return () => cancelAnimationFrame(id); } return undefined; }, [analyzing, lockHeight]);
@@ -751,7 +768,9 @@ export default function AIOrderOptimization() {
   const requestRef = useRef(0);
   const delayRef = useRef(0); // 다음 계산까지 기다릴 시간 (숫자 입력 중에만 잠깐 기다림)
   const targetWidths = useColumnWidths();
-  const queuePickerColumnsDef = useMemo(() => [...QUEUE_PICKER_COLUMNS, ...TARGET_COLUMNS.filter((column) => column.key !== 'mark' && (!column.sheetOnly || material === 'SHEET'))], [material]);
+  // 대기 품목 창: 상태 칸은 가운데 정렬 (글자만)
+  const queuePickerColumnsDef = useMemo(() => [...QUEUE_PICKER_COLUMNS, ...TARGET_COLUMNS.filter((column) => column.key !== 'mark' && (!column.sheetOnly || material === 'SHEET'))
+    .map((column) => (column.key === 'status' ? { ...column, align: 'center' } : column))], [material]);
   const queuePickerColumns = useResizableColumns(queuePickerColumnsDef);
   const planPickerColumns = useResizableColumns(PLAN_PICKER_COLUMNS);
   const [planPicked, setPlanPicked] = useState('');
@@ -825,21 +844,24 @@ export default function AIOrderOptimization() {
     const id = ++requestRef.current;
     const cacheKey = JSON.stringify([toKeys(keys), nextSettings, planno || '']);
     const hit = analyzeCache.get(cacheKey);
-    if (hit && Date.now() - hit.at < ANALYZE_TTL) { setAnalysis(hit.data); setAnalyzing(false); return; }
+    if (hit && Date.now() - hit.at < ANALYZE_TTL) { setAnalysis(hit.data); setAnalysisKey(cacheKey); setAnalyzeError(''); setAnalyzing(false); return; }
     setAnalyzing(true);
     try {
       const { data } = await axios.post(`${API}/analyze`, { keys: toKeys(keys), settings: nextSettings, planno: planno || '' }, authConfig());
       analyzeCache.set(cacheKey, { at: Date.now(), data });
-      if (id === requestRef.current) setAnalysis(data);
+      if (id === requestRef.current) { setAnalysis(data); setAnalysisKey(cacheKey); setAnalyzeError(''); }
     } catch (error) {
       if (id === requestRef.current) {
+        // 빈 결과('후보가 없습니다')와 헷갈리지 않게 오류 화면으로 보여 준다 (① · ③ 자리에 [다시 시도])
         setAnalysis(null);
-        notifications.show({ title: '계산할 수 없습니다', message: errorText(error, '가공 최적화 계산에 실패했습니다.'), color: 'orange' });
+        setAnalysisKey(cacheKey);
+        setAnalyzeError(errorText(error, '가공 최적화 계산에 실패했습니다.'));
       }
     } finally {
       if (id === requestRef.current) setAnalyzing(false);
     }
   }, []);
+  const retryAnalyze = () => { analyzeCache.clear(); void runAnalyze(analyzeKeys, settings, editingDraft ? activePlan.planno : ''); };
   useEffect(() => {
     if (!analyzeKeys.length) return undefined;
     const timer = setTimeout(() => { void runAnalyze(analyzeKeys, settings, editingDraft ? activePlan.planno : ''); }, delayRef.current);
@@ -960,13 +982,16 @@ export default function AIOrderOptimization() {
       analyzeCache.clear();
       const { data } = await axios.post(`${API}/plans`, {
         keys: toKeys(groupKeys), settings, planno: editingDraft ? activePlan.planno : '', status, plan_id: chosenPlan.id,
+        expect: chosenPlan.signature || null,
       }, authConfig());
       notifications.show({ title: status === 'CONFIRMED' ? '계획 확정 완료' : '임시저장 완료', message: `${data.planno} · ${status === 'CONFIRMED' ? '품목은 계획확정, 원자재는 이 계획에 잡혔습니다.' : '임시저장했습니다.'}`, color: 'teal' });
       if (status !== 'CONFIRMED') setActivePlan({ planno: data.planno, status: 'DRAFT' });
       await loadData();
       if (status === 'CONFIRMED') await openPlan(data.planno);   // 확정 직후 확정 계획을 그대로 보여 준다
     } catch (error) {
-      notifications.show({ title: '저장 실패', message: errorText(error, '가공 계획을 저장하지 못했습니다.'), color: 'red' });
+      notifications.show({ title: '저장 실패', message: errorText(error, '가공 계획을 저장하지 못했습니다.'), color: 'red', autoClose: 8000 });
+      // 서버가 '결과가 달라졌다'고 거절하면 새 결과를 바로 보여 준다 (화면이 옛 결과로 남지 않게)
+      if (error?.response?.status === 400) retryAnalyze();
     } finally {
       setSaving(false);
       setConfirmAction(null);
@@ -1030,7 +1055,10 @@ export default function AIOrderOptimization() {
     }
   };
 
-  const canSave = Boolean(groupKeys.length && chosenPlan && !viewingConfirmed && !analyzing);
+  // 숫자를 바꾼 직후(재계산 대기 중)에는 저장하지 않는다 → 화면에 보이는 결과 그대로만 저장 · 확정
+  const currentAnalysisKey = analyzeKeys.length ? JSON.stringify([toKeys(analyzeKeys), settings, editingDraft ? activePlan.planno : '']) : '';
+  const analysisPending = Boolean(currentAnalysisKey) && currentAnalysisKey !== analysisKey;
+  const canSave = Boolean(groupKeys.length && chosenPlan && !viewingConfirmed && !analyzing && !analysisPending && !analyzeError);
   const actionsRef = useRef({});
   useEffect(() => { actionsRef.current = { loadData, savePlan }; });
   useErpPageRibbon({
@@ -1181,7 +1209,7 @@ export default function AIOrderOptimization() {
         const reason = picked ? '' : incompatibleReason(pickerBase, row, pickerWarehouses);
         return <tr key={key} className={picked ? pickerClasses.selectedRow : reason ? pickerClasses.disabledRow : ''} title={reason || undefined} onClick={() => togglePick(row)}>
           <td className={pickerClasses.center}><input className={pickerClasses.checkbox} type="checkbox" checked={picked} disabled={Boolean(reason)} onClick={(event) => event.stopPropagation()} onChange={() => togglePick(row)} aria-label={`${row.orderid}-${row.lineno} 선택`} /></td>
-          {lineCells(row, <td>{reason
+          {lineCells(row, <td className={pickerClasses.center}>{reason
             ? (planOf(row) ? <span className={`${classes.state} ${classes.pickState} ${classes[`statePlan_${planOf(row).status}`] || classes.stateOff}`} title={reason}>{PLAN_STATUS[planOf(row).status]?.label || '계획'}</span>
               : <span className={`${classes.state} ${classes.pickState} ${classes.stateOff}`} title={reason}>추가 불가</span>)
             : row.missing?.length ? <span className={`${classes.state} ${classes.pickState} ${classes.stateWarn}`} title={`빠진 값: ${row.missing.join(', ')}`}>값 확인</span>
@@ -1238,13 +1266,22 @@ export default function AIOrderOptimization() {
   const summary = shownAnalysis?.summary;
   const confirmedDetail = viewingConfirmed ? activePlan.detail : null;
   // 확정된 현재고 계획(코일 · 시트) → 재고가공등록에서 전표 1장으로 불러와 등록
-  const canGoProcess = activePlan?.status === 'CONFIRMED' && confirmedDetail?.header.rawkind === 'STOCK' && ['COIL', 'SHEET'].includes(confirmedDetail?.header.materialtype);
+  const confirmedKind = activePlan?.status === 'CONFIRMED' && ['COIL', 'SHEET'].includes(confirmedDetail?.header.materialtype) ? confirmedDetail.header.rawkind : null;
+  const canGoProcess = confirmedKind === 'STOCK';
+  const processBlocked = confirmedKind === 'NEW';   // 신규 매입(현재고 없음) 계획: 재고가공등록 불가 → 버튼을 끄고 이유 표시
   // 이력 창 · 가공 후보 창이 적합 여부를 판단하는 현재 값 (③ 입력값 우선)
   const baseRow = groupRows[0] || null;
   // 품목을 담으면 과거 매입 · 가공 · 매출이력을 미리 불러 둔다 → 이력 창을 열면 바로 목록이 나온다
   const prefetchName = baseRow?.itemname || '';
   const prefetchThickness = baseRow?.thickness ?? '';
-  useEffect(() => { prefetchHistory(material, prefetchName, prefetchThickness); }, [material, prefetchName, prefetchThickness]);
+  // 이력 창을 바로 열 수 있게 쉬는 시간에 미리 받는다 (화면 첫 그리기 · 계산 요청과 겹치지 않게)
+  useEffect(() => {
+    if (!prefetchName) return undefined;
+    const run = () => prefetchHistory(material, prefetchName, prefetchThickness);
+    if (typeof window.requestIdleCallback !== 'function') { const id = window.setTimeout(run, 1200); return () => window.clearTimeout(id); }
+    const id = window.requestIdleCallback(run, { timeout: 3000 });
+    return () => window.cancelIdleCallback(id);
+  }, [material, prefetchName, prefetchThickness]);
   // 현재고(연결 포함) 원자재는 폭 · 중량(원판은 폭 · 길이)이 실물 값이라 수정 불가. 가공할 양은 가공방식(일부가공 · 등분)으로 정한다
   const rawLocked = raw?.kind === 'STOCK';
   const historyContext = useMemo(() => ({
@@ -1260,11 +1297,12 @@ export default function AIOrderOptimization() {
     stockKeys: (shownAnalysis?.candidates || []).filter((c) => c.kind === 'STOCK').flatMap((c) => [`${c.sourceno}-${c.sourceline}`, ...(c.lots || []).map((lot) => `${lot.sourceno}-${lot.sourceline}`)]),
   }), [baseRow, groupRows, settings, raw, material, rawLocked, shownAnalysis]);
   const refs = [
-    ...(material === 'COIL' ? (settings.extrawidths || []).map((value) => ({ kind: 'width', value, label: `가공 후보 ${fmt(value)}mm` }))
-      : (settings.extralengths || []).map((value) => ({ kind: 'length', value, label: `가공 후보 길이 ${fmt(value)}mm` }))),
-    ...historyPatterns.map((item) => ({ kind: 'history', value: item.source, label: `가공이력 ${item.source || ''}` })),
+    ...(material === 'COIL' ? (settings.extrawidths || []).map((value) => ({ kind: 'width', value, label: `가공 후보 ${fmt(value)}mm`, short: `${fmt(value)}mm` }))
+      : (settings.extralengths || []).map((value) => ({ kind: 'length', value, label: `가공 후보 길이 ${fmt(value)}mm`, short: `길이 ${fmt(value)}mm` }))),
+    ...historyPatterns.map((item) => ({ kind: 'history', value: item.source, label: `가공이력 ${item.source || ''}`, short: `가공이력 ${item.source || ''}` })),
   ];
   const historyButtons = (kind) => <button type="button" className={btn('btnBlue', 'btnSm')}
+    onPointerEnter={kind === 'processing' ? () => prefetchSalesHistory(material, prefetchName) : undefined}
     disabled={!baseRow} onClick={() => setHistoryKind(kind)}>{kind === 'purchase' ? '과거 매입이력' : '과거 가공이력'}</button>;
 
   // ── 화면 (이전 배치 + 시안 v10 로직: 가공그룹 · 발주품목 선택 · 기본규격 · 가공방식별 입력줄) ──
@@ -1304,7 +1342,7 @@ export default function AIOrderOptimization() {
     </table>
   </div>;
 
-  return <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${reg.page} ${classes.optScope}`}>
+  return <KgDigits.Provider value={kgDigits}><Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${reg.page} ${classes.optScope}`}>
     <Box component="nav" aria-label="현재 위치" className={inboundClasses.pageBreadcrumb}>
       <Group className={inboundClasses.breadcrumbTrail} gap={7}>
         <Text component="span" className={inboundClasses.breadcrumbParent}>가공</Text>
@@ -1344,9 +1382,12 @@ export default function AIOrderOptimization() {
             </div>
             {activePlan && <span className={`${classes.planTag} ${classes[`planTag_${activePlan.status}`] || ''}`} title="지금 열려 있는 계획">
               <i aria-hidden="true" />{PLAN_STATUS[activePlan.status]?.label}<b>{activePlan.planno}</b></span>}
-            {canGoProcess && <button type="button" className={btn('btnPrimary', 'btnSm', 'pushRight')} title="이 계획을 재고가공등록에서 차수별로 불러와 등록합니다"
+            {canGoProcess && <button type="button" className={btn('btnPrimary', 'btnSm', 'pushRight')} title="이 계획을 재고가공등록에서 불러와 가공전표로 등록합니다"
               onClick={() => navigate(`/ItemProcessRegister?planno=${encodeURIComponent(activePlan.planno)}`)}>재고가공등록으로 이동</button>}
-            {(selectedKeys.length > 0 || activePlan) && <button type="button" className={btn('btnDark', 'btnSm', canGoProcess ? '' : 'pushRight')} onClick={resetWork} disabled={saving}
+            {processBlocked && <span className={`${classes.processBlocked} ${classes.pushRightBlock}`}>
+              <button type="button" className={btn('btnPrimary', 'btnSm')} disabled aria-describedby="process-blocked-why">재고가공등록으로 이동</button>
+              <small id="process-blocked-why">신규 매입 원자재 계획 · 입고 후 현재고로 다시 계획하면 등록할 수 있습니다</small></span>}
+            {(selectedKeys.length > 0 || activePlan) && <button type="button" className={btn('btnDark', 'btnSm', canGoProcess || processBlocked ? '' : 'pushRight')} onClick={resetWork} disabled={saving}
               title="담은 품목을 비우고 다른 창고 · 품목으로 새로 작업합니다 (저장된 계획 · 품목 상태는 그대로)">{activePlan ? '계획 닫기' : '현재 작업 비우기'}</button>}
           </header>
           {targetTable}
@@ -1365,6 +1406,10 @@ export default function AIOrderOptimization() {
 
         {!viewingConfirmed && selectedKeys.length > 0 && <>
           {shownAnalysis?.message && <Paper withBorder p="sm" className={classes.warn}>{shownAnalysis.message}</Paper>}
+          {analyzeError && !analyzing && !analysisPending && <div className={classes.calcError} role="alert">
+            <div><strong>계산하지 못했습니다</strong><span>{analyzeError}</span></div>
+            <button type="button" className={btn('btnDark', 'btnSm')} onClick={retryAnalyze}>다시 시도</button>
+          </div>}
 
           <Card number="1" title="원자재 후보 추천" actions={historyButtons('purchase')}>
             <div className={classes.candidateTools}>
@@ -1388,20 +1433,20 @@ export default function AIOrderOptimization() {
                 <td>{fmt(c.thickness, 3)} × {fmt(c.width)}{material === 'SHEET' && !c.coil ? ` × ${fmt(c.length)}` : ' × C'}</td>
                 <td>{c.kind === 'STOCK' ? <>{c.warehouse}{c.warehouses?.length > 1 && <button type="button" className={classes.candExpand} aria-expanded={Boolean(openGroups[c.id])}
                   title="필요 매수 이상 재고가 있는 창고 보기 · 계획 창고 고르기" onClick={(event) => { event.stopPropagation(); setOpenGroups((s) => ({ ...s, [c.id]: !s[c.id] })); }}>{openGroups[c.id] ? '접기' : '펼치기'}</button>}</> : '–'}</td>
-                <td>{c.kind === 'STOCK' ? (material === 'COIL' || c.coil ? `${fmt(c.weight)}kg` : `${fmt(c.qty, 0)}매`) : '신규'}{c.lot_count > 1 ? <small className={classes.estTag} title={`계획 창고 ${c.wh_name || ''}: 재고 ${fmt(c.wh_qty, 0)}매 · 로트 ${c.lot_count}개를 입고 순으로 씁니다`}>로트 {c.lot_count}</small> : null}</td>
+                <td>{c.kind === 'STOCK' ? (material === 'COIL' || c.coil ? `${kgf(c.weight)}kg` : `${fmt(c.qty, 0)}매`) : '신규'}{c.lot_count > 1 ? <small className={classes.estTag} title={`계획 창고 ${c.wh_name || ''}: 재고 ${fmt(c.wh_qty, 0)}매 · 로트 ${c.lot_count}개를 입고 순으로 씁니다`}>로트 {c.lot_count}</small> : null}</td>
                 {material === 'SHEET' ? (c.placeable === false || c.input_weight === null || c.input_weight === undefined
                   // 시트 (시안 v5): 두 절단방향 중 로스중량이 적은 쪽으로 계산 · 90° = 원판을 돌려 놓는 쪽이 유리
                   ? <><td><span className={classes.shortTag} title="발주 규격을 배치할 수 없어 계산되지 않습니다">배치 불가</span></td>{showOver && <td>–</td>}<td>–</td><td>–</td><td>–</td><td>–</td></>
                   : <><td>{c.coil ? <><b>{fmt(c.coil_length_m)}m</b><small className={classes.estTag} title="시트를 이 코일에서 길이로 잘라 만듭니다 (주문 소요 길이)">코일</small>{c.short_pcs > 0 ? <span className={classes.under}>부족 {c.short_pcs}매</span> : null}</> : <><b>{fmt(c.sheets, 0)}매</b>{c.orientation === 'ROTATED' ? <small className={classes.estTag} title="이 원판은 90도 회전 배치가 더 유리/가능합니다">90°</small> : null}{c.short_sheets > 0 ? <span className={classes.under}>부족 {c.short_sheets}</span> : null}</>}</td>
                     {showOver && <td>{c.over_eff > 0 ? <span className={classes.over} title={`발주보다 ${c.over_pcs}매 더 생산`}>▲{fmt(c.over_pcs, 0)}매</span>
                       : <span className={classes.muted} title="초과 없음">-</span>}</td>}
-                    <td>{fmt(c.input_weight, 2)}kg</td><td>{fmt(c.production_weight, 2)}kg</td><td>{fmt(c.loss_weight, 2)}kg</td><td><b>{fmt(c.yield_rate, 2)}%</b></td></>)
+                    <td>{kgf(c.input_weight)}kg</td><td>{kgf(c.production_weight)}kg</td><td>{kgf(c.loss_weight)}kg</td><td><b>{fmt(c.yield_rate, 2)}%</b></td></>)
                 : c.input_weight === null || c.input_weight === undefined
                   ? <><td><span className={classes.shortTag} title="발주 폭을 배치할 수 없거나, 목표 중량이 없는 '나머지' 품목뿐이라 투입중량을 정할 수 없습니다">{c.placeable === false && c.kind === 'NEW' ? '중량 입력' : '배치 불가'}</span></td><td>–</td><td>–</td><td>–</td></>
-                  : <><td>{fmt(c.input_weight)}kg{c.weight_tag ? <small className={classes.estTag} title={c.weight_tag === '필요' ? '발주 필요중량을 모두 채우는 최소 투입중량(계산값)' : '매입이력·직접 입력한 계산용 가정 중량'}>{c.weight_tag}</small> : null}</td>
-                    <td>{fmt(c.production_weight)}kg</td><td>{fmt(c.loss_weight)}kg</td><td><b>{fmt(c.yield_rate, 2)}%</b></td></>}
+                  : <><td>{kgf(c.input_weight)}kg{c.weight_tag ? <small className={classes.estTag} title={c.weight_tag === '필요' ? '발주 필요중량을 모두 채우는 최소 투입중량(계산값)' : '매입이력·직접 입력한 계산용 가정 중량'}>{c.weight_tag}</small> : null}</td>
+                    <td>{kgf(c.production_weight)}kg</td><td>{kgf(c.loss_weight)}kg</td><td><b>{fmt(c.yield_rate, 2)}%</b></td></>}
               </tr>{candidateSubRows(c)}</Fragment>)}</tbody>
-            </table></div> : <div className={classes.empty}>{analyzing ? '후보를 찾는 중입니다.' : (shownAnalysis?.empty_message || '후보가 없습니다. 원자재 규격을 직접 입력해 후보를 추가해 주세요.')}</div>}
+            </table></div> : <div className={classes.empty}>{analyzing ? '후보를 찾는 중입니다.' : analyzeError && !analysisPending ? '계산 오류로 후보를 불러오지 못했습니다. 위 [다시 시도]를 눌러 주세요.' : (shownAnalysis?.empty_message || '후보가 없습니다. 원자재 규격을 직접 입력해 후보를 추가해 주세요.')}</div>}
           </Card>
 
           <Card number="2" title="원자재·가공방식">
@@ -1514,7 +1559,10 @@ export default function AIOrderOptimization() {
           </Card>
 
           <Card number="3" title="가공 추천조합" bodyClass={`${classes.recommendBody} ${analyzing ? classes.recalcBody : ''}`}
-            actions={historyButtons('processing')}>
+            actions={<>
+              <button type="button" className={`${classes.kgToggle} ${kgDigits ? classes.kgToggleOn : ''}`} aria-pressed={Boolean(kgDigits)} onClick={toggleKgDigits}
+                title="중량 소수점 표시 (화면만 바뀜 · 생산 · 로스는 투입이 소수일 때만 소수 둘째 자리까지 계산)">소수점 {kgDigits ? '표시' : '숨김'}</button>
+              {historyButtons('processing')}</>}>
             <div className={classes.box} ref={recommendRef} style={lockHeight ? { minHeight: lockHeight } : undefined}>
               <div className={classes.methodRow}>
                 <SegmentedControl size="xs" color="red" value={settings.combo} onChange={(value) => {
@@ -1527,8 +1575,9 @@ export default function AIOrderOptimization() {
                     : [{ value: 'SINGLE', label: '단독절단' }, { value: 'MIXED', label: '혼합절단' }]} />
                 <span className={classes.muted}>{material === 'COIL' ? '주문 충족 → 부족·초과량 + 로스 → 수율 순' : raw?.coil ? '코일 후보 · 발주 순서대로 길이 절단 (최적화 없음)' : 'A안 기본 방향 · B안 90도 회전 · 로스중량이 적은 안 추천'}</span>
               </div>
-              {refs.length > 0 && <div className={classes.refs}>{refs.map((ref) => <span key={`${ref.kind}-${ref.value}`} className={classes.ref}>{ref.label}
-                <button type="button" aria-label={`${ref.label} 해제`} title="참고 해제" onClick={() => removeRef(ref.kind, ref.value)}>×</button></span>)}</div>}
+              {/* 추가한 가공 후보 · 가공이력: 한 줄 묶음 (이름표 + 파란 칩, × 로 해제) */}
+              {refs.length > 0 && <div className={classes.refs}><span className={classes.refsLabel}>추가한 후보</span>{refs.map((ref) => <span key={`${ref.kind}-${ref.value}`} className={classes.ref} title={ref.label}>{ref.short}
+                <button type="button" aria-label={`${ref.label} 해제`} title="해제" onClick={() => removeRef(ref.kind, ref.value)}>×</button></span>)}</div>}
               {material === 'SHEET' && raw?.coil && <div className={classes.orientNote}>코일 후보는 담은 품목을 묶어 발주 순서대로 코일에서 길이로 자릅니다 (최적화 없음).</div>}
               <div className={classes.plans}>{sheetMixBlocked
                 ? <div className={classes.noCombo}><strong>혼합절단을 할 수 없습니다</strong>
@@ -1548,7 +1597,7 @@ export default function AIOrderOptimization() {
                   <div className={classes.orientNote}>{plan.odesc}</div>
                   <div className={classes.planPattern}><span className={classes.planCaption}>{plan.single_multi ? '품목별 원판 1장당 구성 · 길이 × 장수 (품목끼리 섞지 않음)' : '원판 1장당 구성 · 길이 × 장수'}</span>{plan.pattern}
                     {plan.pattern_count > 1 && !plan.single_multi ? <span className={classes.muted}> 외 {plan.pattern_count - 1}개 패턴</span> : null}</div>
-                  <span className={classes.planMeta}>필요 원판 {fmt(plan.sheets, 0)}매{plan.lb_text ? ` (${plan.lb_text})` : ''} · 로스중량 {fmt(plan.int_loss ?? plan.loss_weight, 2)}kg{plan.excess_weight > 0.005 ? ` · 초과생산 ${fmt(plan.excess_weight, 2)}kg` : ''}</span>
+                  <span className={classes.planMeta}>필요 원판 {fmt(plan.sheets, 0)}매{plan.lb_text ? ` (${plan.lb_text})` : ''} · 로스중량 {kgf(plan.int_loss ?? plan.loss_weight)}kg{plan.excess_weight > 0.005 ? ` · 초과생산 ${kgf(plan.excess_weight)}kg` : ''}</span>
                   <SheetFillLines plan={plan} />
                 </button>
                 : <button key={plan.id} type="button" className={`${classes.plan} ${chosenPlan?.id === plan.id ? classes.planSelected : ''}`} onPointerDown={(event) => { if (event.button === 0) setPlanId(plan.id); }} onClick={() => setPlanId(plan.id)}>
@@ -1559,17 +1608,17 @@ export default function AIOrderOptimization() {
                   <span>수율 <b>{fmt(plan.yield_rate, 2)}%</b></span></span>
                 <div className={classes.planPattern}>{plan.pattern}</div>
                 <span className={classes.planMeta}>{material === 'COIL'
-                  ? `사용폭 ${(plan.used_widths || [plan.used_width]).map((v) => fmt(v)).join(' / ')}mm · 잔여폭 ${(plan.spare_widths || plan.remain_widths || [plan.remain_width]).map((v) => fmt(v)).join(' / ')}mm · 로스 ${plan.int_loss !== undefined ? fmt(plan.int_loss, 0) : fmt(plan.loss_weight)}kg`
-                  : `필요 원판 ${fmt(plan.sheets, 0)}매 · 로스 ${fmt(plan.loss_weight, 2)}kg`}</span>
+                  ? `사용폭 ${(plan.used_widths || [plan.used_width]).map((v) => fmt(v)).join(' / ')}mm · 잔여폭 ${(plan.spare_widths || plan.remain_widths || [plan.remain_width]).map((v) => fmt(v)).join(' / ')}mm · 로스 ${kgf(plan.int_loss !== undefined ? plan.int_loss : plan.loss_weight)}kg`
+                  : `필요 원판 ${fmt(plan.sheets, 0)}매 · 로스 ${kgf(plan.loss_weight)}kg`}</span>
                 {material === 'COIL' && <CoilFillLines plan={plan} />}
                 {plan.source && <span className={classes.planMeta}>가공이력 {plan.source} 반영{plan.actual_loss ? ` · 당시 실적 로스 ${fmt(plan.actual_loss, 0)}kg` : ''}</span>}
                 {plan.candidate_widths?.length > 0 && <span className={classes.planMeta}>가공 후보 {plan.candidate_widths.map((v) => `${fmt(v)}mm`).join(', ')} 포함 (발주품목 아님)</span>}
               </button>)) : !analyzing && shownAnalysis?.no_combo
                 ? <div className={classes.noCombo}><strong>{shownAnalysis.no_combo.title}</strong><span>{shownAnalysis.no_combo.desc}</span></div>
-                : <div className={classes.empty}>{analyzing ? '조합을 계산하는 중입니다.' : '추천 가능한 조합이 없습니다.'}</div>}
+                : <div className={classes.empty}>{analyzing ? '조합을 계산하는 중입니다.' : analyzeError && !analysisPending ? '계산 오류로 조합을 만들지 못했습니다. 위 [다시 시도]를 눌러 주세요.' : '추천 가능한 조합이 없습니다.'}</div>}
                 {material === 'SHEET' && !sheetMixBlocked && (shownAnalysis?.bad || []).map((bad) => <div key={bad.orientation} className={classes.orientNote}>{bad.label} : 배치 불가 ({bad.why})</div>)}</div>
               {material === 'SHEET' && chosenPlan?.coil && chosenPlan.short_pcs > 0 && <div className={`${classes.status} ${classes.statusWarn}`}>
-                코일 재고로 {chosenPlan.short_text} 부족 (약 {fmt(chosenPlan.short_kg)}kg) → 시트 재고 또는 신규 매입으로 보충</div>}
+                코일 재고로 {chosenPlan.short_text} 부족 (약 {kgf(chosenPlan.short_kg)}kg) → 시트 재고 또는 신규 매입으로 보충</div>}
               {(shownAnalysis?.notes?.length > 0 || chosenPlan?.rec_weights) && material === 'COIL' && <div className={`${classes.status} ${classes.noteBox} ${shownAnalysis?.notes_warn ? classes.statusWarn : ''}`}>
                 {/* 첫 줄 = 계산 기준(머리표), 나머지 = 한 문장씩 줄바꿈 */}
                 {(shownAnalysis?.notes || []).map((note, i) => (i === 0 ? <div key={note} className={classes.noteHead}>{note}</div> : <p key={note} className={classes.noteLine}>{note}</p>))}
@@ -1676,7 +1725,17 @@ export default function AIOrderOptimization() {
       {confirmAction && (() => {
         const unit = material === 'COIL' ? 'kg' : '매';
         const shortPieces = material === 'COIL' ? (chosenPlan?.pieces || []).filter((piece) => !piece.extra && piece.state === 'short') : [];
-        const shortTotal = shortPieces.reduce((sum, piece) => sum + Math.abs(Number(piece.delta) || 0), 0);
+        const shortTotal = shortPieces.reduce((sum, piece) => sum + Math.abs(Number(piece.int_delta ?? piece.delta) || 0), 0);
+        // 확정 창은 [소수점 숨김]과 상관없이 실제 저장 · 재고가공등록으로 넘어가는 값 그대로 (소수 둘째 자리까지)
+        const kgf = (value) => fmt(value, 2);
+        const kgIn = chosenPlan?.int_input ?? chosenPlan?.input_weight;
+        const kgProd = chosenPlan?.int_production ?? chosenPlan?.production_weight;
+        const kgLoss = chosenPlan?.int_loss ?? chosenPlan?.loss_weight;
+        const kgYield = chosenPlan?.int_production != null && Number(kgIn) > 0 ? (chosenPlan.int_production / kgIn) * 100 : chosenPlan?.yield_rate;
+        // 시트: 필요 원판 · 원판 부족 · 제품 초과/부족 매수 (발주 품목만)
+        const sheetOrders = material === 'SHEET' ? (chosenPlan?.pieces || []).filter((piece) => !piece.extra) : [];
+        const sheetOver = sheetOrders.reduce((sum, piece) => sum + Math.max(0, Number(piece.over_qty) || 0), 0);
+        const sheetShort = sheetOrders.reduce((sum, piece) => sum + Math.max(0, -(Number(piece.over_qty) || 0), Number(piece.short_qty) || 0), 0);
         const issues = chosenPlan?.issues || [];
         const actionLabel = confirmAction === 'confirm' ? '계획 확정' : confirmAction === 'cancel' ? (editingDraft ? '삭제' : '계획 취소') : '돌려보내기';
         const run = () => { if (confirmAction === 'confirm') void savePlan('CONFIRMED'); else if (confirmAction === 'cancel') void cancelPlan(); else void returnToOrders(); };
@@ -1684,25 +1743,36 @@ export default function AIOrderOptimization() {
           {confirmAction === 'confirm' && chosenPlan && <>
             <div className={classes.confirmHead}>
               <span className={badge('red')}>{chosenPlan.id}안</span>
-              <strong>{raw?.itemname} {fmt(raw?.thickness, 3)}T × {fmt(raw?.raw_width)}{material === 'SHEET' ? ` × ${fmt(raw?.raw_length)}` : ' × C'}</strong>
+              <strong>{raw?.itemname} {fmt(raw?.thickness, 3)}T × {fmt(raw?.raw_width)}{material === 'SHEET' && !chosenPlan.coil ? ` × ${fmt(raw?.raw_length)}` : ' × C'}</strong>
               <span className={classes.confirmMeta}>{raw?.label}{raw?.warehouse ? ` · ${raw.warehouse}` : ''} · 품목 {groupRows.length}건</span>
             </div>
             <div className={classes.confirmStats}>
-              <div><span>투입</span><b>{fmt(chosenPlan.input_weight)}<small>kg</small></b></div>
-              <div><span>생산</span><b>{fmt(chosenPlan.production_weight)}<small>kg</small></b></div>
-              <div><span>손실</span><b>{fmt(chosenPlan.loss_weight)}<small>kg</small></b></div>
-              <div className={classes.confirmYield}><span>수율</span><b>{fmt(chosenPlan.yield_rate, 2)}<small>%</small></b></div>
+              <div><span>투입</span><b>{kgf(kgIn)}<small>kg</small></b></div>
+              <div><span>생산</span><b>{kgf(kgProd)}<small>kg</small></b></div>
+              <div><span>로스</span><b>{kgf(kgLoss)}<small>kg</small></b></div>
+              <div className={classes.confirmYield}><span>수율</span><b>{fmt(kgYield, 2)}<small>%</small></b></div>
             </div>
-            {(shortPieces.length > 0 || issues.length > 0) && <div className={classes.confirmWarn}>
+            {material === 'SHEET' && <div className={classes.confirmSheets}>
+              {chosenPlan.coil
+                ? <div><span>가공 길이</span><b>{fmt(chosenPlan.process_m)}<small>m</small></b></div>
+                : <div><span>필요 원판</span><b>{fmt(chosenPlan.sheets, 0)}<small>매</small></b></div>}
+              <div className={Number(chosenPlan.short_sheets) > 0 ? classes.confirmBad : ''}><span>원판 부족</span><b>{chosenPlan.coil ? '–' : fmt(chosenPlan.short_sheets || 0, 0)}<small>{chosenPlan.coil ? '' : '매'}</small></b></div>
+              <div className={sheetShort > 0 ? classes.confirmBad : ''}><span>제품 부족</span><b>{fmt(sheetShort, 0)}<small>매</small></b></div>
+              <div className={sheetOver > 0 ? classes.confirmOver : ''}><span>제품 초과</span><b>{fmt(sheetOver, 0)}<small>매</small></b></div>
+            </div>}
+            {(shortPieces.length > 0 || issues.length > 0 || (material === 'SHEET' && (sheetShort > 0 || Number(chosenPlan.short_sheets) > 0))) && <div className={classes.confirmWarn}>
               <strong>확인이 필요합니다</strong>
               <ul>
-                {shortPieces.length > 0 && <li>주문 대비 {fmt(shortTotal)}{unit} 부족합니다. 부족분은 별도 계획이 필요합니다.</li>}
+                {shortPieces.length > 0 && <li>주문 대비 {kgf(shortTotal)}{unit} 부족합니다. 부족분은 별도 계획이 필요합니다.</li>}
+                {material === 'SHEET' && sheetShort > 0 && <li>발주 대비 제품 {fmt(sheetShort, 0)}매가 부족합니다. 부족분은 별도 계획이 필요합니다.</li>}
+                {material === 'SHEET' && Number(chosenPlan.short_sheets) > 0 && <li>현재고 원판이 {fmt(chosenPlan.short_sheets, 0)}매 모자랍니다.</li>}
                 {issues.map((issue) => <li key={issue}>{issue}</li>)}
               </ul>
             </div>}
             <ul className={classes.confirmNotes}>
               <li>담은 품목이 <b>계획확정</b>으로 바뀌고, 주문서 관리에서 되돌릴 수 없습니다.</li>
-              {raw?.kind === 'STOCK' && <li>선택한 현재고 원자재가 이 계획에 배정되어 다른 계획에서 쓸 수 없습니다.</li>}
+              {raw?.kind === 'STOCK' && <li>선택한 현재고 원자재가 이 계획에 배정되어 다른 계획에서 쓸 수 없습니다{material === 'SHEET' ? ' (원판 로트 · 코일 줄 단위로 잠기고, 재고가공등록을 하면 풀립니다)' : ''}.</li>}
+              {raw?.kind === 'NEW' && <li>신규 매입 원자재 계획은 <b>재고가공등록을 할 수 없습니다</b>. 입고 후 현재고로 다시 계획해 주세요.</li>}
               <li>확정 후 변경이 필요하면 [계획 취소] 후 다시 계획합니다.</li>
             </ul>
           </>}
@@ -1744,5 +1814,5 @@ export default function AIOrderOptimization() {
         <div className={m.mModalFooter}><button type="button" className={btn('btnLine')} onClick={() => setEditLine(null)} disabled={saving}>취소</button><button type="button" className={btn('btnPrimary')} disabled={saving} onClick={() => void saveLineValues()}>{saving ? '저장 중…' : '저장'}</button></div>
       </Stack>}
     </Modal>
-  </Box>;
+  </Box></KgDigits.Provider>;
 }

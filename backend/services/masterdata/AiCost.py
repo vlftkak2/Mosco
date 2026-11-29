@@ -77,7 +77,8 @@ def report(date_from: date, date_to: date, companyid: str | None = None) -> dict
         month_start = datetime(current.year, current.month, 1, tzinfo=KST)
         cursor.execute(
             """SELECT companyid, COUNT(*) FROM aiorderanalysis01t
-               WHERE created_at >= %s AND status = 'succeeded' AND (%s::varchar IS NULL OR companyid = %s) GROUP BY companyid""",
+               WHERE created_at >= %s AND status = 'succeeded' AND COALESCE(error_type, '') <> 'reorder_copy'
+                 AND (%s::varchar IS NULL OR companyid = %s) GROUP BY companyid""",   # 새 주문으로 저장 복사본(비용 0)은 빼고 센다
             (month_start, companyid, companyid),
         )
         used_now = dict(cursor.fetchall())

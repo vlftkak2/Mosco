@@ -25,8 +25,17 @@ const theme = createTheme({
   },
 });
 // 라이트 / 다크는 로그인 후 화면(MainLayout)이 정한다. Mantine 이 따로 기억하지 않게 (로그인 화면은 늘 라이트)
+// get: 새로고침 때 Mantine 이 처음 붙이는 data-mantine-color-scheme 도 로그인 상태의 테마와 같게 한다
+//      (늘 'light' 를 주면 MainLayout 이 'dark' 로 바꾼 뒤 Mantine 이 다시 'light' 로 덮어써 다크에서 입력칸이 흰색이 된다)
 const colorSchemeManager = {
-  get: () => 'light',
+  get: () => {
+    try {
+      const onLogin = /^\/login\b/i.test(window.location.pathname);   // 로그인 화면은 늘 라이트
+      return !onLogin && localStorage.getItem('access_token') && localStorage.getItem('steel119-nav-theme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  },
   set: () => {},
   subscribe: () => {},
   unsubscribe: () => {},

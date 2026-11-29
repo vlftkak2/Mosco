@@ -166,10 +166,18 @@ async function fetchCodeOptions(groupcode) {
   });
   return [...unique.values()];
 }
+// 캐시 주인 = 회사 + 로그인 사용자: 로그아웃 뒤 다른 회사 · 사용자로 로그인하면 이전 코드 목록을 버린다
+let codeCacheOwner = null;
+const checkCodeCacheOwner = () => {
+  let owner = '';
+  try { owner = `${localStorage.getItem('user_company') || ''}|${localStorage.getItem('user_email') || ''}`; } catch { /* 무시 */ }
+  if (owner !== codeCacheOwner) { codeCache.clear(); codeCacheOwner = owner; }
+};
 export function loadCodeOptions(groupcode) {
+  checkCodeCacheOwner();
   const hit = codeCache.get(groupcode);
   if (hit && Date.now() - hit.at < CODE_CACHE_TTL) return hit.promise;
-  const promise = fetchCodeOptions(groupcode).catch((error) => { codeCache.delete(groupcode); throw error; });
+  const promise = fetchCodeOptions(groupcode).catch((error) => { if (codeCache.get(groupcode)?.promise === promise) codeCache.delete(groupcode); throw error; });
   codeCache.set(groupcode, { at: Date.now(), promise });
   return promise;
 }

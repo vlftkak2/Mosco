@@ -28,7 +28,8 @@ class Header(BaseModel):
     recipient: str | None = Field(default=None, max_length=100)
     order_date: date | None = None
     due_date: date | None = None
-    delivery_location: str | None = None
+    # 수정(ConfirmedOrderUpdate)과 같은 길이 제한: 만든 주문은 항상 수정할 수 있게
+    delivery_location: str | None = Field(default=None, max_length=500)
 
 
 class Line(BaseModel):
@@ -66,7 +67,7 @@ class ConfirmedOrderUpdate(BaseModel):
     buyer: str | None = Field(default=None, max_length=100)
     recipient: str | None = Field(default=None, max_length=100)
     order_date: date | None = None
-    due_date: date
+    due_date: date | None = None  # 납기일은 선택 (생성과 같음)
     delivery_location: str | None = Field(default=None, max_length=500)
 
 
@@ -89,7 +90,8 @@ class ConfirmedItemUpdate(BaseModel):
 
 
 class ConfirmedItemsUpdate(BaseModel):
-    items: list[ConfirmedItemUpdate] = Field(max_length=1000)
+    # 0건 저장 금지 (주문 전체 삭제는 DELETE /{orderid})
+    items: list[ConfirmedItemUpdate] = Field(min_length=1, max_length=1000)
 
 
 class StockSource(BaseModel):
@@ -157,7 +159,8 @@ async def list_confirmed(
     start_date: date | None = None, end_date: date | None = None,
     buyer: str | None = Query(default=None, max_length=100),
     orderid: str | None = Query(default=None, max_length=100),
-    page: int = Query(default=1, ge=1), page_size: int = Query(default=30, ge=1, le=100),
+    # 화면 '200개씩'까지 (목록의 행별 하위 조회는 모두 인덱스 조회: aiorder02t PK · user01t email → 200건도 가볍다)
+    page: int = Query(default=1, ge=1), page_size: int = Query(default=30, ge=1, le=200),
     progress: Literal["NONE", "PARTIAL", "SENT", "DONE"] | None = None,
     focus: str | None = Query(default=None, max_length=100),
     user: dict = Depends(authorized_user),
@@ -181,11 +184,13 @@ async def update_confirmed(orderid: str, payload: ConfirmedOrderUpdate, user: di
             payload.buyer, payload.recipient, payload.order_date,
             payload.due_date, payload.delivery_location, user["email"],
         )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
         logger.exception("Confirmed order update failed company=%s error_type=%s", user["companyid"], type(exc).__name__)
-        raise HTTPException(500, "Confirmed order update failed.") from exc
+        raise HTTPException(500, "주문 정보 저장에 실패했습니다. 다시 시도해 주세요.") from exc
     if not updated:
-        raise HTTPException(404, "Confirmed order not found.")
+        raise HTTPException(404, "확정 주문을 찾을 수 없습니다.")
     return {"orderid": orderid, "updated": True}
 
 
@@ -199,9 +204,9 @@ async def update_confirmed_items(orderid: str, payload: ConfirmedItemsUpdate, us
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
         logger.exception("Confirmed order items update failed company=%s error_type=%s", user["companyid"], type(exc).__name__)
-        raise HTTPException(500, "Confirmed order items update failed.") from exc
+        raise HTTPException(500, "주문 상세 저장에 실패했습니다. 다시 시도해 주세요.") from exc
     if not updated:
-        raise HTTPException(404, "Confirmed order not found.")
+        raise HTTPException(404, "확정 주문을 찾을 수 없습니다.")
     return {"orderid": orderid, "updated": True}
 
 

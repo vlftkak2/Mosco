@@ -32,7 +32,8 @@ from zoneinfo import ZoneInfo
 from psycopg2.extras import RealDictCursor
 
 import db as _shared_db
-from services.ai.stock_links import allocate_coil_run, plan_outstanding_sql, stock_shares
+from services.ai.numbering import next_number
+from services.ai.stock_links import allocate_coil_run, kg_step, plan_outstanding_sql, stock_shares
 from services.ai import sheet_engine as SE
 from services.ai import sheet_alloc as SA
 
@@ -88,6 +89,17 @@ def _f(value) -> float:
 
 def _round(value, digits=3):
     return round(float(value), digits) if value is not None else None
+
+
+def _kg_text(value) -> str:
+    """안내 문구용 kg: 천 단위 쉼표 · 소수 셋째 자리까지 (끝 0 생략)."""
+    text = f"{float(value or 0):,.3f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _dsum(values) -> float:
+    """kg 합계: Decimal 로 더해 소수 셋째 자리까지 (float 끝수 없음)."""
+    return float(sum((Decimal(str(v or 0)) for v in values), Decimal(0)).quantize(Decimal("0.001")))
 
 
 def material_of(length) -> str:
@@ -182,7 +194,7 @@ def _load_lines(cur, companyid: str, keys=None, status=None, buyer: str = "", it
         FROM aiorder02t d
         JOIN aiorder01t h ON h.companyid = d.companyid AND h.orderid = d.orderid
         WHERE {' AND '.join(where)}
-        ORDER BY h.duedate NULLS LAST, d.orderid, d.lineno
+        ORDER BY h.duedate NULLS LAST, d.orderid, COALESCE(d.sortno, d.lineno), d.lineno
         {"LIMIT %s" if max_rows else ""}
     """, [*params, max_rows] if max_rows else params)
     return [_line_row(row) for row in cur.fetchall()]
@@ -316,6 +328,8 @@ def return_lines(companyid: str, keys: list, actor=None) -> dict:
     if not keys:
         raise ValueError("돌려보낼 품목을 선택해 주세요.")
     with _connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        # 계획 저장과 같은 회사 잠금 → 돌려보내는 사이에 같은 품목이 계획에 들어가는 경합을 막는다 (잠금 순서: 회사 → 행)
+        cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"ai-plan:{companyid}",))
         lines = _load_lines(cur, companyid, keys=keys)
         if len(lines) != len(keys):
             raise ValueError("선택한 품목을 찾을 수 없습니다. 다시 조회해 주세요.")
@@ -469,15 +483,19 @@ def _new_candidates(settings: dict, material: str) -> list[dict]:
 
 
 def _coil_demand(lines: list[dict]) -> list[dict]:
-    """폭별 주문 수요. target = 필요중량(kg), None = '나머지' (잔여 생산)."""
+    """폭별 주문 수요. target = 필요중량(kg), None = '나머지'만 있는 폭 (잔여 생산).
+    같은 폭에 중량 주문과 '나머지' 주문이 함께 있으면 target = 중량 주문 합계 + remainder=True
+    → 중량 주문은 모자라면 '부족'으로 잡고, 넘치는 양은 '나머지' 주문 몫이라 '초과'로 보지 않는다."""
     demand: dict = {}
     for line in lines:
-        item = demand.setdefault(_w(line["width"]), {"width": _w(line["width"]), "target": 0.0, "remainder": False})
+        item = demand.setdefault(_w(line["width"]), {"width": _w(line["width"]), "target": 0.0, "remainder": False, "weighted": False})
         if line.get("remainder"):
             item["remainder"] = True
         else:
+            item["weighted"] = True
             item["target"] += line["need_amount"]
-    return [{"width": d["width"], "target": None if d["remainder"] else d["target"]} for d in demand.values()]
+    return [{"width": d["width"], "target": d["target"] if d["weighted"] else None, "remainder": d["remainder"]}
+            for d in demand.values()]
 
 
 def _pass_label(mode: str, index: int) -> str:
@@ -511,8 +529,9 @@ def _coil_eval(passes: list[dict], raw_width: float, demand: list[dict]) -> dict
         elif target is not None:
             tol = max(1.0, target * COIL_RULES["tol_pct"] / 100)
             delta = kg - target
-            state = "short" if delta < -tol else "over" if delta > tol else "ok"
-        items.append({"width": d["width"], "target": target, "kg": kg, "n": n, "state": state, "delta": delta})
+            state = "short" if delta < -tol else "over" if delta > tol and not d.get("remainder") else "ok"
+        items.append({"width": d["width"], "target": target, "kg": kg, "n": n, "state": state, "delta": delta,
+                      "remainder": bool(d.get("remainder"))})
     demand_widths = {d["width"] for d in demand}
     extras = [{"width": w, "kg": prod[w], "n": cnt[w]} for w in prod if w not in demand_widths]
     bad = sum(1 for it in items if it["state"] == "none")
@@ -700,30 +719,32 @@ def _coil_plan_out(plan, index, raw_width, combo, hist, trim=0.0) -> dict:
         if not run["kg"] > 0:
             continue
         used = sum(w * n for w, n in run["cuts"].items())
-        runs.append({"label": run["label"], "weight": _round(run["kg"], 1), "used_width": _round(used), "remain_width": _round(raw_width - used),
+        # 차수 투입중량은 받은 그대로 (현재고 중량 소수 셋째 자리까지 · 반올림하면 재고보다 커져 재고가공등록에서 막힌다)
+        runs.append({"label": run["label"], "weight": _round(run["kg"], 3), "used_width": _round(used), "remain_width": _round(raw_width - used),
                      "spare_width": _round(raw_width - used - trim),   # 잔여폭 = 원코일 − 사용폭 − 기본 로스
-                     "pieces": [{"width": w, "cuts": n, "per_cut": _round(run["kg"] * w / raw_width, 1)} for w, n in run["cuts"].items() if n],
-                     "produced": [{"width": w, "weight": _round(run["kg"] * w * n / raw_width, 1)} for w, n in run["cuts"].items() if n]})
-        # 화면 표시용 kg 정수 배부 (재고가공등록 계획 불러오기와 같은 함수 · 같은 차수 투입중량)
+                     "pieces": [{"width": w, "cuts": n, "per_cut": _round(run["kg"] * w / raw_width, 3)} for w, n in run["cuts"].items() if n],
+                     "produced": [{"width": w, "weight": _round(run["kg"] * w * n / raw_width, 3)} for w, n in run["cuts"].items() if n]})
+        # kg 배부 (재고가공등록 계획 불러오기와 같은 함수 · 같은 차수 투입중량 → 숫자가 항상 같음)
         runs[-1]["alloc"] = allocate_coil_run(runs[-1]["weight"], raw_width, [(w, n) for w, n in run["cuts"].items() if n])
     per_pass = {}
     for run in plan["passes"]:
         for w, n in run["cuts"].items():
             per_pass[w] = max(per_pass.get(w, 0), n)
     candidates = set(plan.get("extra_widths") or [])
-    pieces = [{"width": it["width"], "cuts": per_pass.get(it["width"], 0), "knives": it["n"], "produced_weight": _round(it["kg"], 1),
-               "need_weight": _round(it["target"], 1) if it["target"] is not None else None, "remainder": it["target"] is None,
-               "state": it["state"], "delta": _round(it["delta"], 1) if it["delta"] is not None else None,
-               "per_cut": _round(it["kg"] / it["n"], 1) if it["n"] else None, "extra": False} for it in ev["items"]]
-    pieces += [{"width": x["width"], "cuts": per_pass.get(x["width"], 0), "knives": x["n"], "produced_weight": _round(x["kg"], 1),
-                "need_weight": None, "remainder": False, "state": "extra", "delta": None, "per_cut": _round(x["kg"] / x["n"], 1),
+    pieces = [{"width": it["width"], "cuts": per_pass.get(it["width"], 0), "knives": it["n"], "produced_weight": _round(it["kg"], 3),
+               "need_weight": _round(it["target"], 3) if it["target"] is not None else None, "remainder": it["target"] is None,
+               "with_remainder": it["target"] is not None and it.get("remainder", False),   # 같은 폭에 '나머지' 주문도 있음
+               "state": it["state"], "delta": _round(it["delta"], 3) if it["delta"] is not None else None,
+               "per_cut": _round(it["kg"] / it["n"], 3) if it["n"] else None, "extra": False} for it in ev["items"]]
+    pieces += [{"width": x["width"], "cuts": per_pass.get(x["width"], 0), "knives": x["n"], "produced_weight": _round(x["kg"], 3),
+                "need_weight": None, "remainder": False, "state": "extra", "delta": None, "per_cut": _round(x["kg"] / x["n"], 3),
                 "extra": True, "candidate": x["width"] in candidates} for x in ev["extras"]]
-    # 폭별 정수 합계 (차수 합) · 정수 기준 과부족
+    # 폭별 배부 합계 (차수 합) · 배부 기준 과부족. 합은 Decimal 로 더해 부동소수 끝수(0.1 + 0.2 …)가 생기지 않게
     for piece in pieces:
         groups = [g for r in runs for g in r["alloc"]["widths"] if g["width"] == piece["width"]]
-        piece["int_produced"] = sum(g["weight"] for g in groups)
-        piece["int_loss"] = sum(g["loss"] for g in groups)
-        piece["int_delta"] = piece["int_produced"] - piece["need_weight"] if piece.get("need_weight") is not None else None
+        piece["int_produced"] = _dsum(g["weight"] for g in groups)
+        piece["int_loss"] = _dsum(g["loss"] for g in groups)
+        piece["int_delta"] = _dsum([piece["int_produced"], -piece["need_weight"]]) if piece.get("need_weight") is not None else None
     pattern = (" / ".join(_group_text(run["cuts"]) for run in plan["passes"]) if plan.get("item_pass")
                else _group_text(plan["cuts"]))
     first = runs[0] if runs else {"used_width": 0, "remain_width": raw_width}
@@ -735,8 +756,8 @@ def _coil_plan_out(plan, index, raw_width, combo, hist, trim=0.0) -> dict:
         "used_width": first["used_width"], "remain_width": first["remain_width"],
         "used_widths": sorted({r["used_width"] for r in runs}), "remain_widths": sorted({r["remain_width"] for r in runs}),
         "trim_width": _round(trim), "spare_widths": sorted({r["spare_width"] for r in runs}),
-        "input_weight": _round(ev["input"], 1), "production_weight": _round(ev["out"], 1), "loss_weight": _round(ev["loss"], 1),
-        "int_production": sum(r["alloc"]["produced"] for r in runs), "int_loss": sum(r["alloc"]["loss"] for r in runs),
+        "input_weight": _dsum(r["weight"] for r in runs), "production_weight": _round(ev["out"], 3), "loss_weight": _round(ev["loss"], 3),
+        "int_production": _dsum(r["alloc"]["produced"] for r in runs), "int_loss": _dsum(r["alloc"]["loss"] for r in runs),
         "yield_rate": _round(ev["yield"] * 100, 2), "knives": ev["knives"], "ok_all": ev["ok_all"], "issues": ev["issues"],
         "candidate_widths": sorted({w for w in (plan["cuts"] or {}) if w in candidates}),
         "rec_weights": plan.get("rec") if plan.get("item_pass") and plan.get("rec") and not ev["ok_all"] else None,
@@ -772,14 +793,22 @@ def _coil_candidate_metrics(raw_width, trim, combo, demand, extras, fixed_weight
         if not best:
             return None
         input_kg, output_kg = best
-    # 표시는 kg 정수 (결과 표 · 재고가공등록과 같은 반올림): 생산 = 반올림, 로스 = 투입 − 생산. 수율은 이론값 그대로
-    produced_int = float(Decimal(str(output_kg)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-    return {"input_weight": _round(input_kg, 1), "production_weight": produced_int,
-            "loss_weight": _round(input_kg - produced_int, 1), "yield_rate": _round(output_kg / input_kg * 100, 2) if input_kg else None}
+    # 결과 표 · 재고가공등록과 같은 단위(kg_step: 정수 투입 1kg / 소수 투입 0.01kg): 투입 = 받은 그대로, 생산 = 단위 반올림, 로스 = 투입 − 생산
+    input_d = Decimal(str(input_kg)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+    step = kg_step(input_d)
+    produced_d = min(Decimal(str(output_kg)).quantize(step, rounding=ROUND_HALF_UP), input_d)
+    return {"input_weight": float(input_d), "production_weight": float(produced_d),
+            "loss_weight": float(input_d - produced_d), "yield_rate": _round(output_kg / input_kg * 100, 2) if input_kg else None}
 
 
 def _coil_trim(settings: dict) -> float:
-    return float(settings.get("trimloss") if settings.get("trimloss") is not None else TRIM_LOSS_DEFAULT)
+    value = settings.get("trimloss")
+    if value is None or value == "":
+        return float(TRIM_LOSS_DEFAULT)
+    trim = to_number(value)
+    if trim is None:
+        raise ValueError("② 기본 로스(폭 여유)는 숫자로 입력해 주세요.")
+    return float(trim)
 
 
 def _extra_sizes(values, minimum: float) -> list[float]:
@@ -891,9 +920,9 @@ def _analyze_coil(stocks, lines, settings):
         return result
     # 현재고는 실물 값(폭 · 중량, 공유재고면 배분 중량)을 그대로 쓴다. 화면 입력값은 신규 후보에만 적용
     is_stock = chosen["kind"] == "STOCK"
-    raw_width = float(chosen["width"] if is_stock else (settings.get("raw_width") or chosen["width"]))
+    raw_width = float(chosen["width"] if is_stock else (to_number(settings.get("raw_width")) or chosen["width"]))
     default_weight = chosen["weight"] if is_stock else (chosen.get("assumed_weight") or chosen.get("input_weight"))
-    raw_weight = float(default_weight or 0) if is_stock else float(settings.get("raw_weight") or default_weight or 0)
+    raw_weight = float(default_weight or 0) if is_stock else float(to_number(settings.get("raw_weight")) or default_weight or 0)
     mode = settings.get("processmode") or "ONE"
     if mode == "SPLIT":
         runs = [to_number(v) or 0 for v in settings.get("splitweights") or []] or [raw_weight / 2, raw_weight - raw_weight / 2]
@@ -906,9 +935,13 @@ def _analyze_coil(stocks, lines, settings):
     result["raw"] = {**chosen, "raw_width": raw_width, "raw_weight": raw_weight, "processmode": mode,
                      "runs": runs, "process_weight": process_weight, "storage_weight": max(0.0, raw_weight - process_weight)}
     if chosen["kind"] == "STOCK" and raw_weight > chosen["weight"] + 1e-6:
-        result["warnings"].append(f"가공중량이 현재고 {chosen['weight']:,.1f}kg 보다 큽니다.")
+        result["warnings"].append(f"가공중량이 현재고 {_kg_text(chosen['weight'])}kg 보다 큽니다.")
     if raw_weight <= 0:
         result["message"] = "② 가공중량을 입력해 주세요. (발주 중량이 없는 '나머지' 품목만 있으면 신규 원자재의 투입중량을 정할 수 없습니다.)"
+        return result
+    if mode in ("PARTIAL", "SPLIT") and any(r <= 0 for r in runs):
+        result["message"] = ("② 일부가공 중량은 0보다 커야 합니다." if mode == "PARTIAL"
+                             else "② 등분 차수 중량은 모두 0보다 커야 합니다. 쓰지 않는 차수는 빼 주세요.")
         return result
     if (raw_width <= 0 or trim < 0 or trim >= raw_width or any(r < 0 for r in runs)
             or (mode == "SPLIT" and abs(process_weight - raw_weight) > 0.1) or (mode == "PARTIAL" and runs[0] > raw_weight + 1e-6)):
@@ -952,7 +985,8 @@ def _analyze_coil(stocks, lines, settings):
     if over and mode == "ONE" and not plans[0]["ev"]["ok_all"]:
         # 화면에서 한 줄씩 보이게: 사실 → 해결 방법
         notes.append(" · ".join(f"{it['width']:g}mm {it['delta']:,.0f}kg" for it in over) + " 초과 생산됩니다.")
-        notes.append("주문에 맞추려면 가공방식을 '일부가공'으로 바꿔 가공중량을 줄이거나, 단독 + '등분'으로 권장 등분중량을 적용하세요.")
+        notes.append("주문에 맞추려면 가공방식을 '일부가공'으로 바꿔 가공중량을 줄이세요."
+                     + (" 또는 단독 + '등분'으로 권장 등분중량을 적용하세요." if len(demand) >= 2 else ""))
     if len(plans) < 2 and not plans[0].get("item_pass"):
         notes.append("추천 가능한 조합 1개")
     result["notes"], result["notes_warn"] = notes, warn
@@ -1004,6 +1038,10 @@ def _coat_default(itemname) -> float:
     return 0.0
 
 
+SG_MAX = 25.0      # 비중 상한 (철 7.85 · 알루미늄 2.7 · 구리 8.9 … 이보다 크면 잘못 입력으로 보고 강종 기본값)
+COAT_MAX = 100.0   # 도금상수 상한 (보통 0 ~ 1 안팎)
+
+
 def _coil_shear_params(settings: dict, coil: dict, chosen: bool) -> dict:
     """② 코일 길이 샤링 입력값 (비중 · 도금상수 · 길이 여유 · 원샷/일부 · 가공중량). 비중 기본 = 강종 코드 비중 → 7.85."""
     sg_map = settings.get("_sg_map") or {}
@@ -1013,7 +1051,7 @@ def _coil_shear_params(settings: dict, coil: dict, chosen: bool) -> dict:
     allow = to_number(settings.get("coil_len_allow"))
     one = settings.get("coil_mode") != "PART"   # 기본 = 원샷 (코일 재고 전량 · 남는 길이는 마지막 규격 ▲ 초과). '일부'를 고를 때만 가공중량 입력
     kg = to_number(settings.get("coil_process_kg"))
-    return {"sg": sg if sg and sg > 0 else sg_default, "coat": coat if coat is not None and coat >= 0 else _coat_default(coil.get("itemname")),
+    return {"sg": sg if sg and 0 < sg <= SG_MAX else sg_default, "coat": coat if coat is not None and 0 <= coat <= COAT_MAX else _coat_default(coil.get("itemname")),
             "allow": max(0.0, allow or 0.0), "one_shot": one, "process_kg": kg if chosen and not one and kg and kg > 0 else None,
             "sg_default": sg_default, "coat_default": _coat_default(coil.get("itemname"))}
 
@@ -1027,7 +1065,7 @@ def _sheet_params(settings: dict, line: dict) -> dict:
     sg = to_number(settings.get("coil_sg"))
     coat = to_number(settings.get("coil_coat"))
     allow = to_number(settings.get("coil_len_allow"))
-    return {"sg": sg if sg and sg > 0 else sg_default, "coat": coat if coat is not None and coat >= 0 else coat_default,
+    return {"sg": sg if sg and 0 < sg <= SG_MAX else sg_default, "coat": coat if coat is not None and 0 <= coat <= COAT_MAX else coat_default,
             "allow": max(0.0, allow or 0.0), "sg_default": sg_default, "coat_default": coat_default}
 
 
@@ -1071,7 +1109,7 @@ def _sheet_from_coil(result, chosen, r, lines, side):
     short_text = ", ".join(f"{SE.fmt_num(p['width'])} × {SE.fmt_num(p['length'])} {p['short_qty']}매" for p in pieces if p.get("short_qty"))
     # kg 정수 (재고가공등록과 같은 sheet_alloc.int_split): 투입 = 가공중량(소수 셋째 자리), 남는 코일이 1kg 이하면 코일 전량
     coil_kg = Decimal(str(chosen["weight"] or 0))
-    int_input = Decimal(str(_round(r["input_kg"], 2)))   # 계획에 저장되는 가공중량(input_weight)과 같은 값
+    int_input = Decimal(str(_round(r["input_kg"], 3)))   # 계획에 저장되는 가공중량과 같은 값 (소수 셋째 자리 · 재고 원장 자릿수)
     if coil_kg - int_input <= 1:
         int_input = coil_kg
     made = [p for p in pieces if p["produced_qty"] > 0]
@@ -1082,7 +1120,7 @@ def _sheet_from_coil(result, chosen, r, lines, side):
         "int_input": float(int_input), "int_production": float(sum(prods)), "int_loss": float(sum(losses)),
         "id": "A", "coil": True, "recommended": True, "combo": "COIL", "orientation": "NORMAL", "olabel": "코일 길이 절단", "tag": "",
         "source": None, "sheets": None, "short_sheets": 0, "side_trim": side,
-        "input_weight": _round(r["input_kg"], 2), "production_weight": _round(r["produced_kg"], 2), "loss_weight": _round(r["scrap_kg"], 2),
+        "input_weight": _round(r["input_kg"], 3), "production_weight": _round(r["produced_kg"], 3), "loss_weight": _round(r["scrap_kg"], 3),
         "excess_weight": 0, "yield_rate": _round(r["yield_pct"], 2),
         "coil_width": float(chosen["width"]), "coil_weight": float(chosen["weight"] or 0), "thickness": chosen.get("thickness"),
         "sg": r["sg"], "coat": r["coat"], "len_allow": r["allow"], "factor": r["factor"], "one_shot": r["one_shot"],
@@ -1291,8 +1329,12 @@ def _analyze_sheet(stocks, lines, settings):
         return _sheet_from_coil(result, chosen, shear_of(chosen, True), lines, side)
     # 현재고 원판은 실물 규격 고정, 신규 후보만 화면 입력값 적용
     is_stock = chosen["kind"] == "STOCK"
-    raw_w = float(chosen["width"] if is_stock else (settings.get("raw_width") or chosen["width"]))
-    raw_l = float(chosen["length"] if is_stock else (settings.get("raw_length") or chosen["length"]))
+    entered_w, entered_l = to_number(settings.get("raw_width")), to_number(settings.get("raw_length"))
+    if not is_stock and ((entered_w is not None and entered_w <= 0) or (entered_l is not None and entered_l <= 0)):
+        result["message"] = "② 원판 폭 · 길이는 0보다 큰 숫자로 입력해 주세요."
+        return result
+    raw_w = float(chosen["width"] if is_stock else (entered_w or chosen["width"]))
+    raw_l = float(chosen["length"] if is_stock else (entered_l or chosen["length"]))
     stock_sheets = int(chosen.get("wh_qty") or chosen["qty"]) if is_stock else None   # 계획 창고 재고 (같은 규격 로트 합계)
     result["raw"] = {**chosen, "raw_width": raw_w, "raw_length": raw_l, "raw_sheets": stock_sheets}
 
@@ -1433,6 +1475,10 @@ def analyze(companyid: str, keys: list, settings: dict | None = None, planno: st
     if not warehouse and raw and raw.get("kind") == "STOCK":
         warehouse = (raw.get("warehousecode"), raw.get("warehouse"))
     result["warehouse"] = {"code": warehouse[0], "name": warehouse[1]} if warehouse else None
+    # 저장 때 화면이 돌려보내는 서명 (화면이 본 결과와 서버가 다시 계산한 결과가 같은지 비교)
+    if raw:
+        for one in result.get("plans") or []:
+            one["signature"] = plan_signature(one, raw)
     unit = "kg" if material == "COIL" else "매"
     result["lines"] = lines
     result["material"] = material
@@ -1453,13 +1499,63 @@ def analyze(companyid: str, keys: list, settings: dict | None = None, planno: st
 
 # ---------------------------------------------------------------- 계획 저장 / 확정 / 취소
 def _next_planno(cur, companyid: str) -> str:
+    """그날 계획번호. 한 번 쓴 번호는 계획을 지워도 다시 쓰지 않는다 (ainumber01t · 기존 최댓값 뒤부터 이어서)."""
     prefix = datetime.now(ZoneInfo("Asia/Seoul")).strftime("PL%Y%m%d")
-    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"ai-plan-no:{companyid}:{prefix}",))
-    cur.execute("SELECT COALESCE(MAX(CAST(SUBSTRING(planno FROM %s) AS INTEGER)), 0) FROM aiplan01t WHERE companyid = %s AND planno LIKE %s",
-                (len(prefix) + 1, companyid, f"{prefix}%"))
+    cur.execute("SELECT COALESCE(MAX(CAST(SUBSTRING(planno FROM %s) AS INTEGER)), 0) AS last FROM aiplan01t WHERE companyid = %s AND planno ~ %s",
+                (len(prefix) + 1, companyid, f"^{prefix}[0-9]{{5}}$"))
     row = cur.fetchone()
-    number = (row[0] if not isinstance(row, dict) else list(row.values())[0]) + 1
+    current = row["last"] if isinstance(row, dict) else row[0]
+    number = next_number(cur, companyid, f"AIPLAN:{prefix}", current)
+    if number > 99999:
+        raise ValueError("오늘의 계획번호 한도를 초과했습니다.")
     return f"{prefix}{number:05d}"
+
+
+def _plan_kg(plan: dict, kind: str):
+    """저장할 투입 · 생산 · 로스: 배부값(int_*)이 있으면 그 값 (화면 · 재고가공등록과 같은 숫자), 없으면 이론값."""
+    value = plan.get(f"int_{kind}")
+    if value is None:
+        value = plan.get({"input": "input_weight", "production": "production_weight", "loss": "loss_weight"}[kind])
+    return _round(value, 3)
+
+
+def _plan_yield(plan: dict):
+    inp, out = plan.get("int_input") or plan.get("input_weight"), plan.get("int_production")
+    if out is not None and inp:
+        return _round(float(out) / float(inp) * 100, 2)
+    return plan.get("yield_rate")
+
+
+def plan_signature(plan: dict, raw: dict) -> dict:
+    """화면 · 서버가 같은 계획인지 비교하는 값 (원자재 · 안 · 칼 배치/패턴 · 투입중량 · 원판 매수).
+    화면은 analyze 결과에 붙은 plan['signature'] 를 그대로 돌려보낸다."""
+    if plan.get("runs") is not None and plan.get("knives") is not None:   # 코일 슬리팅
+        layout = " / ".join(",".join(f"{_w(p['width']):g}x{int(p['cuts'])}" for p in run.get("pieces") or []) for run in plan["runs"])
+        weight = plan.get("input_weight")
+    else:   # 시트 (원판 · 코일 길이 절단)
+        layout = "|".join(f"{_w(p['width']):g}x{_w(p['length']):g}:{int(p.get('produced_qty') or 0)}" for p in plan.get("pieces") or [])
+        weight = plan.get("int_input") if plan.get("int_input") is not None else plan.get("input_weight")
+    return {"raw_id": raw.get("id"), "plan_id": plan.get("id"), "layout": layout, "input_weight": _round(weight, 3),
+            "sheets": plan.get("sheets")}
+
+
+def _ensure_same_plan(plan: dict, raw: dict, expect) -> None:
+    """expect = 화면이 보고 있던 계획의 서명. 다르면 저장하지 않는다 (숫자 입력 직후 저장 · 그 사이 재고 변동)."""
+    if not isinstance(expect, dict):
+        return
+    now = plan_signature(plan, raw)
+    changed = []
+    if expect.get("raw_id") and expect["raw_id"] != now["raw_id"]:
+        changed.append("원자재")
+    if expect.get("layout") is not None and str(expect["layout"]) != now["layout"]:
+        changed.append("칼 배치 · 절단 패턴")
+    if expect.get("input_weight") is not None and now["input_weight"] is not None \
+            and abs(float(to_number(expect["input_weight"]) or 0) - now["input_weight"]) > 0.0005:
+        changed.append("투입중량")
+    if expect.get("sheets") is not None and now["sheets"] is not None and int(to_number(expect["sheets"]) or 0) != int(now["sheets"]):
+        changed.append("원판 매수")
+    if changed:
+        raise ValueError(f"화면의 계산 결과와 지금 다시 계산한 결과가 다릅니다 ({' · '.join(changed)}). 새 결과를 확인한 뒤 다시 저장해 주세요.")
 
 
 def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> dict:
@@ -1473,10 +1569,18 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
     result = analyze(companyid, keys, settings, planno)
     if result.get("message") and not result.get("plans"):
         raise ValueError(result["message"])
-    plan = next((p for p in result["plans"] if p["id"] == payload.get("plan_id")), None) or (result["plans"][0] if result["plans"] else None)
+    plan_id = str(payload.get("plan_id") or "").strip()
+    plan = next((p for p in result["plans"] if p["id"] == plan_id), None) if plan_id else (result["plans"][0] if result["plans"] else None)
     raw = result["raw"]
     if not plan or not raw:
-        raise ValueError("저장할 추천조합을 선택해 주세요.")
+        raise ValueError("화면에서 고른 추천조합(안)이 다시 계산한 결과에 없습니다. 다시 계산된 결과를 확인한 뒤 저장해 주세요.")
+    # 화면에서 고른 원자재 · 안이 서버가 다시 계산한 결과와 같아야 저장한다 (그 사이 재고가 다른 계획에 잡히거나 값이 바뀌면 말없이 바꾸지 않음)
+    wanted_raw = str(settings.get("raw_id") or "").strip()
+    if wanted_raw and raw.get("id") != wanted_raw:
+        raise ValueError("화면에서 고른 원자재를 지금은 쓸 수 없습니다 (다른 계획에 잡혔거나 재고가 바뀜). 다시 계산된 원자재 후보를 확인한 뒤 저장해 주세요.")
+    if status == "CONFIRMED" and not isinstance(payload.get("expect"), dict):
+        raise ValueError("화면의 계산 결과 정보가 없습니다. 화면을 새로 고친 뒤 다시 확정해 주세요.")
+    _ensure_same_plan(plan, raw, payload.get("expect"))
     material = result["material"]
     # 확정은 담은 품목이 모두 이 계획에서 생산될 때만 (생산 안 되는 품목까지 '계획확정' 되지 않게)
     if material == "COIL":
@@ -1497,13 +1601,15 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
                          + ". 조합(혼합·등분)을 바꾸거나 품목을 빼고 따로 계획해 주세요.")
     with _connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"ai-plan:{companyid}",))
+        first = None   # 임시저장 수정: 처음 작성자 · 작성 시각은 그대로 둔다
         if planno:
-            cur.execute("SELECT status FROM aiplan01t WHERE companyid = %s AND planno = %s FOR UPDATE", (companyid, planno))
+            cur.execute("SELECT status, created_at, created_by FROM aiplan01t WHERE companyid = %s AND planno = %s FOR UPDATE", (companyid, planno))
             row = cur.fetchone()
             if not row:
                 raise ValueError("계획을 찾을 수 없습니다. 다시 조회해 주세요.")
             if row["status"] != "DRAFT":
                 raise ValueError("임시저장 상태의 계획만 수정할 수 있습니다.")
+            first = row
         lines = _load_lines(cur, companyid, keys=keys)
         bad = [f"{x['orderid']}-{x['lineno']}" for x in lines if x["optimize_status"] != "WAITING"]
         if bad:
@@ -1530,9 +1636,22 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
                 found = cur.fetchone()
                 if not found:
                     raise ValueError("선택한 원자재 재고를 찾을 수 없습니다.")
-                if float(found["used"] or 0) + float(plan.get("input_weight") or 0) > float(found["weight"] or 0) + 0.05:
-                    raise ValueError(f"선택한 원자재는 다른 확정 계획({found['plans']})이 {float(found['used']):,.1f}kg을 잡고 있어 "
-                                     f"남은 {max(0.0, float(found['weight']) - float(found['used'])):,.1f}kg로는 가공중량을 채울 수 없습니다.")
+                if float(found["used"] or 0) + float(plan.get("input_weight") or 0) > float(found["weight"] or 0) + 0.0005:
+                    raise ValueError(f"선택한 원자재는 다른 확정 계획({found['plans']})이 {_kg_text(found['used'])}kg을 잡고 있어 "
+                                     f"남은 {_kg_text(max(0.0, float(found['weight']) - float(found['used'])))}kg로는 가공중량을 채울 수 없습니다.")
+            elif plan.get("coil"):
+                # 시트 '코일 길이 절단': 코일 슬리팅 확정 계획이 잡아 둔 중량 + 이번 가공중량 ≤ 코일 현재고
+                cur.execute(f"""SELECT s.weight, {plan_outstanding_sql('s', '%s')} AS used
+                                  FROM currentstock01t s
+                                 WHERE s.companyid = %s AND s.sourcetype = %s AND s.sourceno = %s AND s.sourceline = %s""",
+                            (planno, companyid, raw["sourcetype"], raw["sourceno"], raw["sourceline"]))
+                found = cur.fetchone()
+                if not found:
+                    raise ValueError("선택한 원자재 재고를 찾을 수 없습니다.")
+                need = float(plan.get("int_input") if plan.get("int_input") is not None else plan.get("input_weight") or 0)
+                if float(found["used"] or 0) > 0 and float(found["used"]) + need > float(found["weight"] or 0) + 0.0005:
+                    raise ValueError(f"선택한 코일은 다른 확정 계획이 {_kg_text(found['used'])}kg을 잡고 있어 "
+                                     f"남은 {_kg_text(max(0.0, float(found['weight']) - float(found['used'])))}kg로는 가공중량을 채울 수 없습니다.")
             if sheet_lots:
                 # 쓰는 로트가 다른 확정 계획(대표 로트 또는 로트 목록)에 잡혀 있으면 확정 불가
                 cur.execute("""SELECT string_agg(DISTINCT pl.planno, ', ') AS plans
@@ -1550,6 +1669,9 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
                              AND stocksourcetype = %s AND stocksourceno = %s AND stocksourceline = %s AND planno <> %s""",
                         (companyid, raw["sourcetype"], raw["sourceno"], raw["sourceline"], planno))
             other = cur.fetchone()
+            if other and other["plans"] and (material == "COIL" or plan.get("coil")):
+                # 시트 계획이 잡은 원자재는 줄(로트 · 코일) 단위로 잠긴다 → 같은 줄로 다른 계획 확정 불가
+                raise ValueError(f"선택한 원자재는 다른 확정 계획({other['plans']})에 잡혀 있습니다. 그 계획을 재고가공등록하거나 취소한 뒤 다시 계산해 주세요.")
             if material == "SHEET" and other and other["plans"]:
                 # 공유 재고(여러 주문 품목에 연결)는 배분량만큼 여러 계획이 나눠 쓸 수 있다 · 그 밖에는 한 계획만
                 cur.execute("SELECT weight, qty FROM currentstock01t WHERE companyid = %s AND sourcetype = %s AND sourceno = %s AND sourceline = %s",
@@ -1575,27 +1697,33 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
             "itemname": raw.get("itemname"), "steelgrade": raw.get("steelgrade"), "surface": raw.get("surface"),
             "thickness": raw.get("thickness"),
             "width": raw.get("raw_width"), "length": raw.get("raw_length") if material == "SHEET" else None,
-            "rawweight": raw.get("raw_weight") if material == "COIL" else plan.get("input_weight"),
+            "rawweight": raw.get("raw_weight") if material == "COIL" else _plan_kg(plan, "input"),
             "rawsheets": plan.get("sheets") if material == "SHEET" else None,
             "trimloss": result.get("trimloss") if material == "COIL" else result.get("side_trim"),   # 시트 = 폭 여유(mm)
             "processmode": raw.get("processmode") if material == "COIL" else None,
             "combo": plan.get("combo"), "orientation": plan.get("orientation") if material == "SHEET" else None,
-            "inputweight": plan.get("input_weight"), "productweight": plan.get("production_weight"),
-            "lossweight": plan.get("loss_weight"), "yieldrate": plan.get("yield_rate"),
+            # 중량 = 화면(④ 결과 · 계산 보기)과 재고가공등록 초안이 쓰는 배부값 (코일: 차수 배부 합 · 시트 현재고: 실제 로트 중량)
+            "inputweight": _plan_kg(plan, "input"), "productweight": _plan_kg(plan, "production"),
+            "lossweight": _plan_kg(plan, "loss"), "yieldrate": _plan_yield(plan),
             "pattern": json.dumps({"plan": plan, "settings": settings, "keys": keys, "raw_id": raw.get("id"),
                                    **({"lots": sheet_lots} if sheet_lots else {})}, ensure_ascii=False, default=str),
             "description": payload.get("description") or None,
         }
         cur.execute("DELETE FROM aiplan01t WHERE companyid = %s AND planno = %s", (companyid, planno))
+        if first:   # 수정: 처음 작성 정보 유지 + 수정자 · 수정 시각 기록
+            header.update({"created_at": first["created_at"], "created_by": first["created_by"],
+                           "updated_at": datetime.now(ZoneInfo("Asia/Seoul")), "updated_by": actor or None})
+        else:
+            header["created_by"] = actor or None
         cols = list(header)
-        cur.execute(f"""INSERT INTO aiplan01t (companyid, companyname, planno, {', '.join(cols)}, created_by)
-                        VALUES (%s, %s, %s, {', '.join(['%s'] * len(cols))}, %s)""",
-                    (companyid, companyname, planno, *[header[c] for c in cols], actor or None))
+        cur.execute(f"""INSERT INTO aiplan01t (companyid, companyname, planno, {', '.join(cols)})
+                        VALUES (%s, %s, %s, {', '.join(['%s'] * len(cols))})""",
+                    (companyid, companyname, planno, *[header[c] for c in cols]))
         lineno = 0
         line_by_key = {(x["orderid"], x["lineno"]): x for x in result["lines"]}
         if material == "COIL":
             # 폭별 생산중량을 주문 품목에 나눈다: 중량 주문 먼저 (필요중량까지), '나머지' 주문이 남은 중량 전부.
-            remaining = {p["width"]: p["produced_weight"] for p in plan["pieces"]}
+            remaining = {p["width"]: p.get("int_produced", p["produced_weight"]) for p in plan["pieces"]}   # 배부값 (화면 · 재고가공등록과 같음)
             given = {}
             for k in sorted(keys, key=lambda key: 1 if line_by_key[key].get("remainder") else 0):
                 x = line_by_key[k]
@@ -1610,13 +1738,13 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
                 cur.execute("""INSERT INTO aiplan02t (companyid, companyname, planno, lineno, linekind, orderid, orderlineno,
                                width, length, cuts, readyweight, plannedweight) VALUES (%s,%s,%s,%s,'ORDER',%s,%s,%s,%s,%s,%s,%s)""",
                             (companyid, companyname, planno, lineno, x["orderid"], x["lineno"], x["width"], None, cuts,
-                             x["ready_amount"], _round(given[k], 1)))
+                             x["ready_amount"], _round(given[k], 3)))
             for p in plan["pieces"]:
-                if (p["extra"] and p["knives"] > 0) or remaining.get(p["width"], 0) > 0.05:
+                if (p["extra"] and p["knives"] > 0) or remaining.get(p["width"], 0) > 0.0005:
                     lineno += 1
                     cur.execute("""INSERT INTO aiplan02t (companyid, companyname, planno, lineno, linekind, width, cuts, plannedweight)
                                    VALUES (%s,%s,%s,%s,'EXTRA',%s,%s,%s)""",
-                                (companyid, companyname, planno, lineno, p["width"], p["cuts"], _round(remaining.get(p["width"], p["produced_weight"]), 1)))
+                                (companyid, companyname, planno, lineno, p["width"], p["cuts"], _round(remaining.get(p["width"], p["produced_weight"]), 3)))
         else:
             pieces = {(p["orderid"], p["lineno"]): p for p in plan["pieces"] if not p.get("extra")}
             for k in keys:

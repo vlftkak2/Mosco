@@ -1,4 +1,8 @@
 .content { overflow: hidden; border: 1px solid var(--dk-ln-edf0f4, #edf0f4); box-shadow: 0 28px 70px #0f172a38, 0 6px 18px #0f172a1a; }
+/* 창 바탕을 직접 지정: Mantine 색 구성표(data-mantine-color-scheme)가 라이트로 남아 있어도 다크 모드에서 흰 창이 되지 않게
+   (클래스를 두 번 써서 Mantine 기본 바탕보다 우선 · 라이트에서는 지금과 같은 흰색) */
+.content.content { background: var(--dk-bg-ffffff, #fff); color: var(--sh-t1, #18212f); }
+:global([data-steel-theme='dark']) .content { box-shadow: 0 28px 70px #00000080, 0 6px 18px #00000059; }
 .top { display: flex; flex-direction: column; align-items: center; padding: 28px 26px 20px; text-align: center; }
 .icon { display: inline-flex; align-items: center; justify-content: center; width: 52px; height: 52px; margin-bottom: 14px; border-radius: 50%; background: var(--dk-bg-ffe3e4, #ffe3e4); box-shadow: 0 0 0 7px var(--dk-ln-fff2f2, #fff2f2); color: var(--dk-tx-e0434b, #e0434b); }
 .top h2 { margin: 0 0 10px; color: var(--sh-t1, #18212f); font-size: 17px; font-weight: 800; letter-spacing: -.3px; }

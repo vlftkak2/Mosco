@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 import security as security_module
 from services.ai import AIOrderOptimization as service
@@ -17,7 +17,41 @@ require_access = security_module.require_menu_access("AI_OPTIMIZATION")
 
 class LineKey(BaseModel):
     orderid: str = Field(min_length=1, max_length=100)
-    lineno: int = Field(gt=0)
+    lineno: int = Field(gt=0, le=1_000_000)
+
+
+# 계산 설정 크기 제한: 화면이 보내는 값보다 넉넉하게. 아주 큰 목록 · 문서로 계산 스레드를 오래 붙잡지 못하게 한다.
+SETTINGS_MAX_BYTES = 20_000
+SETTINGS_MAX_ITEMS = {"splitweights": 20, "newcandidates": 50, "newwidths": 50, "newsizes": 50, "extrawidths": 50,
+                      "extralengths": 50, "history_patterns": 10, "excluded_raw": 100}
+
+
+def _check_settings(value: dict) -> dict:
+    import json
+    import math
+    try:
+        text = json.dumps(value, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError):
+        raise ValueError("계산 설정에 숫자로 쓸 수 없는 값(무한대 · NaN 등)이 있습니다.")
+    if len(text.encode("utf-8")) > SETTINGS_MAX_BYTES:
+        raise ValueError("계산 설정이 너무 큽니다.")
+    for key, limit in SETTINGS_MAX_ITEMS.items():
+        items = value.get(key)
+        if items is not None and (not isinstance(items, list) or len(items) > limit):
+            raise ValueError(f"계산 설정 '{key}' 는 {limit}개 이하의 목록이어야 합니다.")
+
+    def walk(node):   # 숫자는 유한하고 상식적인 범위만 (폭 · 중량 · 비중 등 모두 1e9 미만)
+        if isinstance(node, dict):
+            for item in node.values():
+                walk(item)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+        elif isinstance(node, (int, float)) and not isinstance(node, bool):
+            if not math.isfinite(node) or abs(node) >= 1e9:
+                raise ValueError("계산 설정 숫자가 너무 크거나 올바르지 않습니다.")
+    walk(value)
+    return value
 
 
 class AnalyzeRequest(BaseModel):
@@ -25,11 +59,25 @@ class AnalyzeRequest(BaseModel):
     settings: dict = Field(default_factory=dict)
     planno: str = Field(default="", max_length=30)
 
+    @field_validator("settings")
+    @classmethod
+    def _settings_size(cls, value: dict) -> dict:
+        return _check_settings(value)
+
 
 class SavePlanRequest(AnalyzeRequest):
     status: Literal["DRAFT", "CONFIRMED"] = "DRAFT"
     plan_id: str = Field(default="A", max_length=2)
     description: str | None = Field(default=None, max_length=500)
+    # 화면이 보고 있던 계획의 서명 (analyze 결과 plan.signature) → 서버가 다시 계산한 결과와 다르면 저장하지 않는다
+    expect: dict | None = None
+
+    @field_validator("expect")
+    @classmethod
+    def _expect_size(cls, value):
+        if value is not None and len(str(value)) > 5_000:
+            raise ValueError("계산 결과 정보가 너무 큽니다.")
+        return value
 
 
 class ReturnRequest(BaseModel):
@@ -104,7 +152,7 @@ async def plan_detail(planno: str, user: dict = Depends(require_access)):
 @router.post("/plans")
 async def save_plan(payload: SavePlanRequest, user: dict = Depends(require_access)):
     body = {"planno": payload.planno, "status": payload.status, "keys": _keys(payload.keys),
-            "settings": payload.settings, "plan_id": payload.plan_id, "description": payload.description}
+            "settings": payload.settings, "plan_id": payload.plan_id, "description": payload.description, "expect": payload.expect}
     return await _call(service.save_plan, user["companyid"], str(user.get("companyname") or ""), body, user["email"],
                        fail="가공 계획을 저장하지 못했습니다.")
 
@@ -125,7 +173,8 @@ async def return_lines(payload: ReturnRequest, user: dict = Depends(require_acce
 
 @router.put("/lines/{orderid}/{lineno}")
 async def update_line(orderid: str, lineno: int, payload: LineUpdate, user: dict = Depends(require_access)):
-    values = payload.model_dump(exclude_unset=True)
+    # 보내지 않았거나 null 인 값은 바꾸지 않는다 (null 로 기존 값을 지우지 못하게)
+    values = {key: value for key, value in payload.model_dump(exclude_unset=True).items() if value is not None}
     done = await _call(service.update_line, user["companyid"], orderid, lineno, values, user["email"], fail="품목 값을 저장하지 못했습니다.")
     if not done:
         raise HTTPException(404, "품목을 찾을 수 없습니다.")

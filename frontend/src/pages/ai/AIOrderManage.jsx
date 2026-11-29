@@ -24,8 +24,10 @@ import confirmClasses from '../../styles/components/ConfirmDeleteModal.module.cs
 import ConfirmActionModal from '../../components/common/ConfirmActionModal';
 import { apiErrorMessage } from '../../utils/apiError';
 import { kstDate } from '../../utils/dateFormat';
+import { useUnsavedChanges } from '../../utils/dirtyRegistry';
 import useExcelGrid from './useExcelGrid';
 
+// 서버 목록 API 의 page_size 상한(200)과 맞춘다 (AIOrderManage_routes.list_confirmed)
 const PAGE_SIZE_OPTIONS = [
   { value: '15', label: '15개씩' },
   { value: '50', label: '50개씩' },
@@ -42,7 +44,7 @@ const ORDER_COLUMNS = [
   { key: 'deliverylocation', label: '납품장소', width: 170, minWidth: 100 },
   { key: 'detailcount', label: '상세건수', width: 60, minWidth: 60 },
   { key: 'weight', label: '주문중량(KG)', width: 84, minWidth: 70 },
-  { key: 'progress', label: '진행', width: 80, minWidth: 70 },
+  { key: 'progress', label: '진행', width: 92, minWidth: 70 },
   { key: 'notes', label: '비고', width: 110, minWidth: 100 },
   { key: 'created_by', label: '등록자', width: 80, minWidth: 70 },
   { key: 'updated_by', label: '수정자', width: 80, minWidth: 70 },
@@ -63,7 +65,7 @@ const DETAIL_COLUMNS_ALL = [
   { key: 'quantity', label: '수량', width: 50, minWidth: 50, required: true },
   { key: 'weight_kg', label: '중량(KG)', width: 72, minWidth: 60, required: true },
   { key: 'stock', label: '재고매칭', width: 120, minWidth: 80 },
-  { key: 'progress', label: '진행', width: 80, minWidth: 70 },
+  { key: 'progress', label: '진행', width: 92, minWidth: 70 },
   { key: 'notes', label: '비고', width: 125, minWidth: 80 },
 ];
 const DETAIL_COLUMNS = DETAIL_COLUMNS_ALL.filter((column) => SHOW_STOCK_MATCH || column.key !== 'stock');
@@ -153,19 +155,55 @@ const stockSize = (source) => [source.thickness, source.width, source.length]
   .join(' × ');
 // 주문 진행 (품목 진행상태를 모은 값) · 품목 진행상태는 가공 최적화가 관리한다
 const DRAFT_ID = '__draft__';
-// 주문 상세 캐시 (주문 클릭 시 바로 표시 · 뒤에서 항상 다시 받아 갱신)
+// 주문 상세 캐시 (주문 클릭 시 바로 표시 · 뒤에서 다시 받아 갱신)
+// 캐시 주인 = 회사 + 로그인 사용자: 로그아웃 뒤 다른 사용자로 로그인하면 이전 캐시를 버린다 (모듈 변수라 화면을 닫아도 남으므로)
 const orderDetailCache = new Map();
-// 주문 상세 미리 받기 (이미 받았거나 받는 중이면 건너뜀). 누르면 캐시로 바로 보이고, 선택할 때 최신으로 다시 받는 것은 그대로.
-const detailInflight = new Set();
+const detailInflight = new Map();     // orderid → 받는 중인 요청 (미리 받기 · 선택 · 마우스 올림이 같은 요청을 함께 기다린다)
+const detailFetchedAt = new Map();    // orderid → 서버에서 받은 시각 (방금 받았으면 선택할 때 다시 받지 않음)
+const DETAIL_FRESH_MS = 3000;
+const cacheOwner = () => {
+  try { return `${localStorage.getItem('user_company') || ''}|${localStorage.getItem('user_email') || ''}`; } catch { return ''; }
+};
+let detailCacheOwner = null;
+const detailCache = () => {
+  const owner = cacheOwner();
+  if (owner !== detailCacheOwner) {
+    orderDetailCache.clear();
+    detailInflight.clear();
+    detailFetchedAt.clear();
+    detailCacheOwner = owner;
+  }
+  return orderDetailCache;
+};
+// 주문 상세 받기: 같은 주문을 받는 중이면 그 요청을 같이 쓴다 (중복 GET 없음).
+// fresh = 저장 · 보내기 등 바꾼 직후: 바꾸기 전에 시작한 요청을 쓰지 않고 새로 받는다
+const fetchOrderDetail = (orderid, { fresh = false } = {}) => {
+  const cache = detailCache();
+  const running = detailInflight.get(orderid);
+  if (running && !fresh) return running;
+  const owner = detailCacheOwner;
+  const promise = axios.get(`/api/ai-order/confirmed/${encodeURIComponent(orderid)}`, authConfig())
+    .then(({ data }) => {
+      // 받는 사이 로그인 사용자가 바뀌었거나 더 새 요청이 시작됐으면 캐시에 넣지 않는다
+      if (detailCacheOwner === owner && detailInflight.get(orderid) === promise) {
+        cache.set(orderid, data);
+        detailFetchedAt.set(orderid, Date.now());
+      }
+      return data;
+    })
+    .finally(() => { if (detailInflight.get(orderid) === promise) detailInflight.delete(orderid); });
+  detailInflight.set(orderid, promise);
+  return promise;
+};
+// 주문 상세 미리 받기 (이미 받았거나 받는 중이면 건너뜀). 누르면 캐시로 바로 보인다.
 const prefetchOrderDetail = (orderid) => {
-  if (!orderid || orderid === DRAFT_ID || orderDetailCache.has(orderid) || detailInflight.has(orderid)) return;
-  detailInflight.add(orderid);
-  axios.get(`/api/ai-order/confirmed/${encodeURIComponent(orderid)}`, authConfig())
-    .then(({ data }) => { if (!orderDetailCache.has(orderid)) orderDetailCache.set(orderid, data); })
-    .catch(() => { /* 누를 때 다시 받는다 */ })
-    .finally(() => detailInflight.delete(orderid));
+  if (!orderid || orderid === DRAFT_ID || detailCache().has(orderid) || detailInflight.has(orderid)) return;
+  fetchOrderDetail(orderid).catch(() => { /* 누를 때 다시 받는다 */ });
 };
 const PREFETCH_DETAIL_COUNT = 10;
+const buildItemDrafts = (orderid, detail) => (detail?.header?.orderid === orderid && Array.isArray(detail.items)
+  ? detail.items.map((item, index) => ({ ...toItemDraft(item), _rowKey: item.lineno ? `saved-${orderid}-${item.lineno}` : `draft-${index}` }))
+  : []);
 const ORDER_PROGRESS = {
   DRAFT: { label: '저장 전', tone: 'amber' },
   NONE: { label: '미전송', tone: 'gray' }, PARTIAL: { label: '일부 전송', tone: 'amber' },
@@ -184,6 +222,24 @@ const LINE_PROGRESS = {
 };
 const isLocked = (item) => Boolean(item?.optimize_status && item.optimize_status !== 'NONE');
 const EDIT_KEYS = ['itemname', 'steelgrade', 'surface', 'thickness', 'width', 'length', 'quantity', 'weight_kg', 'notes'];
+// 저장하지 않은 상세 변경: 화면에 처음 만든 품목 행(base)과 지금 행(drafts) 비교 (DB 원값과 비교하면 원문 수량 등이 변경으로 잘못 잡힌다)
+// 고치지 않았으면 같은 배열이라 바로 false (행마다 비교하지 않음)
+const draftsChanged = (drafts, base) => {
+  if (drafts === base) return false;
+  if (drafts.length !== base.length) return true;
+  const saved = new Map(base.map((row) => [row._rowKey, row]));
+  return drafts.some((row) => {
+    const original = row.lineno ? saved.get(row._rowKey) : null;
+    return !original || EDIT_KEYS.some((key) => String(row[key] ?? '') !== String(original[key] ?? ''));
+  });
+};
+// 주문 삭제 불가 사유 (서버 cancel_order 와 같은 규칙: 미전송(NONE)이 아닌 품목이 하나라도 있으면 삭제 불가)
+// 목록의 주문 진행(progress)은 품목 상태를 모은 값이라 NONE 이 아니면 곧 보낸 품목이 있다는 뜻. 상세를 받았으면 상세 품목도 본다
+const orderDeleteBlockReason = (order, items) => {
+  if (!order || order.isDraft) return '';
+  const sent = (order.progress && order.progress !== 'NONE') || (items || []).some((row) => row.optimize_status && row.optimize_status !== 'NONE');
+  return sent ? '가공 최적화로 보낸 품목이 있어 주문을 삭제할 수 없습니다. 품목을 모두 [보내기 취소]한 뒤 삭제해 주세요.' : '';
+};
 // 저장된 품목 → 화면 편집값 (수량·중량은 숫자가 없으면 원문 값을 보여준다)
 const toItemDraft = (item) => ({
   ...item,
@@ -300,6 +356,8 @@ export default function AIOrderManage() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [itemDrafts, setItemDrafts] = useState([]);
+  // 상세에서 처음 만든 품목 행 (저장하지 않은 변경 비교 기준 · itemDrafts 와 항상 같이 바꾼다)
+  const [draftBase, setDraftBase] = useState(itemDrafts);
   const [selectedItemKeys, setSelectedItemKeys] = useState([]);
   const nextDraftKey = useRef(1);
   const itemSelectionAnchor = useRef(null);
@@ -457,13 +515,43 @@ export default function AIOrderManage() {
   const orderTableWidth = Math.max(ORDER_TABLE_MIN_WIDTH, ORDER_COLUMNS.reduce((sum, column) => sum + (orderColumnWidths[column.key] ?? column.width), 0));
   const detailTableWidth = Math.max(DETAIL_TABLE_MIN_WIDTH, DETAIL_COLUMNS.reduce((sum, column) => sum + (detailColumnWidths[column.key] ?? column.width), 0));
 
+  // 상세 → 품목 편집 행. 주문을 누를 때(selectOrder)는 같은 렌더에서 바로 만들어 두므로 여기서는 건너뛴다 (렌더 1번으로 표시)
+  const draftSourceRef = useRef({ id: undefined, detail: undefined });
   useEffect(() => {
+    if (draftSourceRef.current.id === selectedId && draftSourceRef.current.detail === detail) return;
+    draftSourceRef.current = { id: selectedId, detail };
     setSelectedItemKeys([]);
-    const rows = detail?.header?.orderid === selectedId && Array.isArray(detail.items)
-      ? detail.items.map((item, index) => ({ ...toItemDraft(item), _rowKey: item.lineno ? `saved-${selectedId}-${item.lineno}` : `draft-${index}` }))
-      : [];
+    const rows = buildItemDrafts(selectedId, detail);
     setItemDrafts(rows);
+    setDraftBase(rows);
   }, [selectedId, detail]);
+  // 저장하지 않은 상세 변경 (저장 전 주문은 내용을 따로 보관하므로 제외) · 품목 행이 바뀔 때만 다시 계산
+  const itemsDirty = useMemo(() => selectedId !== DRAFT_ID && draftsChanged(itemDrafts, draftBase), [selectedId, itemDrafts, draftBase]);
+  useUnsavedChanges(itemsDirty);   // 탭 닫기 · 브라우저 닫기 · 새로고침 전에 확인
+  // 주문 삭제 불가 사유 (불러온 품목 기준 · 없으면 '')
+  const deleteBlockReason = useMemo(() => orderDeleteBlockReason(selectedOrder, draftBase), [selectedOrder, draftBase]);
+  // 저장하지 않은 상세 변경이 있으면 묻고, [이동]을 누르면 action 실행 (변경이 없으면 바로 실행 → 추가 렌더 없음)
+  const [discardAsk, setDiscardAsk] = useState(null);   // { message, action }
+  const withDiscardCheck = (action, message = '다른 주문으로 이동하면 고친 상세 품목이 사라집니다.') => {
+    if (!itemsDirty) { action(); return; }
+    setDiscardAsk({ message, action });
+  };
+  // 주문 행 클릭: 선택 · 상세(캐시) · 품목 행을 한 번에 바꿔 누르자마자 보이게 (최신 상세는 뒤에서 받아 바뀐 경우만 다시 그림)
+  const switchOrder = (orderid) => {
+    const cached = detailCache().get(orderid) || null;
+    draftSourceRef.current = { id: orderid, detail: cached };
+    setSelectedId(orderid);
+    setDetail(cached);
+    setDetailLoading(!cached);
+    setSelectedItemKeys([]);
+    const rows = buildItemDrafts(orderid, cached);
+    setItemDrafts(rows);
+    setDraftBase(rows);
+  };
+  const selectOrder = (orderid) => {
+    if (orderid === selectedId) return;
+    withDiscardCheck(() => switchOrder(orderid));
+  };
   const notify = useCallback((message, title, color = 'orange') => {
     notifications.show({ title, message, color });
   }, []);
@@ -501,6 +589,7 @@ export default function AIOrderManage() {
       notify(errorMessage(error, '확정 주문을 불러오지 못했습니다. 다시 조회해 주세요.'), '확정 주문 조회 실패', 'red');
       setOrders([]);
       setTotal(0);
+      setProgressCounts(null);   // 상태 카드도 비운다 ('-' 표시 · 이전 조회 건수가 남지 않게)
       setSelectedId('');
     } finally {
       setLoading(false);
@@ -530,9 +619,9 @@ export default function AIOrderManage() {
   // 다른 탭(가공 최적화 등)에서 상태가 바뀌었을 수 있으니 돌아오면 다시 불러온다
   usePageReactivated(() => {
     void loadOrders();
-    if (selectedId && selectedId !== DRAFT_ID && !hasUnsavedItems()) {
-      axios.get(`/api/ai-order/confirmed/${encodeURIComponent(selectedId)}`, authConfig())
-        .then(({ data }) => setDetail(data))
+    if (selectedId && selectedId !== DRAFT_ID && !itemsDirty) {
+      fetchOrderDetail(selectedId, { fresh: true })
+        .then((data) => setDetail(data))
         .catch(() => {});
     }
   });
@@ -555,26 +644,40 @@ export default function AIOrderManage() {
       return undefined;
     }
     let active = true;
-    // 한 번 본 주문은 바로 보여 주고(빈 화면 없음) 뒤에서 최신으로 다시 받는다
-    const cached = orderDetailCache.get(selectedId);
+    // 한 번 본 주문은 바로 보여 주고(빈 화면 없음) 뒤에서 최신으로 다시 받는다 (방금 받은 상세면 다시 받지 않음)
+    const cached = detailCache().get(selectedId);
     setDetail(cached || null);
+    if (cached && Date.now() - (detailFetchedAt.get(selectedId) || 0) < DETAIL_FRESH_MS) {
+      setDetailLoading(false);
+      return undefined;
+    }
     setDetailLoading(!cached);
-    axios.get(`/api/ai-order/confirmed/${encodeURIComponent(selectedId)}`, authConfig())
-      .then(({ data }) => { orderDetailCache.set(selectedId, data); if (active) setDetail(data); })
+    fetchOrderDetail(selectedId)
+      .then((data) => {
+        // 캐시와 내용이 같으면 다시 그리지 않는다 (누를 때마다 표가 한 번 더 그려지던 것)
+        const same = cached && JSON.stringify(cached) === JSON.stringify(data);
+        if (active && !same) setDetail(data);
+      })
       .catch((error) => { if (active) notify(errorMessage(error, '주문 상세를 불러오지 못했습니다.'), '주문 상세 조회 실패', 'red'); })
       .finally(() => { if (active) setDetailLoading(false); });
     return () => { active = false; };
   }, [selectedId, notify]);
 
-  function applySearch(criteria = draftFilters) {
+  // beforeApply: 확인 후 함께 바꿀 것 (상태 카드: 조회조건의 진행상태 칸)
+  function applySearch(criteria = draftFilters, beforeApply) {
     if (criteria.from && criteria.to && criteria.from > criteria.to) {
       notify('주문 시작일은 종료일보다 늦을 수 없습니다.', '날짜 범위 확인');
       return;
     }
-    setPage(1);
-    setSelectedId('');
-    setApplied({ ...criteria, customer: criteria.customer.trim(), orderNo: criteria.orderNo.trim() });
+    withDiscardCheck(() => {
+      beforeApply?.();
+      setPage(1);
+      setSelectedId('');
+      setApplied({ ...criteria, customer: criteria.customer.trim(), orderNo: criteria.orderNo.trim() });
+    }, '다시 조회하면 고친 상세 품목이 사라집니다.');
   }
+  // 페이지 · 페이지당 건수를 바꾸면 목록이 바뀌어 선택 주문이 바뀔 수 있으므로 같은 확인
+  const changePage = (next) => withDiscardCheck(() => setPage(next), '다른 페이지로 이동하면 고친 상세 품목이 사라집니다.');
 
   const openEdit = () => {
     if (!selectedOrder) return notify('주문을 먼저 선택해 주세요.', '주문 선택 확인');
@@ -750,20 +853,10 @@ export default function AIOrderManage() {
     }
   };
 
-  // 저장 안 된 상세 변경이 있으면 보내기 전에 저장하도록 한다
-  const hasUnsavedItems = () => {
-    // 화면에 처음 보여준 값과 비교한다 (DB 원값과 비교하면 원문 수량 등이 변경으로 잘못 잡힌다)
-    const saved = new Map((detail?.items || []).map((row) => [row.lineno, toItemDraft(row)]));
-    return itemDrafts.length !== saved.size || itemDrafts.some((row) => {
-      const original = row.lineno ? saved.get(row.lineno) : null;
-      return !original || EDIT_KEYS.some((key) => String(row[key] ?? '') !== String(original[key] ?? ''));
-    });
-  };
-
-  // 선택한 품목(없으면 전체)을 가공 최적화로 보내기 / 보내기 취소
+  // 선택한 품목(없으면 전체)을 가공 최적화로 보내기 / 보내기 취소 (저장 안 된 상세 변경이 있으면 먼저 저장하도록 한다)
   const changeOptimizeStatus = async (send) => {
     if (!selectedOrder || saving || detailLoading) return;
-    if (hasUnsavedItems()) return notify('저장하지 않은 상세 변경이 있습니다. 먼저 저장해 주세요.', '상세 저장 필요');
+    if (itemsDirty) return notify('저장하지 않은 상세 변경이 있습니다. 먼저 저장해 주세요.', '상세 저장 필요');
     const picked = selectedItemKeys.length ? itemDrafts.filter((row) => selectedItemKeys.includes(row._rowKey)) : itemDrafts;
     const targets = picked.filter((row) => row.lineno && row.optimize_status === (send ? 'NONE' : 'WAITING') && (send || !row.plan));
     if (!targets.length) {
@@ -774,11 +867,13 @@ export default function AIOrderManage() {
       const { data } = await axios.post(`/api/ai-order/confirmed/${encodeURIComponent(selectedOrder.orderid)}/${send ? 'send-to-optimization' : 'recall-from-optimization'}`,
         { linenos: targets.map((row) => row.lineno) }, authConfig());
       setSelectedItemKeys([]);
-      if (send) setModal({ type: 'sent-next', orderid: selectedOrder.orderid, count: data?.changed?.length || targets.length });
+      // 서버가 실제로 바꾼 품목 수 (다른 사용자 · 탭에서 먼저 보냈으면 0 → 보냈다고 안내하지 않는다)
+      const changedCount = Array.isArray(data?.changed) ? data.changed.length : targets.length;
+      if (send && changedCount) setModal({ type: 'sent-next', orderid: selectedOrder.orderid, count: changedCount });
+      else if (send) notify('이미 가공 최적화로 보낸 품목입니다. 최신 상태로 다시 불러왔습니다.', '변경 없음');
       else notify(`${number(data?.changed?.length)}개 품목을 되돌렸습니다.`, '보내기 취소 완료', 'teal');
       await loadOrders();
-      const response = await axios.get(`/api/ai-order/confirmed/${encodeURIComponent(selectedOrder.orderid)}`, authConfig());
-      setDetail(response.data);
+      setDetail(await fetchOrderDetail(selectedOrder.orderid, { fresh: true }));
     } catch (error) {
       notify(errorMessage(error, send ? '가공 최적화로 보내지 못했습니다.' : '보내기 취소에 실패했습니다.'), '저장 실패', 'red');
     } finally {
@@ -788,10 +883,11 @@ export default function AIOrderManage() {
 
   const saveEdit = async () => {
     if (!selectedOrder || !modal || saving) return;
-    if (!modal.due) return notify('납기일을 입력해 주세요.', '필수 항목 확인');
+    // 납기일은 선택 · 둘 다 있으면 납기일이 발주일자보다 빠를 수 없다 (서버도 같은 검사)
+    if (modal.due && modal.orderDate && modal.due < modal.orderDate) return notify('납기일자는 발주일자보다 빠를 수 없습니다.', '날짜 확인');
     if (selectedOrder.isDraft) {
       const next = { ...orderDraft, header: { ...orderDraft.header, buyer: modal.buyer.trim() || null, recipient: modal.recipient.trim() || null,
-        order_date: modal.orderDate || null, due_date: modal.due, delivery_location: modal.place.trim() || null } };
+        order_date: modal.orderDate || null, due_date: modal.due || null, delivery_location: modal.place.trim() || null } };
       writeAIOrderDraft(next);
       setOrderDraft(next);
       setModal(null);
@@ -803,13 +899,15 @@ export default function AIOrderManage() {
         buyer: modal.buyer.trim() || null,
         recipient: modal.recipient.trim() || null,
         order_date: modal.orderDate || null,
-        due_date: modal.due,
+        due_date: modal.due || null,
         delivery_location: modal.place.trim() || null,
       }, authConfig());
       setModal(null);
       notify('주문 정보가 저장되었습니다.', '주문 정보 저장 완료', 'teal');
       await loadOrders();
-      const { data } = await axios.get(`/api/ai-order/confirmed/${encodeURIComponent(selectedOrder.orderid)}`, authConfig());
+      const data = await fetchOrderDetail(selectedOrder.orderid, { fresh: true });
+      // 주문 정보만 바꿨으므로 고치던 상세 품목(저장 전)은 그대로 둔다 (상세로 품목 행을 다시 만들지 않음)
+      if (itemsDirty && data?.header?.orderid === selectedId) draftSourceRef.current = { id: selectedId, detail: data };
       setDetail(data);
     } catch (error) {
       notify(errorMessage(error, '주문 정보를 저장하지 못했습니다.'), '주문 정보 저장 실패', 'red');
@@ -820,7 +918,7 @@ export default function AIOrderManage() {
 
   // AI 주문서 인식 없이 수기로 주문 시작 (리본 [추가]): '저장 전 · 수기' 주문을 만들고 주문 정보 창을 연다.
   // 품목은 주문 상세 [+ 품목 추가]로 넣고 [저장]하면 /api/ai-order/confirmed/manual 로 저장된다 (이후 흐름은 AI 주문과 같음)
-  const startManualOrder = () => {
+  const startManualOrder = () => withDiscardCheck(() => {
     if (orderDraft) {
       setSelectedId(DRAFT_ID);
       return notify('저장하지 않은 주문이 있습니다. 먼저 [저장]하거나 [삭제]로 취소한 뒤 새 주문을 추가해 주세요.', '저장 전 주문 확인');
@@ -836,7 +934,7 @@ export default function AIOrderManage() {
     setSelectedId(DRAFT_ID);
     setModal({ type: 'edit', buyer: '', recipient: '', orderDate: today, due: '', place: '' });
     notify('주문 정보를 입력한 뒤 품목을 넣고 [저장]해 주세요.', '수기 주문 추가', 'teal');
-  };
+  }, '새 주문을 추가하면 고친 상세 품목이 사라집니다.');
 
   const addItemDraft = () => {
     if (!selectedOrder) return notify('주문을 먼저 선택해 주세요.', '주문 선택 확인');
@@ -981,6 +1079,8 @@ export default function AIOrderManage() {
       return;
     }
     if (!selectedOrder || saving) return;
+    // 삭제할 수 없는 주문은 확인 창을 열지 않는다 (버튼도 미리 꺼 둠 · 최종 판단은 서버)
+    if (deleteBlockReason) return notify(deleteBlockReason, '주문 삭제 불가');
     setModal({ type: 'delete-order' });
   };
 
@@ -1000,9 +1100,11 @@ export default function AIOrderManage() {
     setSaving(true);
     try {
       await axios.delete(`/api/ai-order/confirmed/${encodeURIComponent(target.orderid)}`, authConfig());
+      detailCache().delete(target.orderid);
       setModal(null);
       setDetail(null);
       setItemDrafts([]);
+      setDraftBase([]);
       setSelectedItemKeys([]);
       notify(`${target.orderid} 주문을 삭제했습니다.`, '주문 삭제 완료', 'teal');
       await loadOrders();
@@ -1113,14 +1215,15 @@ export default function AIOrderManage() {
       }
       return;
     }
+    // 저장된 주문의 상세를 0건으로 저장하지 않는다 (서버도 막음) · 주문 전체를 지우려면 [삭제]
+    if (!rows.length) return notify('상세 품목을 1건 이상 남겨 주세요. 주문 전체를 지우려면 품목을 선택하지 않은 상태에서 [삭제]를 눌러 주세요.', '상세 확인');
     setSaving(true);
     try {
       await axios.put(`/api/ai-order/confirmed/${encodeURIComponent(selectedOrder.orderid)}/items`, { items: rows }, authConfig());
       setSelectedItemKeys([]);
       notify('주문 상세가 저장되었습니다.', '주문 상세 저장 완료', 'teal');
       await loadOrders();
-      const { data } = await axios.get(`/api/ai-order/confirmed/${encodeURIComponent(selectedOrder.orderid)}`, authConfig());
-      setDetail(data);
+      setDetail(await fetchOrderDetail(selectedOrder.orderid, { fresh: true }));
     } catch (error) {
       notify(errorMessage(error, '주문 상세를 저장하지 못했습니다.'), '주문 상세 저장 실패', 'red');
     } finally {
@@ -1197,7 +1300,8 @@ export default function AIOrderManage() {
     useSaveColor: false,
     onSearch: () => applySearch(),
     onAdd: !saving ? startManualOrder : undefined,   // 새 주문(수기) · 품목 행 추가는 주문 상세 [+ 품목 추가]
-    onDelete: selectedOrder && !saving ? requestDelete : undefined,
+    // 체크한 품목 행 삭제는 그대로, 주문 삭제는 보낸 품목이 있으면 미리 끈다 (사유는 주문 기본 머리에 표시)
+    onDelete: selectedOrder && !saving && (selectedItemKeys.length || !deleteBlockReason) ? requestDelete : undefined,
     onSave: selectedOrder && !saving && !detailLoading ? () => saveItemEdits(false) : undefined,
   });
 
@@ -1307,7 +1411,7 @@ export default function AIOrderManage() {
             </tr>;
           }) : <tr><td colSpan={MATCH_COLUMNS.length} className={pickerClasses.emptyCell}>
             <PickerEmpty title={modal.loading ? '현재고 후보를 불러오는 중입니다' : '연결 가능한 현재고 후보가 없습니다'}
-              description={modal.loading ? '' : '두께 범위를 넓혀 조회하거나 재고 없음으로 처리할 수 있습니다.'} />
+              description={modal.loading ? '' : '두께 범위를 넓히거나 품명 · 폭 · 길이 · 창고 조건을 바꿔 다시 조회해 보세요.'} />
           </td></tr>}
           </tbody></table>
       </PickerModal>;
@@ -1356,11 +1460,11 @@ export default function AIOrderManage() {
           <p>발주처 · 일자 · 납품장소를 고칩니다. 상세 품목은 바뀌지 않습니다.</p>
         </div>
         <form className={manageClasses.editFields} onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}>
-          <label className={manageClasses.editField}>발주처<input value={modal.buyer} placeholder="발주처" onChange={setField('buyer')} data-autofocus /></label>
-          <label className={manageClasses.editField}>수신처<input value={modal.recipient} placeholder="수신처" onChange={setField('recipient')} /></label>
+          <label className={manageClasses.editField}>발주처<input value={modal.buyer} placeholder="발주처" maxLength={100} onChange={setField('buyer')} data-autofocus /></label>
+          <label className={manageClasses.editField}>수신처<input value={modal.recipient} placeholder="수신처" maxLength={100} onChange={setField('recipient')} /></label>
           <label className={manageClasses.editField}>발주일자<input type="date" value={modal.orderDate} onChange={setField('orderDate')} /></label>
-          <label className={manageClasses.editField}><span>납기일자<em>*</em></span><input type="date" value={modal.due} onChange={setField('due')} /></label>
-          <label className={`${manageClasses.editField} ${manageClasses.editFull}`}>납품장소<input value={modal.place} placeholder="주소 또는 현장명" onChange={setField('place')} /></label>
+          <label className={manageClasses.editField}>납기일자<input type="date" value={modal.due} min={modal.orderDate || undefined} onChange={setField('due')} /></label>
+          <label className={`${manageClasses.editField} ${manageClasses.editFull}`}>납품장소<input value={modal.place} placeholder="주소 또는 현장명" maxLength={500} onChange={setField('place')} /></label>
           <button type="submit" hidden aria-hidden="true" tabIndex={-1} />
         </form>
         <div className={confirmClasses.actions}>
@@ -1380,8 +1484,7 @@ export default function AIOrderManage() {
   // 상태 카드: 진행상태만 바꿔 바로 조회 (조회조건의 진행상태 칸과 같은 값)
   const pickProgress = (key) => {
     const next = { ...draftFilters, progress: key };
-    setDraftFilters(next);
-    applySearch(next);
+    applySearch(next, () => setDraftFilters(next));
   };
   const activeProgress = applied.progress || 'ALL';
   const progressCount = (key) => (progressCounts
@@ -1416,14 +1519,17 @@ export default function AIOrderManage() {
         })}
       </div>
       <section className={`${classes.panel} ${classes.ordersPanel} ${manageClasses.card}`}>
-        <header className={`${classes.panelHeader} ${manageClasses.cardHead}`}><strong>주문 기본</strong><span className={manageClasses.countPill}>{number(total)}건</span>{loading && <small>주문을 불러오는 중입니다.</small>}<button type="button" className={`${manageClasses.omBtn} ${manageClasses.omOutline} ${manageClasses.pushRight}`} onClick={openEdit} disabled={!selectedOrder}>주문변경</button>
+        <header className={`${classes.panelHeader} ${manageClasses.cardHead}`}><strong>주문 기본</strong><span className={manageClasses.countPill}>{number(total)}건</span>{loading && <small>주문을 불러오는 중입니다.</small>}
+          {/* 리본 [삭제]가 꺼진 이유 (리본 버튼에는 설명을 달 수 없어 여기 짧게) */}
+          {deleteBlockReason && !selectedItemKeys.length && <span className={manageClasses.lockHint} title={deleteBlockReason}>삭제 불가 · 보낸 품목 있음</span>}
+          <button type="button" className={`${manageClasses.omBtn} ${manageClasses.omOutline} ${manageClasses.pushRight}`} onClick={openEdit} disabled={!selectedOrder}>주문변경</button>
           {/* 선택한 주문의 최적화 대기 품목을 가공 최적화에서 바로 연다 */}
           <button type="button" className={`${manageClasses.omBtn} ${manageClasses.omOutline}`}
             disabled={!selectedOrder || selectedOrder.isDraft || !['PARTIAL', 'SENT'].includes(selectedOrder.progress)}
             title={selectedOrder && !['PARTIAL', 'SENT'].includes(selectedOrder.progress) ? '가공 최적화로 보낸 품목이 없습니다' : '선택한 주문의 대기 품목으로 가공 최적화를 엽니다'}
             onClick={() => navigate(`/AIOrderOptimization?orderid=${encodeURIComponent(selectedOrder.orderid)}`)}>가공 최적화 이동</button></header>
         <div ref={ordersScrollRef} className={`${classes.tableScroll} ${classes.ordersScroll}`} onScroll={syncScrollbarFromOrders}><table className={`${classes.ordersTable} ${manageClasses.omGrid} ${manageClasses.orders}`} style={{ width: `max(100%, ${orderTableWidth}px)`, minWidth: `${orderTableWidth}px` }}><colgroup>{ORDER_COLUMNS.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: `${orderColumnWidths[column.key] ?? column.width}px` }} />)}</colgroup><thead><tr>{ORDER_COLUMNS.map((column) => <th key={column.key} className={`${classes.resizableHeader} ${column.key === 'progress' ? classes.center : ''}`} style={{ width: orderColumnWidths[column.key] ?? column.width }}><span>{column.label}</span><span className={classes.columnResizeHandle} onPointerDown={(event) => resizeTableColumn(event, 'orders', column)} role="separator" aria-label={`Resize ${column.label} column`} /></th>)}</tr></thead>
-          <tbody>{displayOrders.length ? displayOrders.map((order) => <tr key={order.orderid} data-orderid={order.orderid} onMouseEnter={() => prefetchOrderDetail(order.orderid)} className={order.orderid === selectedId ? `${classes.selectedRow} ${manageClasses.selRow}` : ''} onClick={() => setSelectedId(order.orderid)}>
+          <tbody>{displayOrders.length ? displayOrders.map((order) => <tr key={order.orderid} data-orderid={order.orderid} onMouseEnter={() => prefetchOrderDetail(order.orderid)} className={order.orderid === selectedId ? `${classes.selectedRow} ${manageClasses.selRow}` : ''} onClick={() => selectOrder(order.orderid)}>
             <td>{dateText(order.orderdate)}</td><td>{order.isDraft ? <Badge value={orderDraft?.manual ? '저장 전 · 수기' : '저장 전'} tone="amber" /> : <><span className={manageClasses.orderNo}>{order.orderid}</span>{order.manual && <span className={manageClasses.manualTag} title="AI 주문서 인식 없이 수기로 입력한 주문">수기</span>}</>}</td><td>{order.buyer || ''}</td><td>{order.recipient || ''}</td><td>{dateText(order.duedate)}</td><td title={order.deliverylocation || ''}>{order.deliverylocation || ''}</td><td className={classes.center}>{number(order.item_count)}</td><td className={classes.numeric}>{number(order.total_weight)}</td><td className={classes.center}><Badge value={(ORDER_PROGRESS[order.progress] || ORDER_PROGRESS.NONE).label} tone={(ORDER_PROGRESS[order.progress] || ORDER_PROGRESS.NONE).tone} /></td><td>{order.notes || ''}</td><td>{order.created_by || ''}</td><td>{order.updated_by || ''}</td></tr>
           ) : <tr><td colSpan={ORDER_COLUMNS.length} className={classes.empty}>{loading ? '주문을 불러오는 중입니다.' : '조회된 확정 주문이 없습니다.'}</td></tr>}</tbody></table></div>
         <div ref={ordersHorizontalScrollRef} className={classes.ordersHorizontalScroll} onScroll={syncOrdersFromScrollbar} aria-label="주문 기본 가로 스크롤">
@@ -1432,9 +1538,9 @@ export default function AIOrderManage() {
         <footer className={`${classes.panelFooter} ${manageClasses.cardFoot}`}>
           <Group gap="xs">
             <Select aria-label="페이지당 표시 건수" data={PAGE_SIZE_OPTIONS} value={String(pageSize)} w={100} size="xs"
-              onChange={(value) => { if (value) { setPageSize(Number(value)); setPage(1); } }} />
+              onChange={(value) => { if (value) withDiscardCheck(() => { setPageSize(Number(value)); setPage(1); }, '페이지당 건수를 바꾸면 고친 상세 품목이 사라집니다.'); }} />
           </Group>
-          <div className={`${classes.pager} ${manageClasses.pagerSoft}`}><button type="button" disabled={page <= 1 || loading} onClick={() => setPage(1)}>«</button><button type="button" disabled={page <= 1 || loading} onClick={() => setPage((value) => Math.max(1, value - 1))}>‹</button><b>{page}</b><button type="button" disabled={page >= totalPages || loading} onClick={() => setPage((value) => Math.min(totalPages, value + 1))}>›</button><button type="button" disabled={page >= totalPages || loading} onClick={() => setPage(totalPages)}>»</button></div>
+          <div className={`${classes.pager} ${manageClasses.pagerSoft}`}><button type="button" disabled={page <= 1 || loading} onClick={() => changePage(1)}>«</button><button type="button" disabled={page <= 1 || loading} onClick={() => changePage(Math.max(1, page - 1))}>‹</button><b>{page}</b><button type="button" disabled={page >= totalPages || loading} onClick={() => changePage(Math.min(totalPages, page + 1))}>›</button><button type="button" disabled={page >= totalPages || loading} onClick={() => changePage(totalPages)}>»</button></div>
         </footer>
       </section>
 
@@ -1586,14 +1692,20 @@ export default function AIOrderManage() {
                 onChange={(event) => editField('customer', event.currentTarget.value)} />
               <TextInput label="주문번호" placeholder="주문번호 검색" value={draftFilters.orderNo}
                 onChange={(event) => editField('orderNo', event.currentTarget.value)} />
+              {/* 진행상태 = 위 요약 카드와 같은 항목 · 같은 순서 (저장 전은 조회 대상이 아님) */}
               <Select label="진행상태" aria-label="진행상태" allowDeselect={false} value={draftFilters.progress || 'ALL'}
-                data={[{ value: 'ALL', label: '전체' }, ...Object.entries(ORDER_PROGRESS).map(([value, { label }]) => ({ value, label }))]}
+                data={PROGRESS_CARDS.map((card) => ({ value: card.key, label: card.label }))}
                 onChange={(value) => editField('progress', value || 'ALL')} comboboxProps={{ withinPortal: true }} />
             </Stack>
           </form>
         </Paper>}
       </Box>
     {renderModal()}
+    {/* 저장하지 않은 상세 변경 확인 (다른 화면과 같은 공통 확인 창) */}
+    <ConfirmDeleteModal opened={Boolean(discardAsk)} onClose={() => setDiscardAsk(null)}
+      onConfirm={() => { const action = discardAsk?.action; setDiscardAsk(null); action?.(); }}
+      showIcon={false} title="저장하지 않은 변경이 있습니다" target={selectedOrder?.orderid}
+      message={discardAsk?.message} note="그래도 이동할까요?" confirmLabel="이동" />
     {guideOpen && <ProgressGuideModal onClose={() => setGuideOpen(false)} />}
     {codePicker && <CodePickerModal opened onClose={() => setCodePicker(null)} title={CODE_FIELDS[codePicker.field].title}
       options={codeOptions[codePicker.field]}

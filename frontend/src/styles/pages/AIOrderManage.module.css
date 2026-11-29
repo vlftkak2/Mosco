@@ -301,3 +301,10 @@
 .editField input:hover { border-color: var(--dk-ln-c9d3df, #c9d3df); }
 .editField input:focus { border-color: #f0a3a7; background: var(--dk-bg-ffffff, #fff); box-shadow: 0 0 0 3px #e0434b1a; }
 .editFull { grid-column: 1 / -1; }
+
+/* 주문 삭제 불가 안내 (리본 [삭제]가 꺼진 이유 · 주문 기본 머리) */
+.lockHint { display: inline-flex; height: 22px; align-items: center; padding: 0 8px; border-radius: 4px; background: var(--dk-bg-f3f5f8, #f3f5f8); color: var(--dk-tx-6b7889, #6b7889); font-size: 11.5px; font-weight: 600; white-space: nowrap; cursor: help; }
+
+/* 다크 모드: 조회조건 · 페이지 건수 입력칸 (Mantine 입력칸 기본 바탕이 흰색으로 남는 경우가 있어 이 화면에서 직접 지정) */
+:global([data-steel-theme='dark']) .look :global(.mantine-Input-input):not(:disabled) { border-color: var(--dk-ln-cccccc, #cccccc); background: var(--dk-bg-ffffff, #fff); color: var(--dk-tx-333333, #333); }
+:global([data-steel-theme='dark']) .look :global(.mantine-Input-section) { color: var(--dk-tx-888888, #888); }

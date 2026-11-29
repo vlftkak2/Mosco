@@ -63,6 +63,12 @@ const cleanSourceInput = (value) => {
   return rest.length ? `${whole}.${rest.join('').slice(0, 3)}` : whole;
 };
 const DECIMAL_INPUT_PATTERN = /^\d*(?:\.\d{0,3})?$/;
+// 중량(kg)은 소수 둘째 자리까지 (규격 · 수량 · 단가는 셋째 자리까지 그대로)
+const KG_INPUT_PATTERN = /^\d*(?:\.\d{0,2})?$/;
+const KG_FIELDS = new Set(['weight', 'lossweight']);
+const inputPatternOf = (field) => (KG_FIELDS.has(field) ? KG_INPUT_PATTERN : DECIMAL_INPUT_PATTERN);
+// 0.001kg 정수(milli) → 화면 문자열: 끝 0 없이 (정수 kg 면 정수, 아니면 필요한 자리까지)
+const milliText = (milli) => String(Number((milli / 1000).toFixed(3)));
 const rawNumericValue = (value) => String(value ?? '').replace(/,/g, '');
 const formatNumericInput = (value) => {
   const raw = rawNumericValue(value);
@@ -133,7 +139,7 @@ function DetailNumericInput({ field, value, disabled, onCommit }) {
       const cursor = input.selectionStart ?? input.value.length;
       const rawBeforeCursor = rawNumericValue(input.value.slice(0, cursor));
       const raw = rawNumericValue(input.value);
-      if (!DECIMAL_INPUT_PATTERN.test(raw)) return;
+      if (!inputPatternOf(field).test(raw)) return;
       rawRef.current = raw;
       setDraft(formatNumericInput(raw));
       const nextCursor = formatNumericInput(rawBeforeCursor).length;
@@ -925,7 +931,7 @@ export default function ItemProcessRegister() {
     const qty = num(text);
     const stockQty = num(source.stock.qty);
     const stockWeight = num(source.stock.weight);
-    const weight = !text || qty <= 0 || stockQty <= 0 ? '' : qty >= stockQty ? String(stockWeight) : String(Math.round(stockWeight * qty / stockQty * 1000) / 1000);
+    const weight = !text || qty <= 0 || stockQty <= 0 ? '' : qty >= stockQty ? String(stockWeight) : String(Math.round(stockWeight * qty / stockQty * 100) / 100);
     return { ...source, qty: text, weight };
   }));
   // 가공금액 수기 입력: 값을 넣으면 그 금액을 쓰고, 비우면 다시 단가 × 중량 자동 계산
@@ -1099,7 +1105,7 @@ export default function ItemProcessRegister() {
       if (field === 'productname') { updateProduct(source.id, product.id, field, value); return; }
       if (field === 'productno') { updateProduct(source.id, product.id, field, value.slice(0, 150)); return; }
       const raw = rawNumericValue(value).trim();
-      if (raw && !DECIMAL_INPUT_PATTERN.test(raw)) { skipped += 1; return; }
+      if (raw && !inputPatternOf(field).test(raw)) { skipped += 1; return; }
       if (['thickness', 'width', 'length'].includes(field)) {
         const rule = options.rules.find((item) => item.itemcode === source.stock.itemcode && item.processid === product.processid);
         if (String(rule?.[`${field}yn`] || '').trim().toUpperCase() !== 'Y') { skipped += 1; return; }
@@ -1170,7 +1176,7 @@ export default function ItemProcessRegister() {
           ? targetMilliKg - assigned
           : evenShareMilliKg;
         assigned += shareMilliKg;
-        updatedWeights.set(product.id, (shareMilliKg / 1000).toFixed(3));
+        updatedWeights.set(product.id, milliText(shareMilliKg));
         const children = allProducts.filter((item) => item.parentId === product.id);
         if (children.length) rebalanceTree(allProducts, children, shareMilliKg / 1000, updatedWeights);
       });
@@ -1182,7 +1188,7 @@ export default function ItemProcessRegister() {
     }));
     notifications.show({ title: '중량 자동맞춤 완료', message: '각 가공 단계의 중량을 원소재 투입 중량에 맞췄습니다.', color: 'teal' });
   };
-  // 로스 배부: 원소재 투입 − 1차 가공품 중량 = 로스 → 1차 가공품 중량 비율로 나눈다 (0.001kg 단위, 합계 정확히 일치)
+  // 로스 배부: 원소재 투입 − 1차 가공품 중량 = 로스 → 1차 가공품 중량 비율로 kg 단위로 나눈다 (소수 끝수는 가장 큰 줄 · 합계 정확히 일치)
   const distributeLoss = () => {
     if (!sources.length || sources.some((source) => !source.products.length)) {
       notifications.show({ title: '로스 배부 확인', message: '현재고 원소재와 가공품을 먼저 추가해 주세요.', color: 'orange' });
@@ -1203,7 +1209,7 @@ export default function ItemProcessRegister() {
       exact.map((value, index) => [value - shares[index], index]).sort((a, b) => b[0] - a[0]).forEach(([, index]) => { if (left > 0) { shares[index] += 1; left -= 1; } });
       const largest = bases.indexOf(Math.max(...bases));
       const milli = shares.map((kg, index) => kg * 1000 + (index === largest ? lossMilli - lossKg * 1000 : 0));
-      const byId = new Map(roots.map((product, index) => [product.id, (milli[index] / 1000).toFixed(3)]));
+      const byId = new Map(roots.map((product, index) => [product.id, milliText(milli[index])]));
       return { ...source, products: source.products.map((product) => (byId.has(product.id) ? { ...product, lossweight: byId.get(product.id) } : product)) };
     }));
     if (short) notifications.show({ title: '로스 배부 확인', message: '가공품 중량 합계가 투입 중량보다 큰 원소재는 배부하지 않았습니다.', color: 'orange' });

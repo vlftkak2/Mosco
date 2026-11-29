@@ -1,7 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
-import { writeAIOrderDraft } from './AIOrderDraft';
+import { readAIOrderDraft, writeAIOrderDraft } from './AIOrderDraft';
+import { isDirty } from '../../utils/dirtyRegistry';
 import { TableVirtuoso } from 'react-virtuoso';
 import {
   Badge, Box, Button, Group, Loader, Progress, Modal, Paper, ScrollArea, SimpleGrid, Stack, Table, Text, TextInput, ThemeIcon,
@@ -1012,7 +1013,9 @@ export default function AIOrderPage() {
     setSavedOrders({ docId: doc.id, loading: true, orders: [] });
     void axios.get(`/api/ai-order/confirmed/by-analysis/${encodeURIComponent(doc.analysisRequestId)}`, authConfig())
       .then(({ data }) => setSavedOrders((current) => (current?.docId === doc.id ? { docId: doc.id, loading: false, orders: data.orders || [] } : current)))
-      .catch(() => setSavedOrders((current) => (current?.docId === doc.id ? { docId: doc.id, loading: false, orders: [] } : current)));
+      // 403 = '주문서 통합관리' 메뉴 권한 없음 → 넘겨도 저장할 수 없으므로 창에서 알리고 [넘기기]를 끈다
+      .catch((error) => setSavedOrders((current) => (current?.docId === doc.id
+        ? { docId: doc.id, loading: false, orders: [], forbidden: error?.response?.status === 403 } : current)));
   };
   const confirmDocument = async () => {
     const doc = orderConfirmTarget;
@@ -1392,14 +1395,20 @@ export default function AIOrderPage() {
     {(() => {
       const duplicate = savedOrders?.docId === orderConfirmTargetId && savedOrders.orders.length > 0;
       const checking = savedOrders?.docId === orderConfirmTargetId && savedOrders.loading;
+      const forbidden = savedOrders?.docId === orderConfirmTargetId && Boolean(savedOrders.forbidden);
       const openExisting = () => { const orderid = savedOrders.orders[0].orderid; setOrderConfirmTargetId(null); navigate(`/AIOrderManage?orderid=${encodeURIComponent(orderid)}`); };
+      // 주문서 관리에 저장하지 않은 것이 있으면 넘기기 전에 알린다 (넘기면 저장 전 주문을 덮어쓰고, 주문서 관리 탭을 새로 시작해 고친 상세가 사라짐)
+      // 창이 열렸을 때만 확인 (sessionStorage 한 번 · 저장 안 된 것이 없으면 지금과 똑같은 창)
+      const pendingDraft = orderConfirmTarget ? readAIOrderDraft() : null;
+      const manageDirty = Boolean(orderConfirmTarget) && isDirty('/AIOrderManage');
+      const overwriteWarning = pendingDraft || manageDirty;
       return <ConfirmActionModal opened={Boolean(orderConfirmTarget)} onClose={() => setOrderConfirmTargetId(null)} busy={Boolean(confirmingId)}
         icon={<IconCircleCheck size={24} stroke={1.8} />} title="주문서 관리로 넘길까요?" target={orderConfirmTarget?.file?.name}
         message="주문서 관리에서 [저장]해야 주문이 저장됩니다."
         actions={[
           { label: '취소', kind: 'cancel', onClick: () => setOrderConfirmTargetId(null) },
           ...(duplicate ? [{ label: '기존 주문', kind: 'dark', onClick: openExisting }] : []),
-          { label: duplicate ? '그래도 넘기기' : '넘기기', kind: 'confirm', autoFocus: true, disabled: checking,
+          { label: overwriteWarning ? '덮어쓰고 넘기기' : duplicate ? '그래도 넘기기' : '넘기기', kind: 'confirm', autoFocus: !overwriteWarning && !forbidden, disabled: checking || forbidden,
             loading: confirmingId === orderConfirmTargetId, onClick: () => void confirmDocument() },
         ]}>
         <ConfirmSummary rows={[
@@ -1407,7 +1416,12 @@ export default function AIOrderPage() {
           ['수신처', orderConfirmTarget?.extraction?.header?.recipient || '미입력'],
           ['상세 품목', `${(orderConfirmTarget?.extraction?.items || []).length.toLocaleString()}행`],
         ]} />
+        {forbidden && <ConfirmNotice title="'주문서 통합관리' 메뉴 권한이 필요합니다">인식한 주문은 주문서 통합관리에서 저장합니다. 관리자에게 '주문서 통합관리' 메뉴 권한을 요청해 주세요.</ConfirmNotice>}
         {duplicate && <ConfirmNotice title={`이미 저장된 발주서 · ${savedOrders.orders.map((order) => order.orderid).join(', ')}`} />}
+        {pendingDraft && <ConfirmNotice title="주문서 관리에 저장하지 않은 주문이 있습니다">
+          {pendingDraft.manual ? '수기 주문' : (pendingDraft.sourcefilename || 'AI 인식 주문')} · 상세 {pendingDraft.items.length.toLocaleString()}행 — 넘기면 이 주문을 덮어씁니다.
+        </ConfirmNotice>}
+        {manageDirty && <ConfirmNotice title="주문서 관리에서 고친 상세가 저장되지 않았습니다">이동하면 주문서 관리 화면을 새로 열어 고친 내용이 사라집니다.</ConfirmNotice>}
       </ConfirmActionModal>;
     })()}
     {/* AI 일괄 분석 실행 확인 (공통 확인 창 디자인) */}

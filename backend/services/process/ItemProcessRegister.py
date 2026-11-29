@@ -914,30 +914,33 @@ def _sheet_plan_draft(cursor, companyid: str, plan: dict) -> dict:
     if not coil:
         return _sheet_lots_draft(cursor, companyid, plan)
     cursor.execute(
-        """SELECT sourcetype, sourceno, sourceline, receiptdate, customcode, customname,
+        f"""SELECT sourcetype, sourceno, sourceline, receiptdate, customcode, customname,
                   itemcode, itemname, productname, materialcode, materialname, surfacecode,
                   surfacename, myrtle, manager, thickness, width, length, qty, qtyunit,
                   weight, unit, unitprice, warehousecode, warehousecodename, stockkind,
                   CASE WHEN weight > 0 THEN ROUND(costamt / weight, 2) END AS costprice,
-                  costamt, feeamt
-             FROM CurrentStock01t
+                  costamt, feeamt,
+                  {plan_outstanding_sql("stock", "%s")} AS other_reserved
+             FROM CurrentStock01t AS stock
             WHERE companyid=%s AND sourcetype=%s AND sourceno=%s AND sourceline=%s""",
-        (companyid, *plan["stock_key"]),
+        (planno, companyid, *plan["stock_key"]),
     )
     row = cursor.fetchone()
     if not row:
         raise ValueError("계획 원자재 재고를 찾을 수 없습니다.")
     stock = _row_dict(cursor, row)
+    # 같은 코일을 잡아 둔 다른 확정 계획(코일 슬리팅 일부가공 등)의 남은 중량 → 이 계획은 그 나머지만 쓸 수 있다
+    other = Decimal(str(stock.pop("other_reserved") or 0))
     stock_qty, stock_weight = Decimal(str(stock["qty"] or 0)), Decimal(str(stock["weight"] or 0))
     is_coil_stock = not Decimal(str(stock.get("length") or 0)) > 0
     if coil != is_coil_stock:
         raise ValueError("계획 원자재의 형태(코일 · 원판)가 현재고와 다릅니다. 가공최적화에서 계획을 다시 확정해 주세요.")
     if coil:
         weight = Decimal(str(plan.get("inputweight") or 0)).quantize(Decimal("0.001"))
-        if weight > stock_weight + Decimal("0.001"):
-            raise ValueError(f"계획 투입중량 {weight:,.3f}kg이 코일 현재고 {stock_weight:,.3f}kg보다 큽니다. 재고를 확인해 주세요.")
+        if weight > stock_weight - other + Decimal("0.001"):
+            raise ValueError(f"계획 투입중량 {weight:,.3f}kg이 쓸 수 있는 코일 현재고 {stock_weight - other:,.3f}kg보다 큽니다. 재고를 확인해 주세요.")
         left = stock_weight - weight
-        if left <= Decimal("1"):          # 1kg 이하 자투리 코일은 남기지 않고 함께 투입 (로스로 배부)
+        if other == 0 and left <= Decimal("1"):          # 1kg 이하 자투리 코일은 남기지 않고 함께 투입 (다른 계획이 잡은 몫은 건드리지 않음)
             weight, left = stock_weight, Decimal("0")
         qty = stock_qty if left <= 0 else Decimal("0")   # 코일이 남으면 수량은 그대로 (중량만 차감)
         process = _process_code(cursor, companyid, "세어링")
@@ -948,7 +951,7 @@ def _sheet_plan_draft(cursor, companyid: str, plan: dict) -> dict:
         if qty > stock_qty:
             raise ValueError(f"계획 원판 {qty:,.0f}매가 현재고 {stock_qty:,.0f}매보다 많습니다. 재고를 확인하거나 계획을 다시 확정해 주세요.")
         # 투입중량 = 실제 재고 중량을 매수 비율로 (전부 쓰면 재고 중량 그대로)
-        weight = stock_weight if qty >= stock_qty else (stock_weight * qty / stock_qty).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+        weight = stock_weight if qty >= stock_qty else (stock_weight * qty / stock_qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         left = stock_weight - weight
         process = _process_code(cursor, companyid, "절단")
     name = _rule_name(cursor, companyid, stock["itemcode"], process[0]) or stock.get("itemname") or ""
@@ -958,7 +961,7 @@ def _sheet_plan_draft(cursor, companyid: str, plan: dict) -> dict:
     factor = Decimal(str(sheet["factor"])) if coil and sheet.get("factor") else thickness * Decimal("7.85")
     theory = [(Decimal(str(x["width"])) * Decimal(str(x["length"])) * factor / Decimal("1000000")
                * int(x["produced_qty"])).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP) for x in pieces]
-    # 생산 = 이론중량 kg 정수, 로스 = 투입 − 생산 (가공최적화 ④ 와 같은 sheet_alloc.int_split)
+    # 생산 = 이론중량 (투입이 정수면 kg 정수, 소수면 소수 둘째 자리), 로스 = 투입 − 생산 (가공최적화 ④ 와 같은 sheet_alloc.int_split)
     weights, losses = SA.int_split(weight, theory)
     products = [{"key": f"cut{i}", "parent": None, "processid": process[0], "processcodename": process[1], "productname": name,
                  "thickness": float(thickness), "width": float(x["width"]), "length": float(x["length"]), "qty": int(x["produced_qty"]),

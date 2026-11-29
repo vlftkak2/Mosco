@@ -344,6 +344,37 @@
 .content.saas.flat .footer :global(.mantine-Button-section) { display: none; }
 .content.saas.flat .footer :global(.mantine-Button-root[data-variant="filled"]:not([data-disabled])) { box-shadow: none; }
 /* flat 다크: 담을 수 없는 행은 흐린 글자 · 취소 버튼은 창 바탕과 같은 톤 */
-:global([data-steel-theme='dark']) .content.saas.flat .table tbody tr.disabledRow td { color: #5f6773; }
+:global([data-steel-theme='dark']) .content.saas.flat .table tbody tr.disabledRow td { color: #8590a0; }
 :global([data-steel-theme='dark']) .content.saas.flat .footer :global(.mantine-Button-root[data-variant="default"]:not([data-disabled])) { border-color: #2a2f38; background: transparent; color: #aeb5c0; }
 :global([data-steel-theme='dark']) .content.saas.flat .footer :global(.mantine-Button-root[data-variant="default"]:not([data-disabled]):hover) { border-color: #e0434b; color: #ff7e7b; }
+:global([data-steel-theme='dark']) .content.saas.flat .table th { border-right-color: #2a2f38; border-top-color: #2a2f38; }
+:global([data-steel-theme='dark']) .content.saas.flat .table td { border-right-color: #23272e; }
+
+/* 고를 수 없는 행도 마우스는 금지 표시 대신 손 모양 (눌러서 이유 · 상세를 볼 수 있음) */
+.content.saas .table tbody tr.disabledRow, .content.saas .table tbody tr.disabledRow .checkbox:disabled { cursor: pointer; }
+
+/* 탭 (과거 가공이력 등 flat 창): 밑줄 탭 → 회색 트랙 위 세그먼트. 고른 탭 = 흰 카드 + 진한 글자 · 설명은 파란 계열 (상세와 같은 톤) */
+.content.saas.flat .tabs { gap: 0; padding: 12px 24px; border-bottom: 1px solid var(--dk-ln-eef1f4, #eef1f4); background: var(--dk-bg-ffffff, #fff); }
+.content.saas.flat .tabs::before { display: none; }
+.content.saas.flat .tabs { --seg-track: #f1f4f9; }
+.content.saas.flat .tabs > button:first-child { margin-left: 0; }
+.content.saas.flat .tabs > button {
+  height: 38px; margin: 0; padding: 0 16px; gap: 8px; border: 0; border-radius: 0; background: var(--seg-track);
+  color: var(--dk-tx-64748b, #64748b); font-size: 13px; font-weight: 600; transition: none;
+  box-shadow: none;
+}
+.content.saas.flat .tabs > button:first-child { padding-left: 16px; border-radius: 10px 0 0 10px; box-shadow: inset 4px 0 0 var(--seg-track); }
+.content.saas.flat .tabs > button:last-child { border-radius: 0 10px 10px 0; box-shadow: inset -4px 0 0 var(--seg-track); }
+.content.saas.flat .tabs > button:hover { color: var(--dk-tx-0f172a, #0f172a); }
+.content.saas.flat .tabs > button[aria-selected="true"] {
+  position: relative; z-index: 1; border-radius: 8px; background: var(--dk-bg-ffffff, #fff); color: var(--dk-tx-0f172a, #0f172a); font-weight: 700;
+  box-shadow: 0 0 0 4px var(--seg-track), 0 1px 3px rgba(15, 23, 42, .12);
+}
+.content.saas.flat .tabs > button small { padding: 0; border-radius: 0; background: transparent; color: var(--dk-tx-94a3b8, #94a3b8); font-size: 11.5px; font-weight: 500; }
+.content.saas.flat .tabs > button[aria-selected="true"] small { background: transparent; color: #3b74c9; font-weight: 600; }
+:global([data-steel-theme='dark']) .content.saas.flat .tabs { --seg-track: #262d38; border-bottom-color: #2a3038; }
+:global([data-steel-theme='dark']) .content.saas.flat .tabs > button { color: #9aa5b4; }
+:global([data-steel-theme='dark']) .content.saas.flat .tabs > button:hover { color: #e6ebf2; }
+:global([data-steel-theme='dark']) .content.saas.flat .tabs > button[aria-selected="true"] { background: #354050; color: #f3f6fa; box-shadow: 0 0 0 4px var(--seg-track), 0 1px 3px rgba(0, 0, 0, .4); }
+:global([data-steel-theme='dark']) .content.saas.flat .tabs > button small { color: #7d8794; }
+:global([data-steel-theme='dark']) .content.saas.flat .tabs > button[aria-selected="true"] small { color: #8db8f2; }

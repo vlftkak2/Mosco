@@ -6,7 +6,7 @@ import { IconCalculator, IconX } from '@tabler/icons-react';
 import classes from '../../styles/pages/AIOrderOptimization.module.css';
 
 const RHO = 7.85 / 1e6;
-// 모달 위 '투입 = 생산 + 로스' 막대용 숫자 (코일은 kg 정수 배부가 있으면 그 값)
+// 모달 위 '투입 = 생산 + 로스' 막대용 숫자 (배부값이 있으면 그 값 = 재고가공등록과 같은 숫자)
 function withTotals(sections, plan, coil) {
   const hasInt = plan.int_production !== undefined && plan.int_production !== null;
   const input = Number(hasInt && plan.int_input != null ? plan.int_input : plan.input_weight) || 0;
@@ -15,7 +15,8 @@ function withTotals(sections, plan, coil) {
     yieldRate: hasInt && input > 0 ? (production / input) * 100 : Number(plan.yield_rate) || 0 };
   return sections;
 }
-const n = (value, digits = 1) => (value === null || value === undefined || Number.isNaN(Number(value)) ? '–'
+// kg 는 소수 둘째 자리까지 (끝 0 생략)
+const n = (value, digits = 2) => (value === null || value === undefined || Number.isNaN(Number(value)) ? '–'
   : Number(value).toLocaleString('ko-KR', { maximumFractionDigits: digits }));
 
 // 코일 계획 (원샷 · 일부가공 · 등분)
@@ -26,6 +27,8 @@ export function coilCalcSections(plan) {
 }
 function coilSections(plan) {
   const runs = (plan.runs || []).filter((run) => (run.weight || 0) > 0);
+  const kgProd = plan.int_production ?? plan.production_weight;   // 배부 생산 (재고가공등록과 같은 값)
+  const kgLoss = plan.int_loss ?? plan.loss_weight;
   const rawWidth = (plan.used_width || 0) + (plan.remain_width || 0);
   const trim = plan.trim_width ?? 0;
   const spare = Math.max(0, (plan.remain_width || 0) - trim);
@@ -40,12 +43,12 @@ function coilSections(plan) {
       ...pieces.map((piece) => [`${n(piece.width)}mm`, `${n(piece.width)} × ${piece.knives ?? piece.cuts}칼`, `${n(piece.width * (piece.knives ?? piece.cuts))}mm`]),
       ['사용폭', '칼 폭 합계', `${n(plan.used_width)}mm`],
       ['남는 폭', `원코일 ${n(rawWidth)} − 사용폭 ${n(plan.used_width)} = 기본 로스 ${n(trim)} + 잔여 ${n(spare)}`, `${n(plan.remain_width)}mm`]] },
-    { title: '생산', value: `${n(hasInt ? plan.int_production : plan.production_weight, hasInt ? 0 : 1)}kg`, rows: [
+    { title: '생산', value: `${n(hasInt ? kgProd : plan.production_weight)}kg`, rows: [
       ...pieces.map((piece) => [`${n(piece.width)}mm 칼당`, `투입 × ${n(piece.width)} ÷ 원코일 ${n(rawWidth)}`, `${n(piece.per_cut ?? (plan.input_weight * piece.width) / rawWidth)}kg`]),
-      ['이론 생산', `투입 ${n(plan.input_weight)} × 사용폭 ${n(plan.used_width)} ÷ ${n(rawWidth)}`, `${n(plan.production_weight)}kg`],
-      ...(hasInt ? [['kg 정수 배부', <>칼마다 kg 정수로 나눔 (같은 폭에서 남는 kg는 첫 줄)<br /><span className={classes.calcExprSub}>재고가공등록과 같은 값</span></>, `${n(plan.int_production, 0)}kg`]] : [])] },
-    { title: '로스', value: `${n(hasInt ? plan.int_loss : plan.loss_weight, hasInt ? 0 : 1)}kg`, rows: [
-      ['로스', `투입 ${n(plan.input_weight)} − 생산 ${n(hasInt ? plan.int_production : plan.production_weight, hasInt ? 0 : 1)}`, `${n(hasInt ? plan.int_loss : plan.loss_weight, hasInt ? 0 : 1)}kg`],
+      ['생산', `투입 ${n(plan.input_weight)} × 사용폭 ${n(plan.used_width)} ÷ ${n(rawWidth)}`, `${n(hasInt ? kgProd : plan.production_weight)}kg`],
+      ...(hasInt ? [['칼마다 배부', <>폭 비율로 나눔 (투입이 정수면 kg, 소수면 0.01kg 단위)<br /><span className={classes.calcExprSub}>재고가공등록과 같은 값</span></>, `${n(kgProd)}kg`]] : [])] },
+    { title: '로스', value: `${n(hasInt ? kgLoss : plan.loss_weight)}kg`, rows: [
+      ['로스', `투입 ${n(plan.input_weight)} − 생산 ${n(hasInt ? kgProd : plan.production_weight)}`, `${n(hasInt ? kgLoss : plan.loss_weight)}kg`],
       ['= 남는 폭 몫', `투입 × 남는 폭 ${n(plan.remain_width)} ÷ ${n(rawWidth)}`, `${n((plan.input_weight * (plan.remain_width || 0)) / (rawWidth || 1))}kg`]] },
     { title: '수율', value: `${n(plan.yield_rate, 2)}%`, rows: [
       ['수율', `생산 ÷ 투입 = 사용폭 ${n(plan.used_width)} ÷ 원코일 ${n(rawWidth)}`, `${n(plan.yield_rate, 2)}%`]] },
@@ -68,19 +71,19 @@ function sheetSections(plan) {
   const made = (plan.pieces || []).filter((piece) => piece.produced_qty > 0);
   const factorText = hasFactor ? `(${n(t, 3)}T × ${n(plan.sg, 3)} + ${n(plan.coat, 3)})` : `${n(t, 3)}T × 7.85`;
   return [
-    { title: '투입', value: `${n(plan.input_weight, 2)}kg`, rows: [
-      ['원판 1장', `${n(W)} × ${n(L)} × ${factorText} ÷ 1,000,000`, `${n(sheetKg, 2)}kg`],
-      ['투입', `원판 ${n(plan.sheets, 0)}매 × ${n(sheetKg, 2)}kg`, `${n(plan.input_weight, 2)}kg`]] },
-    { title: '생산', value: `${n(plan.production_weight, 2)}kg`, rows: [
-      ...made.map((piece) => [`${n(piece.width)} × ${n(piece.length)}`, `${n(piece.produced_qty, 0)}매 × ${n(unit(piece), 3)}kg${piece.over_qty > 0 ? ` (초과 ${n(piece.over_qty, 0)}매 포함)` : ''}`, `${n(piece.produced_qty * unit(piece), 2)}kg`]),
-      ['생산', '제품 이론중량 합계 (초과 생산도 생산에 포함)', `${n(plan.production_weight, 2)}kg`],
-      ...(plan.int_production != null && Math.abs(plan.int_production - plan.production_weight) > 0.01 ? [['kg 정수 배부', <>품목별 이론중량을 kg 정수로<br /><span className={classes.calcExprSub}>재고가공등록과 같은 값</span></>, `${n(plan.int_production, 0)}kg`]] : [])] },
-    { title: '로스', value: `${n(plan.loss_weight, 2)}kg`, rows: [
-      ['로스', `투입 ${n(plan.input_weight, 2)} − 생산 ${n(plan.production_weight, 2)}`, `${n(plan.loss_weight, 2)}kg`],
-      ...(plan.int_production != null ? [['로스 (정수 배부)', `실제 투입 ${n(plan.int_input, 3)} − 생산 ${n(plan.int_production, 0)} (실제 로트 재고 중량 기준)`, `${n(plan.int_loss, 3)}kg`]] : []),
+    { title: '투입', value: `${n(plan.input_weight)}kg`, rows: [
+      ['원판 1장', `${n(W)} × ${n(L)} × ${factorText} ÷ 1,000,000`, `${n(sheetKg)}kg`],
+      ['투입', `원판 ${n(plan.sheets, 0)}매 × ${n(sheetKg)}kg`, `${n(plan.input_weight)}kg`]] },
+    { title: '생산', value: `${n(plan.production_weight)}kg`, rows: [
+      ...made.map((piece) => [`${n(piece.width)} × ${n(piece.length)}`, `${n(piece.produced_qty, 0)}매 × ${n(unit(piece), 3)}kg${piece.over_qty > 0 ? ` (초과 ${n(piece.over_qty, 0)}매 포함)` : ''}`, `${n(piece.produced_qty * unit(piece))}kg`]),
+      ['생산', '제품 이론중량 합계 (초과 생산도 생산에 포함)', `${n(plan.production_weight)}kg`],
+      ...(plan.int_production != null && Math.abs(plan.int_production - plan.production_weight) > 0.005 ? [['품목별 배부', <>품목별 이론중량 (투입이 정수면 kg, 소수면 0.01kg 단위)<br /><span className={classes.calcExprSub}>재고가공등록과 같은 값</span></>, `${n(plan.int_production)}kg`]] : [])] },
+    { title: '로스', value: `${n(plan.loss_weight)}kg`, rows: [
+      ['로스', `투입 ${n(plan.input_weight)} − 생산 ${n(plan.production_weight)}`, `${n(plan.loss_weight)}kg`],
+      ...(plan.int_production != null ? [['로스 (실제 투입 기준)', `실제 투입 ${n(plan.int_input)} − 생산 ${n(plan.int_production)} (실제 로트 재고 중량 기준)`, `${n(plan.int_loss)}kg`]] : []),
       ['', '= 원판에서 제품을 놓고 남는 부분 (④ 그림의 빗금)', '']] },
     { title: '수율', value: `${n(plan.yield_rate, 2)}%`, rows: [
-      ['수율', `생산 ${n(plan.production_weight, 2)} ÷ 투입 ${n(plan.input_weight, 2)}`, `${n(plan.yield_rate, 2)}%`]] },
+      ['수율', `생산 ${n(plan.production_weight)} ÷ 투입 ${n(plan.input_weight)}`, `${n(plan.yield_rate, 2)}%`]] },
   ];
 }
 

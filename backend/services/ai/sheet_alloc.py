@@ -3,9 +3,9 @@
 로트 배정: 같은 창고 · 같은 규격 로트를 입고 순(오래된 것 먼저)으로 쓰고, 원판 패턴을 차례대로 로트에 나눠 담는다.
   → 로트마다 '쓰는 매수'와 '그 매수에서 나오는 품목별 매수'가 정해진다.
 kg 배부 (로트마다):
-  투입 = 그 로트를 다 쓰면 재고 중량 그대로, 일부면 재고 중량 × 쓰는 매수 ÷ 재고 매수 (소수 셋째 자리)
-  생산 = 품목별 이론중량(폭 × 길이 × (두께 × 비중 + 도금상수) ÷ 1,000,000 × 매수)을 kg 정수로 (합계도 정수, 큰 나머지 순)
-  로스 = 투입 − 생산 → 품목 생산 비율로 kg 정수 배부 (투입에 소수가 있으면 0.001 단위)
+  투입 = 그 로트를 다 쓰면 재고 중량 그대로, 일부면 재고 중량 × 쓰는 매수 ÷ 재고 매수 (소수 둘째 자리)
+  생산 = 품목별 이론중량(폭 × 길이 × (두께 × 비중 + 도금상수) ÷ 1,000,000 × 매수) — 투입이 kg 정수면 kg 정수, 소수면 소수 둘째 자리
+  로스 = 투입 − 생산 → 품목 생산 비율로 같은 단위로 배부
   이론중량 합계가 실제 투입보다 무거우면 투입을 이론 비율로 나누고 로스 0.
 """
 from __future__ import annotations
@@ -14,6 +14,7 @@ from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 
 ONE = Decimal("1")
 MILLI = Decimal("0.001")
+CENTI = Decimal("0.01")
 
 
 def _d(value) -> Decimal:
@@ -85,12 +86,14 @@ def int_split(input_kg, theory) -> tuple[list[Decimal], list[Decimal]]:
     if not theory:
         return [], []
     if sum(theory) > input_kg:
-        step = ONE if ROUND_PRODUCTION and input_kg == input_kg.to_integral_value() else MILLI
+        step = ONE if input_kg == input_kg.to_integral_value() else CENTI
         return allocate(input_kg, theory, step), [Decimal(0)] * len(theory)
     if not ROUND_PRODUCTION:
-        # 생산 = 품목별 이론중량 (소수 셋째 자리), 로스 = 투입 − 생산 → 생산 비율로 0.001kg 단위 배부
-        prods = [x.quantize(MILLI, rounding=ROUND_HALF_UP) for x in theory]
-        return prods, allocate(input_kg - sum(prods), prods, MILLI)
+        # 생산 = 품목별 이론중량을 단위(정수 투입 1kg / 소수 투입 0.01kg)로 반올림, 로스 = 투입 − 생산 → 생산 비율로 같은 단위 배부
+        # (투입에 소수 셋째 자리가 있으면 그 끝수는 로스 첫 줄이 갖는다 → 합계 = 투입 정확히)
+        step = CENTI if input_kg != input_kg.to_integral_value() else ONE
+        prods = [x.quantize(step, rounding=ROUND_HALF_UP) for x in theory]
+        return prods, allocate(input_kg - sum(prods), prods, step)
     prod_total = sum(theory).to_integral_value(rounding=ROUND_HALF_UP)
     if prod_total > input_kg:
         prod_total = input_kg.to_integral_value(rounding=ROUND_FLOOR)
@@ -103,7 +106,8 @@ def lot_weights(lot: dict, use: int, pieces: list[dict], counts: dict, factor) -
     """로트 1개의 투입 · 품목별 생산 · 로스 (kg). pieces = 계획 품목 [{key, width, length}]."""
     qty, weight = _d(lot.get("qty")), _d(lot.get("weight"))
     use_d = Decimal(use)
-    input_kg = weight if use_d >= qty else (weight * use_d / qty).quantize(MILLI, rounding=ROUND_HALF_UP) if qty > 0 else Decimal(0)
+    # 일부만 쓰면 재고 중량 × 매수 비율을 소수 둘째 자리로 (재고가공등록 화면 투입 수량 입력과 같은 반올림)
+    input_kg = weight if use_d >= qty else (weight * use_d / qty).quantize(CENTI, rounding=ROUND_HALF_UP) if qty > 0 else Decimal(0)
     rows = [p for p in pieces if counts.get(p["key"], 0) > 0]
     theory = [_d(p["width"]) * _d(p["length"]) * _d(factor) / Decimal(1_000_000) * counts[p["key"]] for p in rows]
     total_theory = sum(theory) if theory else Decimal(0)

@@ -6,7 +6,7 @@
 //     - 직접 입력     : 가공 후보 폭·길이를 직접 입력
 // 창은 열 때마다 새로 그려진다(부모가 열린 동안만 렌더) → 입력값은 매번 처음부터.
 // 적합 여부는 현재 ③ 값(context)으로 바로 보여주고, 적용한 뒤에는 서버가 같은 기준으로 다시 검증한다.
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { Button, NumberInput, Select, TextInput } from '@mantine/core';
 import { ItemNameAutocomplete } from './AIItemNameLookup';
@@ -65,7 +65,10 @@ export function prefetchHistory(material, itemname, thickness) {
   if (!itemname) return;
   const query = historyQuery(defaultHistoryFilters({ itemname, thickness }));
   ['purchase', 'processing'].forEach((kind) => { fetchHistory(kind, material, itemname, '0', query).catch(() => {}); });
-  fetchHistory('sales', material, itemname, '0', '').catch(() => {});
+}
+// 가공매출이력(출고 전체)은 무거우므로 [과거 가공이력] 버튼에 마우스를 올릴 때만 미리 받는다
+export function prefetchSalesHistory(material, itemname) {
+  if (itemname) fetchHistory('sales', material, itemname, '0', '').catch(() => {});
 }
 
 function useHistory(opened, kind, material, itemname, months, query) {
@@ -105,7 +108,10 @@ export function historyFit(kind, material, row, ctx) {
     if (row.in_stock && (ctx.stockKeys || []).includes(row.id)) {
       return { ok: false, label: '기추천', reason: '① 원자재 후보에 현재고로 추천된 원자재입니다 (중복 추가 불가).' };
     }
-    // 슬리팅 · 절단으로 두께는 바뀌지 않는다 → 발주와 같은 두께의 매입이력만 원자재 후보로 추가할 수 있다
+    // 슬리팅 · 절단으로 두께는 바뀌지 않는다 → 발주와 같은 두께의 매입이력만 원자재 후보로 추가할 수 있다 (재고 보유 · 폭 부족보다 먼저 알려 준다)
+    if (Number(row.thickness) > 0 && !same(row.thickness, ctx.thickness)) {
+      return { ok: false, label: '두께 상이', reason: `이력 두께 ${fmt(row.thickness, 3)}T · 발주 두께 ${fmt(ctx.thickness, 3)}T. 같은 두께의 매입이력만 원자재 후보로 추가할 수 있습니다.` };
+    }
     // 코일: 가장 넓은 제품 폭 + 기본 로스보다 좁은 원자재는 후보가 될 수 없다
     const minWidth = Math.max(0, ...(ctx.orderValues || []).map(Number)) + (Number(ctx.trim) || 0);
     if (material === 'COIL' && Number(row.width) < minWidth - 1e-6) {
@@ -113,7 +119,7 @@ export function historyFit(kind, material, row, ctx) {
     }
     if (row.in_stock) return { ok: false, label: '재고 보유', reason: '현재고로 보유 중인 원자재입니다. 신규 후보로 추가하지 않습니다.' };
     return same(row.thickness, ctx.thickness) ? { ok: true, label: '두께 일치' }
-      : { ok: false, label: '두께 상이', reason: `이력 두께 ${fmt(row.thickness, 3)}T · 발주 두께 ${fmt(ctx.thickness, 3)}T. 같은 두께의 매입이력만 원자재 후보로 추가할 수 있습니다.` };
+      : { ok: false, label: '두께 없음', reason: '이 이력에는 두께 값이 없어 원자재 후보로 추가할 수 없습니다.' };
   }
   if (material === 'COIL') {
     const used = (row.pattern || []).reduce((sum, [w, n]) => sum + w * n, 0);
@@ -143,23 +149,33 @@ const rawText = (material, row) => (material === 'COIL' ? `${fmt(row.raw_width ?
 
 const TITLES = { purchase: '과거 매입이력', processing: '과거 가공이력' };
 const DESCRIPTIONS = {
-  purchase: '예전에 매입(입고 · 기초)한 원자재 규격을 ① 원자재 후보에 신규로 추가합니다. 발주와 두께가 같은 규격만 고를 수 있습니다.',
-  processing: { COIL: '예전에 가공한 칼 배치를 ③ 추천조합에 추가합니다. 지금 원자재 폭에 들어가는 이력만 고를 수 있습니다.', SHEET: '예전에 절단한 패턴을 ③ 추천조합에 추가합니다. 지금 원판에 들어가는 이력만 고를 수 있습니다.' },
+  purchase: '이전에 매입(입고 · 기초)한 원자재 규격을 ① 원자재 후보에 신규로 추가합니다. 발주와 두께가 같은 규격만 고를 수 있습니다.',
+  processing: { COIL: '이전에 가공한 칼 배치를 ③ 추천조합에 추가합니다. 지금 원자재 폭에 들어가는 이력만 고를 수 있습니다.', SHEET: '이전에 절단한 패턴을 ③ 추천조합에 추가합니다. 지금 원판에 들어가는 이력만 고를 수 있습니다.' },
 };
 const APPLY_LABEL = { purchase: '후보로 추가', processing: '추천조합에 반영' };
 
 // ③ 과거 가공이력 창의 구분
 const PROCESS_TABS = [
-  { value: 'history', label: '가공이력', hint: '칼 배치 반영' },
-  { value: 'sales', label: '가공매출이력', hint: '가공 후보 추가' },
-  { value: 'manual', label: '직접 입력', hint: '가공 후보 추가' },
+  { value: 'history', label: '가공이력' },
+  { value: 'sales', label: '가공매출이력' },
+  { value: 'manual', label: '직접 입력' },
+];
+
+// 과거 매입이력 창의 구분 (입고 · 기초재고)
+const PURCHASE_TABS = [
+  { value: 'all', label: '전체' },
+  { value: '입고', label: '입고' },
+  { value: '기초', label: '기초' },
 ];
 
 // 이력 목록 열 (열 너비 조절)
 const HISTORY_COLUMNS = (kind, isCoil) => [
   { key: 'select', label: '선택', width: 52, align: 'center' },
   { key: 'fit', label: '적합', width: 112 },
-  { key: 'spec', label: kind === 'purchase' ? '매입 규격' : '사용 원자재', width: 150 },
+  // 매입이력: 규격을 두께 · 폭 · 길이 칸으로 나눈다 (코일은 길이 = 0) / 가공이력: 사용 원자재 한 칸
+  ...(kind === 'purchase'
+    ? [{ key: 'thickness', label: '두께', width: 70, align: 'right' }, { key: 'width', label: '폭', width: 80, align: 'right' }, { key: 'length', label: '길이', width: 80, align: 'right' }]
+    : [{ key: 'spec', label: '사용 원자재', width: 150 }]),
   { key: 'amount', label: kind === 'purchase' ? (isCoil ? '중량' : '수량') : '가공패턴', width: kind === 'purchase' ? 100 : 170, align: kind === 'purchase' ? 'right' : undefined },
   { key: 'date', label: kind === 'purchase' ? '일자' : '작업일', width: 100 },
   ...(kind === 'purchase' ? [{ key: 'origin', label: '구분', width: 60, align: 'center' }] : []),
@@ -185,7 +201,7 @@ function ResizableHead({ columns, sizing, first }) {
 // 가공 후보 (과거 가공이력 창의 '가공매출이력' · '직접 입력'): 혼합가공에 함께 쓸 제품 폭(코일) / 길이(시트).
 // 발주품목이 아니며 추가하면 추천조합이 다시 계산된다.
 function useCandidates(active, material, context) {
-  const { rows, loading } = useHistory(active, 'sales', material, context.itemname, 0, '');
+  const { rows, loading, error } = useHistory(active, 'sales', material, context.itemname, 0, '');
   const isCoil = material === 'COIL';
   const usable = isCoil ? (context.rawWidth || 0) - (context.trim || 0) : Math.max(context.rawWidth || 0, context.rawLength || 0);
   // 출고 규격별로 묶는다: 코일 = 폭, 시트 = 같은 제품 폭의 길이
@@ -210,11 +226,36 @@ function useCandidates(active, material, context) {
       return { ...group, reason };
     }).sort((a, b) => Number(!a.reason) === Number(!b.reason) ? b.count - a.count : Number(!b.reason) - Number(!a.reason));
   }, [rows, isCoil, context.itemWidth, context.thickness, context.orderValues, context.extraValues, usable]);
-  return { groups, loading, usable };
+  return { groups, loading, usable, error };
 }
+
+// 이력 한 줄: 행을 누를 때 바뀐 줄(이전 · 새로 고른 줄)만 다시 그린다 (200줄 전체를 다시 그리지 않게)
+const HistoryRow = memo(function HistoryRow({ item, kind, material, isCoil, isChecked, isFocused, onPick, onToggle }) {
+  const { row, fit } = item;
+  return <tr className={`${isChecked ? pickerClasses.selectedRow : !fit.ok ? pickerClasses.disabledRow : ''} ${isFocused ? `${classes.hxFocusRow} ${isChecked ? '' : classes.hxFocusBg}` : ''}`}
+    onClick={() => onPick(item)}>
+    <td className={pickerClasses.center}><input className={pickerClasses.checkbox} type="checkbox" aria-label={`${row.id} 선택`} checked={isChecked} disabled={!fit.ok}
+      onClick={(event) => event.stopPropagation()} onChange={() => onToggle(item)} /></td>
+    <td><span className={fit.ok ? classes.hxFitOk : classes.hxFitNo} title={fit.reason || ''}>{fit.label}</span></td>
+    {kind === 'purchase' ? <>
+      <td className={pickerClasses.right}><b>{fmt(row.thickness, 3)}</b></td>
+      <td className={pickerClasses.right}><b>{fmt(row.raw_width ?? row.width)}</b></td>
+      <td className={pickerClasses.right}><b>{isCoil ? 0 : fmt(row.raw_length ?? row.length)}</b></td>
+    </> : <td><b>{fmt(row.thickness, 3)} × {rawText(material, row)}</b></td>}
+    <td className={kind === 'purchase' ? pickerClasses.right : ''} title={kind === 'processing' ? patternText(material, row) : undefined}>
+      {kind === 'purchase' ? (isCoil ? `${fmt(row.weight)}kg` : `${fmt(row.qty, 0)}매`) : patternText(material, row)}</td>
+    <td>{String(row.date || '').slice(0, 10)}</td>
+    {kind === 'purchase' && <td className={pickerClasses.center} title={row.origin === '기초' ? '기초재고로 등록한 원자재' : '입고(매입) 전표'}>{row.origin || '입고'}</td>}
+    <td title={row.customer || ''}>{row.customer || '–'}</td>
+    <td title={row.itemname || ''}>{row.itemname || '–'}</td>
+    <td title={row.steelgrade || ''}>{row.steelgrade || '–'}</td>
+    <td title={row.surface || ''}>{row.surface || '–'}</td>
+  </tr>;
+});
 
 export function HistoryModal({ opened, kind, material, context, onClose, onApply, onAdd }) {
   const [tab, setTab] = useState('history');
+  const [origin, setOrigin] = useState('all');   // 과거 매입이력 탭: 전체 · 입고 · 기초 (가공이력 창과 같은 탭 모양)
   const [months, setMonths] = useState('0');
   const [chosenId, setChosenId] = useState(null);
   const [checked, setChecked] = useState([]);   // 반영할 이력 (여러 건)
@@ -245,23 +286,29 @@ export function HistoryModal({ opened, kind, material, context, onClose, onApply
   }, [candidates.groups, salesQuery]);
   // 적합한 이력이 먼저
   const shown = useMemo(() => rows
+    .filter((row) => kind !== 'purchase' || origin === 'all' || (row.origin || '입고') === origin)
     .map((row) => ({ row, fit: historyFit(kind, material, row, context) }))
-    .sort((a, b) => Number(b.fit.ok) - Number(a.fit.ok) || (a.fit.rank || 0) - (b.fit.rank || 0)), [rows, kind, material, context]);
+    .sort((a, b) => Number(b.fit.ok) - Number(a.fit.ok) || (a.fit.rank || 0) - (b.fit.rank || 0)), [rows, kind, material, context, origin]);
   const fitCount = shown.filter((item) => item.fit.ok).length;
   const chosen = shown.find((item) => item.row.id === chosenId) || shown[0] || null;
-  const toggle = (item) => {
+  const toggle = useCallback((item) => {
     if (!item.fit.ok) return;
     setChecked((current) => (current.includes(item.row.id) ? current.filter((id) => id !== item.row.id) : [...current, item.row.id]));
-  };
+  }, []);
+  const pickRow = useCallback((item) => { setChosenId(item.row.id); toggle(item); }, [toggle]);
+  const checkedSet = useMemo(() => new Set(checked), [checked]);
   const fitIds = shown.filter((item) => item.fit.ok).map((item) => item.row.id);
   const allChecked = fitIds.length > 0 && fitIds.every((id) => checked.includes(id));
   const pickedRows = shown.filter((item) => checked.includes(item.row.id)).map((item) => item.row);
+  // 원자재 규격 글자: 아직 안 골랐으면 '① 에서 미선택', 시트에서 코일을 고르면 '폭 × C (코일)' (예전: '원판 0 × 0mm')
+  const rawSpec = !(context.rawWidth > 0) ? '① 에서 미선택'
+    : isCoil ? `${fmt(context.rawWidth)}mm` : context.rawLength > 0 ? `${fmt(context.rawWidth)} × ${fmt(context.rawLength)}mm` : `${fmt(context.rawWidth)}mm × C (코일)`;
   const basis = kind === 'purchase'
     ? [['품명', context.itemname || '–'], ['두께', `${fmt(context.thickness, 3)}T`]]
     : tab === 'history'
-      ? [['품명', context.itemname || '–'], [isCoil ? '원자재 폭' : '원판', !(context.rawWidth > 0) ? '① 에서 미선택' : isCoil ? `${fmt(context.rawWidth)}mm` : `${fmt(context.rawWidth)} × ${fmt(context.rawLength)}mm`], [isCoil ? '기본 로스' : '제품 폭', isCoil ? `${fmt(context.trim)}mm` : `${fmt(context.itemWidth)}mm`]]
+      ? [['품명', context.itemname || '–'], [isCoil ? '원자재 폭' : '원판', rawSpec], [isCoil ? '기본 로스' : '제품 폭', isCoil ? `${fmt(context.trim)}mm` : `${fmt(context.itemWidth)}mm`]]
       : [['품명', context.itemname || '–'], ['두께', `${fmt(context.thickness, 3)}T`],
-        [isCoil ? '사용 가능 폭' : '원판', isCoil ? `${fmt(candidates.usable)}mm (원자재 ${fmt(context.rawWidth)} − 로스 ${fmt(context.trim)})` : `${fmt(context.rawWidth)} × ${fmt(context.rawLength)}mm · 제품 폭 ${fmt(context.itemWidth)}mm`],
+        [isCoil ? '사용 가능 폭' : '원판', isCoil ? (context.rawWidth > 0 ? `${fmt(candidates.usable)}mm (원자재 ${fmt(context.rawWidth)} − 로스 ${fmt(context.trim)})` : '① 에서 미선택') : `${rawSpec} · 제품 폭 ${fmt(context.itemWidth)}mm`],
         ...(context.extraValues.length ? [['추가된 가공 후보', context.extraValues.map((v) => `${fmt(v)}mm`).join(', ')]] : [])];
   const detail = (row) => (kind === 'purchase'
     ? [['구분', row.origin || '입고'], ['전표번호', row.id], ['일자', String(row.date || '').slice(0, 10)], ['매입처', row.customer || '–'], ['품명', row.itemname],
@@ -295,11 +342,16 @@ export function HistoryModal({ opened, kind, material, context, onClose, onApply
   };
 
   const changeTab = (value) => { setTab(value); setMessage(''); };
-  const tabs = kind === 'processing' && PROCESS_TABS.map((item) => <button key={item.value} type="button" role="tab" aria-selected={tab === item.value}
-    onClick={() => changeTab(item.value)}>{item.label}<small>{item.hint}</small></button>);
+  const originCount = (value) => (value === 'all' ? rows.length : rows.filter((row) => (row.origin || '입고') === value).length);
+  // 탭을 바꾸면 다른 탭에서 체크한 이력은 풀린다 (보이지 않는 이력이 반영되지 않게)
+  const tabs = kind === 'processing'
+    ? PROCESS_TABS.map((item) => <button key={item.value} type="button" role="tab" aria-selected={tab === item.value}
+      onClick={() => changeTab(item.value)}>{item.label}</button>)
+    : PURCHASE_TABS.map((item) => <button key={item.value} type="button" role="tab" aria-selected={origin === item.value}
+      onClick={() => { if (origin !== item.value) { setOrigin(item.value); setChosenId(null); setChecked([]); } }}>{item.label} {fmt(originCount(item.value), 0)}</button>);
   // 안내 첫 줄 (탭마다 한 줄로 · 높이 고정)
   const lead = tab === 'history' ? (kind === 'purchase' ? DESCRIPTIONS.purchase : DESCRIPTIONS.processing[material])
-    : tab === 'sales' ? `예전에 출고한 제품 ${isCoil ? '폭' : '길이'}을 가공 후보로 추가합니다. 추가하면 ③ 추천조합을 혼합으로 다시 계산합니다.`
+    : tab === 'sales' ? `이전에 출고한 제품 ${isCoil ? '폭' : '길이'}을 가공 후보로 추가합니다. 추가하면 ③ 추천조합을 혼합으로 다시 계산합니다.`
       : `주문에 없는 제품 ${isCoil ? '폭' : '길이'}을 직접 넣어 가공 후보로 추가합니다. 추가하면 ③ 추천조합을 혼합으로 다시 계산합니다.`;
   // 가공이력: 이력에서 쓴 원자재를 ① 원자재 후보로 (체크한 이력, 없으면 보고 있는 이력 1건 · 칼 배치 적합 여부와 무관)
   // 두께가 발주와 같은 이력의 원자재만 (슬리팅 · 절단으로 두께는 바뀌지 않는다)
@@ -354,7 +406,7 @@ export function HistoryModal({ opened, kind, material, context, onClose, onApply
     <span className={classes.hxFilterNote}>{isCoil ? `사용 가능 폭 ${fmt(candidates.usable)}mm 이하` : `제품 폭 ${fmt(context.itemWidth)}mm 기준 · 원판에 들어가는 길이`}</span>
   </>;
 
-  return <PickerModal look="saas" opened={opened} onClose={onClose} title={TITLES[kind]} badge={isCoil ? '코일·스켈프' : '시트·판재'}
+  return <PickerModal look="flat" opened={opened} onClose={onClose} title={TITLES[kind]} badge={isCoil ? '코일·스켈프' : '시트·판재'}
     description={kind === 'purchase' ? '과거에 매입한 원자재 규격을 골라 신규 원자재 후보로 추가합니다.' : '과거 가공 실적 · 출고 규격으로 추천조합을 보강합니다.'}
     icon={<IconHistory size={22} stroke={1.7} />}
     tabs={tabs || null}
@@ -370,22 +422,8 @@ export function HistoryModal({ opened, kind, material, context, onClose, onApply
           <colgroup>{historyColumnsDef.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: historyColumns.widthOf(column) }} />)}</colgroup>
           <ResizableHead columns={historyColumnsDef} sizing={historyColumns}
             first={<input className={pickerClasses.checkbox} type="checkbox" aria-label="적합한 이력 모두 선택" checked={allChecked} disabled={!fitIds.length} onChange={() => setChecked(allChecked ? [] : fitIds)} />} />
-          <tbody>{shown.map((item) => <tr key={item.row.id}
-            className={`${checked.includes(item.row.id) ? pickerClasses.selectedRow : !item.fit.ok ? pickerClasses.disabledRow : ''} ${chosen?.row.id === item.row.id ? `${classes.hxFocusRow} ${checked.includes(item.row.id) ? '' : classes.hxFocusBg}` : ''}`}
-            onClick={() => { setChosenId(item.row.id); toggle(item); }}>
-            <td className={pickerClasses.center}><input className={pickerClasses.checkbox} type="checkbox" aria-label={`${item.row.id} 선택`} checked={checked.includes(item.row.id)} disabled={!item.fit.ok}
-              onClick={(event) => event.stopPropagation()} onChange={() => toggle(item)} /></td>
-            <td><span className={item.fit.ok ? classes.hxFitOk : classes.hxFitNo} title={item.fit.reason || ''}>{item.fit.label}</span></td>
-            <td><b>{fmt(item.row.thickness, 3)} × {rawText(material, item.row)}</b></td>
-            <td className={kind === 'purchase' ? pickerClasses.right : ''} title={kind === 'processing' ? patternText(material, item.row) : undefined}>
-              {kind === 'purchase' ? (isCoil ? `${fmt(item.row.weight)}kg` : `${fmt(item.row.qty, 0)}매`) : patternText(material, item.row)}</td>
-            <td>{String(item.row.date || '').slice(0, 10)}</td>
-            {kind === 'purchase' && <td className={pickerClasses.center} title={item.row.origin === '기초' ? '기초재고로 등록한 원자재' : '입고(매입) 전표'}>{item.row.origin || '입고'}</td>}
-            <td title={item.row.customer || ''}>{item.row.customer || '–'}</td>
-            <td title={item.row.itemname || ''}>{item.row.itemname || '–'}</td>
-            <td title={item.row.steelgrade || ''}>{item.row.steelgrade || '–'}</td>
-            <td title={item.row.surface || ''}>{item.row.surface || '–'}</td>
-          </tr>)}
+          <tbody>{shown.map((item) => <HistoryRow key={item.row.id} item={item} kind={kind} material={material} isCoil={isCoil}
+            isChecked={checkedSet.has(item.row.id)} isFocused={chosen?.row.id === item.row.id} onPick={pickRow} onToggle={toggle} />)}
           {!shown.length && <tr><td colSpan={historyColumnsDef.length} className={pickerClasses.emptyCell}>
             <PickerEmpty title={loading ? '이력을 불러오는 중입니다' : error || (searchName ? `"${searchName}" ${TITLES[kind]}이 없습니다` : `검색 조건에 맞는 ${TITLES[kind]}이 없습니다`)}
               description={loading ? '' : kind === 'purchase' ? '위 [품명]을 바꾸거나 비우고 [조회]하면 다른 품명의 입고(매입) 기록도 찾을 수 있습니다. 없으면 ①에서 규격을 직접 입력해 주세요.' : '위 [품명]을 바꾸거나 비우고 [조회]하면 다른 품명을 원자재로 쓴 가공등록 기록도 찾을 수 있습니다.'} />
@@ -394,35 +432,52 @@ export function HistoryModal({ opened, kind, material, context, onClose, onApply
         </table>
       </div>
       <aside className={classes.hxSplitDetail}>
-        {chosen ? <>
-          <div className={classes.hxCard}>
-            <div className={classes.hxDetailHead}><strong>{chosen.row.id}</strong><span className={chosen.fit.ok ? classes.hxPillOk : classes.hxPillNo}>{chosen.fit.label}</span></div>
-            <span className={classes.hxDetailSub}>{String(chosen.row.date || '').slice(0, 10)} · {chosen.row.customer || '–'}</span>
-          </div>
-          {kind === 'processing' && isCoil && <PatternBar row={chosen.row} rawWidth={context.rawWidth} trim={context.trim} orderValues={context.orderValues} />}
-          <dl className={`${classes.hxCard} ${classes.hxKeyvals}`}>{detail(chosen.row).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
-          {chosen.fit.ok
-            ? <div className={classes.hxResult}>
-              <span className={classes.hxResultLabel}>{kind === 'purchase' ? '① 원자재 후보에 추가' : '③ 추천조합에 추가'}</span>
-              <strong>{kind === 'purchase' ? `${fmt(chosen.row.thickness, 3)} × ${rawText(material, chosen.row)}` : patternText(material, chosen.row)}</strong>
-              <small>{kind === 'purchase' ? '여러 건을 고르면 첫 번째 규격이 선택됩니다.' : '여러 건을 고르면 A · B · C안으로 최대 3개까지 추가됩니다.'}</small>
-              {chosen.fit.reason && <small>{chosen.fit.reason}</small>}
+        {chosen ? (() => {
+          // 오른쪽 상세: 상태 → 이 이력의 규격(크게) → 고를 수 있는지 · 이유 → 나머지 세부(2열). 위에 보인 값은 세부에서 다시 쓰지 않는다.
+          const isPurchase = kind === 'purchase';
+          const date = String(chosen.row.date || '').slice(0, 10);
+          const heroMain = isPurchase ? `${fmt(chosen.row.thickness, 3)} × ${rawText(material, chosen.row)}` : patternText(material, chosen.row);
+          const heroSub = isPurchase
+            ? [date, chosen.row.origin || '입고', isCoil ? `${fmt(chosen.row.weight)}kg` : `${fmt(chosen.row.qty, 0)}매 · ${fmt(chosen.row.weight)}kg`]
+            // 가공이력도 매입이력과 같은 틀: 위 = 작업일 · 품명 · 작업 원자재 양, 가운데 = 원자재 두께 · 폭 · 길이 카드, 그 아래 = 가공패턴
+            : [date, chosen.row.itemname, isCoil ? `원코일 ${fmt(chosen.row.raw_qty, 0)}개 · ${fmt(chosen.row.raw_weight)}kg` : `원판 ${fmt(chosen.row.raw_qty, 0)}매`];
+          const shownAbove = isPurchase ? new Set(['구분', '일자', '규격', '중량', '수량']) : new Set(['작업일', '원자재', '가공패턴', '작업 원코일', '작업 원판']);
+          const facts = detail(chosen.row).filter(([key]) => !shownAbove.has(key));
+          const wideKeys = new Set(['전표번호', '매입처', '가공번호', '거래처', '작업 원코일']);
+          return <div className={classes.hxD}>
+            <div className={classes.hxDTop}>
+              <span className={`${classes.hxDStatus} ${chosen.fit.ok ? classes.hxDOk : classes.hxDNo}`}>{chosen.fit.label}</span>
+              <span className={classes.hxDMeta}>{heroSub.filter(Boolean).join(' · ')}</span>
             </div>
-            : <div className={classes.hxBlocked}>
-              <span className={classes.hxResultLabel}>고를 수 없는 이력</span>
-              <p>{chosen.fit.reason}</p>
-            </div>}
-          {kind === 'processing' && (same(chosen.row.thickness, context.thickness)
-            ? <div className={`${classes.hxResult} ${classes.hxResultSub}`}>
-              <span className={classes.hxResultLabel}>[원자재 후보로 추가] 시</span>
-              <strong>{fmt(chosen.row.thickness, 3)} × {rawText(material, chosen.row)}{isCoil && chosen.row.raw_weight ? <em> · 1개 {fmt(chosen.row.raw_weight / (chosen.row.raw_qty || 1))}kg</em> : null}</strong>
-              <small>이 이력의 원자재가 ① 후보에 신규로 추가됩니다. 칼 배치가 맞지 않아도 됩니다.</small>
-            </div>
-            : <div className={classes.hxBlocked}>
-              <span className={classes.hxResultLabel}>원자재 후보로 추가 불가</span>
-              <p>이력 두께 {fmt(chosen.row.thickness, 3)}T가 발주 두께 {fmt(context.thickness, 3)}T와 다릅니다.</p>
-            </div>)}
-        </> : <div className={classes.hxDetailEmpty}><strong>선택한 이력이 없습니다</strong><span>목록에서 이력을 누르면 상세와 적용 결과를 확인할 수 있습니다.</span></div>}
+            {/* 규격: 두께 · 폭 · 길이 (코일은 길이 0) — 숫자는 크게, 단위는 작게 (가공이력은 사용 원자재) */}
+            <div className={classes.hxDDims}>{[['두께', fmt(chosen.row.thickness, 3)], [isPurchase ? '폭' : '원자재 폭', fmt(chosen.row.raw_width ?? chosen.row.width)], ['길이', isCoil ? '0' : fmt(chosen.row.raw_length ?? chosen.row.length)]]
+              .map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}<small>mm</small></strong></div>)}</div>
+            {!isPurchase && <div className={classes.hxDPat}><span>가공패턴</span><strong title={heroMain}>{heroMain}</strong></div>}
+            {chosen.fit.ok
+              ? <div className={`${classes.hxDNote} ${classes.hxDNoteOk}`}>
+                <b>{isPurchase ? '① 원자재 후보에 추가됩니다' : '③ 추천조합에 추가됩니다'}</b>
+                <span>{isPurchase ? '여러 건을 고르면 첫 번째 규격이 선택됩니다.' : '여러 건을 고르면 A · B · C안으로 최대 3개까지 추가됩니다.'}</span>
+                {chosen.fit.reason && <span>{chosen.fit.reason}</span>}
+              </div>
+              : <div className={`${classes.hxDNote} ${classes.hxDNoteNo}`}>
+                <b>고를 수 없는 이력</b>
+                <span>{chosen.fit.reason}</span>
+              </div>}
+            {kind === 'processing' && isCoil && <div className={classes.hxDPattern}><PatternBar row={chosen.row} rawWidth={context.rawWidth} trim={context.trim} orderValues={context.orderValues} /></div>}
+            {kind === 'processing' && (same(chosen.row.thickness, context.thickness)
+              ? <div className={`${classes.hxDNote} ${classes.hxDNoteInfo}`}>
+                <b>[원자재 후보로 추가] 시</b>
+                <span>{fmt(chosen.row.thickness, 3)} × {rawText(material, chosen.row)}{isCoil && chosen.row.raw_weight ? ` · 1개 ${fmt(chosen.row.raw_weight / (chosen.row.raw_qty || 1))}kg` : ''} 원자재가 ① 후보에 신규로 추가됩니다. 칼 배치가 맞지 않아도 됩니다.</span>
+              </div>
+              : <div className={`${classes.hxDNote} ${classes.hxDNoteNo}`}>
+                <b>원자재 후보로 추가 불가</b>
+                <span>이력 두께 {fmt(chosen.row.thickness, 3)}T가 발주 두께 {fmt(context.thickness, 3)}T와 다릅니다.</span>
+              </div>)}
+            <dl className={classes.hxDFacts}>{facts.map(([key, value]) => <div key={key} className={wideKeys.has(key) ? classes.hxDWide : undefined}>
+              <dt>{key}</dt><dd title={String(value ?? '')}>{value}</dd>
+            </div>)}</dl>
+          </div>;
+        })() : <div className={classes.hxDetailEmpty}><strong>선택한 이력이 없습니다</strong><span>목록에서 이력을 누르면 상세와 적용 결과를 확인할 수 있습니다.</span></div>}
       </aside>
     </div>}
     {tab === 'sales' && <>
@@ -444,8 +499,8 @@ export function HistoryModal({ opened, kind, material, context, onClose, onApply
           </tr>;
         })}
         {!salesGroups.length && <tr><td colSpan={salesColumnsDef.length} className={pickerClasses.emptyCell}>
-          <PickerEmpty title={candidates.loading ? '출고 이력을 불러오는 중입니다' : salesQuery ? '검색 조건에 맞는 출고 규격이 없습니다' : `"${context.itemname}" 출고 이력이 없습니다`}
-            description={candidates.loading ? '' : `[직접 입력] 탭에서 제품 ${isCoil ? '폭' : '길이'}을 넣어 주세요.`} />
+          <PickerEmpty title={candidates.loading ? '출고 이력을 불러오는 중입니다' : candidates.error ? '출고 이력을 불러오지 못했습니다' : salesQuery ? '검색 조건에 맞는 출고 규격이 없습니다' : `"${context.itemname}" 출고 이력이 없습니다`}
+            description={candidates.loading ? '' : candidates.error ? `${candidates.error} 잠시 후 탭을 다시 눌러 주세요. 급하면 [직접 입력] 탭을 써 주세요.` : `[직접 입력] 탭에서 제품 ${isCoil ? '폭' : '길이'}을 넣어 주세요.`} />
         </td></tr>}
         </tbody>
       </table>
