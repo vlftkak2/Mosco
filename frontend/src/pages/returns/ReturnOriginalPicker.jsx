@@ -41,20 +41,20 @@ const createDefaultFilters = () => ({
   thickness: '', width: '', length: '', warehouse_search: '', only_returnable: 'Y',
 });
 
-// 폭: 1680px 화면(창 1440px)에서 반품수량 · 반품중량까지 가로 스크롤 없이 보이게 (반품중량까지 1,337px)
+// 폭: 1680px 화면(창 1440px)에서 반품수량 · 반품중량까지 가로 스크롤 없이 보이게 (반품중량까지 1,387px · 사유 칸은 '계획확정 PL…' 전체가 보이는 폭)
 const columnsOf = (config) => [
   { key: 'select', label: '선택', width: 52 },
-  { key: 'receptdate', label: config.orgDate, width: 90 },
-  { key: 'customname', label: config.party, width: 100 },
-  { key: 'itemname', label: '품명', width: 110 },
+  { key: 'receptdate', label: config.orgDate, width: 85 },
+  { key: 'customname', label: config.party, width: 90 },
+  { key: 'itemname', label: '품명', width: 100 },
   { key: 'materialname', label: '강종', width: 80 },
   { key: 'thickness', label: '두께', width: 55, right: true },
   { key: 'width', label: '폭', width: 60, right: true },
   { key: 'length', label: '길이', width: 60, right: true },
-  { key: 'warehouse', label: '창고', width: 85 },
-  { key: 'receiptno', label: '원전표', width: 130 },
-  { key: 'lineno', label: '순번', width: 45, right: true },
-  { key: 'reason', label: '반품 불가 사유', width: 110 },
+  { key: 'warehouse', label: '창고', width: 80 },
+  { key: 'receiptno', label: '원전표', width: 128 },
+  { key: 'lineno', label: '순번', width: 42, right: true },
+  { key: 'reason', label: '반품 불가 사유', width: 195 },
   { key: 'returnable_qty', label: '가능수량', width: 75, right: true },
   { key: 'returnable_weight', label: '가능중량(kg)', width: 95, right: true },
   { key: 'input_qty', label: '반품수량', width: 85 },

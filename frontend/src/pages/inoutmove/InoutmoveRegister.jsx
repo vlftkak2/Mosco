@@ -1,7 +1,7 @@
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import usePageReactivated from '../../components/common/usePageReactivated';
-import { LinkedOrderBadge } from '../../components/common/LinkedOrderNotice';
+import { LinkedOrderBadge, linkedReason } from '../../components/common/LinkedOrderNotice';
 import ErpDateInput from '../../components/common/ErpDateInput';
 import PickerModal, { PickerEmpty, pickerClasses } from '../../components/common/PickerModal';
 import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
@@ -120,7 +120,7 @@ const STOCK_PAGE_SIZE_OPTIONS = [
 ];
 const STOCK_COLUMNS = [
   { key: 'select', label: '', width: 52, minWidth: 52 },
-  { key: 'sourcetype', label: '구분', width: 72, minWidth: 60 },
+  { key: 'sourcetype', label: '구분', width: 110, minWidth: 60 },
   { key: 'receiptdate', label: '입고일자', width: 108, minWidth: 90 },
   { key: 'warehouse', label: '출고창고', width: 145, minWidth: 100 },
   { key: 'itemname', label: '품명', width: 170, minWidth: 100 },
@@ -277,7 +277,7 @@ function StockPicker({ opened, fromWarehouse, fromWarehouseCode, toWarehouse, ex
       <tbody>{items.map((row) => {
         const rowKey = sourceKey(row);
         const alreadyAdded = existingKeys.has(rowKey);
-        const reason = alreadyAdded ? '이미 재고이동 상세에 담긴 재고입니다.' : row.linked_orders ? '주문서에 연결된 재고입니다.' : '';
+        const reason = alreadyAdded ? '이미 담은 재고' : row.linked_orders ? linkedReason(row.linked_orders) : '';   // 선택 창 사유는 짧게
         const picked = Boolean(selected[rowKey]) && !alreadyAdded;
         return <tr key={rowKey} className={picked ? pickerClasses.selectedRow : reason ? pickerClasses.disabledRow : ''} title={reason || undefined}
           aria-disabled={Boolean(reason) || undefined} onClick={() => { if (!reason && !loading) toggle(row, !picked); }}>

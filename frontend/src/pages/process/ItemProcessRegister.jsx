@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, us
 import axios from 'axios';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { usePageActivation } from '../../components/common/usePageReactivated';
-import { LinkedOrderBadge } from '../../components/common/LinkedOrderNotice';
+import { LinkedOrderBadge, linkedReason } from '../../components/common/LinkedOrderNotice';
 import { loadXLSXOrNotify } from '../../utils/excelSafe';
 import {
   ActionIcon, Badge, Box, Button, Group, Loader, Modal, Pagination,
@@ -484,9 +484,10 @@ function StockPicker({ opened, onClose, onApply, existingKeys, existingWarehouse
       <thead><tr>{PICKER_COLUMNS.map((column, index) => <th key={column.key} className={`${index ? pickerClasses.resizableHead : ''} ${column.align ? pickerClasses[column.align] : ''}`}>{column.label}{index > 0 && <ColumnResizeHandle column={column} columns={pickerColumns} />}</th>)}</tr></thead>
       <tbody>{items.map((row) => {
         const key = sourceKey(row);
-        const reason = existingKeys.has(key) ? '이미 가공 원소재로 담긴 재고입니다.'
-          : row.linked_orders ? '주문서에 연결된 재고입니다.'
-            : baseWarehouseCode && row.warehousecode !== baseWarehouseCode ? '기준 창고와 다른 창고의 재고는 함께 선택할 수 없습니다.' : '';
+        // 선택 창 사유는 짧게 (회색 행에 마우스를 올리면 보인다)
+        const reason = existingKeys.has(key) ? '이미 담은 재고'
+          : row.linked_orders ? linkedReason(row.linked_orders)
+            : baseWarehouseCode && row.warehousecode !== baseWarehouseCode ? '기준 창고 외 재고' : '';
         const picked = Boolean(selected[key]);
         return <tr key={key} className={picked ? pickerClasses.selectedRow : reason ? pickerClasses.disabledRow : ''} title={reason || undefined}
           onClick={() => { if (!reason || picked) toggle(row, !picked); }}>
@@ -606,7 +607,7 @@ function PlanRunPicker({ opened, initialQuery, onClose, onPick }) {
 
 const PICKER_COLUMNS = [
   { key: 'select', label: '선택', width: 52, align: 'center' },
-  { key: 'sourcetype', label: '구분', width: 90 },
+  { key: 'sourcetype', label: '구분', width: 120 },
   { key: 'receiptdate', label: '입고일자', width: 100 },
   { key: 'warehouse', label: '창고', width: 130 },
   { key: 'itemname', label: '품명', width: 160 },

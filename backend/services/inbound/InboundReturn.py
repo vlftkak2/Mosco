@@ -18,7 +18,7 @@ import report_cache
 from psycopg2.extras import execute_values
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from services.ai.stock_links import ensure_not_linked, linked_orders_sql
+from services.ai.stock_links import ensure_not_linked, link_label, linked_orders_sql
 from services.closing import MonthClose as month_close_module
 from services.control import reservation as reservation_module
 from services.inventory import return_stock as rs
@@ -80,16 +80,16 @@ def _block_reason(row: dict) -> str | None:
     if row.get("lot_missing"):
         return "재고 없음"
     if row.get("stockkind") and row["stockkind"] != "INBOUND":
-        return "재고 구분 다름"
-    for key, text in (("sold", "매출됨"), ("processed", "가공됨"), ("moved", "재고이동됨")):
+        return "재고구분 불일치"
+    for key, text in (("sold", "매출 사용"), ("processed", "가공 사용"), ("moved", "재고이동 사용")):
         if row.get(key):
             return text
     if row.get("linked_orders"):
-        return f"주문·계획 연결 ({row['linked_orders']})"
+        return link_label(row["linked_orders"])          # 계획확정 PL… / 주문연결 AI…
     if row.get("reserved_requests"):
-        return f"승인 대기 예약 ({row['reserved_requests']})"
+        return f"승인대기 {str(row['reserved_requests']).split(' · ')[0]}"
     if rs.dec(row.get("lot_qty")) <= 0 and rs.dec(row.get("lot_weight")) <= 0:
-        return "전량 반품됨"
+        return "반품 완료"
     return None
 
 

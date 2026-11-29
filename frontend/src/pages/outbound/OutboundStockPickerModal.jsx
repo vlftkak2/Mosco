@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
-import { LinkedOrderBadge } from '../../components/common/LinkedOrderNotice';
+import { LinkedOrderBadge, linkedReason } from '../../components/common/LinkedOrderNotice';
 import ErpDateInput from '../../components/common/ErpDateInput';
 import { Button, Pagination, Select, TextInput } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
@@ -13,7 +13,7 @@ const PAGE_SIZE = 50;
 const PAGE_OPTIONS = [{ value: '25', label: '25개씩' }, { value: '50', label: '50개씩' }, { value: '100', label: '100개씩' }];
 const STOCK_COLUMNS = [
   { key: 'select', label: '', width: 52, minWidth: 52 },
-  { key: 'sourcetype', label: '구분', width: 90, minWidth: 60 },
+  { key: 'sourcetype', label: '구분', width: 120, minWidth: 60 },
   { key: 'receiptdate', label: '입고일자', width: 100, minWidth: 90 },
   { key: 'customname', label: '매입처', width: 120, minWidth: 90 },
   { key: 'itemname', label: '품명', width: 120, minWidth: 90 },
@@ -267,11 +267,12 @@ export default function OutboundStockPickerModal({ opened, receiptno = '', exist
   };
 
   const stockDisabledReason = (stock, alreadyAdded, available) => {
-    if (alreadyAdded) return '이미 매출 상세에 담긴 재고입니다.';
-    if (stock.linked_orders) return '주문서에 연결된 재고입니다.';
+    // 선택 창 사유는 짧게 (회색 행에 마우스를 올리면 보인다)
+    if (alreadyAdded) return '이미 담은 재고';
+    if (stock.linked_orders) return linkedReason(stock.linked_orders);
     // 승인 대기 중인 요청에 예약된 재고(LOT)는 남은 양이 있어도 고를 수 없다 (서버도 같은 규칙으로 막는다)
-    if (Number(stock.reserved_weight || 0) > 0 || Number(stock.reserved_qty || 0) > 0) return `승인 대기 중인 요청에 예약된 재고입니다 (${stock.reserved_requests || ''}).`;
-    if (available.qty <= 0 || available.weight <= 0) return '매출 가능한 잔량이 없습니다.';
+    if (Number(stock.reserved_weight || 0) > 0 || Number(stock.reserved_qty || 0) > 0) return `승인대기 ${String(stock.reserved_requests || '').split(' · ')[0]}`.trim();
+    if (available.qty <= 0 || available.weight <= 0) return '잔량 없음';
     return '';
   };
   const draftInputRef = (key, field) => (element) => {

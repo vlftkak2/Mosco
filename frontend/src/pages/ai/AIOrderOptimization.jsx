@@ -83,6 +83,8 @@ const STANDARD_SHEET_SIZES = ['1219x2438', '1524x3048', '1000x2000'];
 const MATERIAL_TABS = [{ value: 'COIL', label: '코일·스켈프' }, { value: 'SHEET', label: '시트·판재' }];
 // 상태 배지 · 버튼 모양은 가공주문관리와 같은 것을 쓴다 (표시만, 동작은 그대로)
 const badge = (tone) => `${m.status} ${m[`status_${tone || 'gray'}`] || m.status_gray}`;
+// 임시저장 계획의 원자재 재고 상태(서버 stock_issue) → 짧은 표시 ('계획확정 PL…' 은 다른 계획이 먼저 확정한 경우)
+const stockIssueLabel = (issue) => (String(issue || '').startsWith('계획확정') ? '다른 계획 확정' : issue || '');
 const btn = (...kinds) => [m.btn, ...kinds.map((kind) => m[kind])].join(' ');
 const STOCK_LOCK_TIP = '현재고 값입니다. 바꾸려면 재고를 수정해 주세요. 가공할 양은 가공방식(일부가공 · 등분)으로 정합니다.';
 const MODAL_LOOK = { content: m.mModalContent, header: m.mModalHeader, title: m.mModalTitle, body: m.mModalBody };
@@ -97,7 +99,7 @@ const QUEUE_PICKER_COLUMNS = [{ key: 'select', label: '선택', width: 52, align
 const PLAN_PICKER_COLUMNS = [
   { key: 'planno', label: '계획번호', width: 150 },
   { key: 'status', label: '상태', width: 96, align: 'center' },
-  { key: 'rawkind', label: '원자재', width: 84 },
+  { key: 'rawkind', label: '원자재', width: 150 },
   { key: 'spec', label: '품명 / 규격 (mm)', width: 220 },
   { key: 'mode', label: '가공방식', width: 110 },
   { key: 'yield', label: '수율', width: 80, align: 'right' },
@@ -970,6 +972,11 @@ export default function AIOrderOptimization() {
       setGroupOff([]);
       setSettings({ ...DEFAULT_SETTINGS, ...(pattern.settings || {}), excluded_raw: [] });
       setPlanId(pattern.plan?.id || null);
+      // 임시저장 뒤 원자재 재고가 변경됨 (출고 · 재고이동 · 가공 · 반품 · 다른 계획 확정) → 다시 계산된 결과로 저장하도록 알린다
+      if (data.header.stock_issue) {
+        notifications.show({ title: '원자재 재고 변경', color: 'orange', autoClose: 8000,
+          message: `${planno} · ${stockIssueLabel(data.header.stock_issue)}${data.header.stock_issue.startsWith('계획확정') ? ` (${data.header.stock_issue.replace('계획확정 ', '')})` : ''}. 다시 계산된 결과를 확인한 후 저장하세요.` });
+      }
     } catch (error) {
       notifications.show({ title: '계획 조회 실패', message: errorText(error, '계획을 불러오지 못했습니다.'), color: 'red' });
     }
@@ -984,12 +991,13 @@ export default function AIOrderOptimization() {
         keys: toKeys(groupKeys), settings, planno: editingDraft ? activePlan.planno : '', status, plan_id: chosenPlan.id,
         expect: chosenPlan.signature || null,
       }, authConfig());
-      notifications.show({ title: status === 'CONFIRMED' ? '계획 확정 완료' : '임시저장 완료', message: `${data.planno} · ${status === 'CONFIRMED' ? '품목은 계획확정, 원자재는 이 계획에 잡혔습니다.' : '임시저장했습니다.'}`, color: 'teal' });
+      notifications.show({ title: status === 'CONFIRMED' ? '계획 확정 완료' : '임시저장 완료', message: `${data.planno} · ${status === 'CONFIRMED' ? '품목이 계획확정 상태로 변경되고 원자재가 이 계획에 배정되었습니다.' : '임시저장했습니다.'}`, color: 'teal' });
       if (status !== 'CONFIRMED') setActivePlan({ planno: data.planno, status: 'DRAFT' });
       await loadData();
       if (status === 'CONFIRMED') await openPlan(data.planno);   // 확정 직후 확정 계획을 그대로 보여 준다
     } catch (error) {
-      notifications.show({ title: '저장 실패', message: errorText(error, '가공 계획을 저장하지 못했습니다.'), color: 'red', autoClose: 8000 });
+      notifications.show({ title: error?.response?.status === 400 ? '계획을 저장할 수 없습니다' : '저장 실패', message: errorText(error, '가공 계획을 저장하지 못했습니다.'),
+        color: error?.response?.status === 400 ? 'orange' : 'red', autoClose: 8000 });
       // 서버가 '결과가 달라졌다'고 거절하면 새 결과를 바로 보여 준다 (화면이 옛 결과로 남지 않게)
       if (error?.response?.status === 400) retryAnalyze();
     } finally {
@@ -1248,7 +1256,10 @@ export default function AIOrderOptimization() {
           <td className={pickerClasses.center}><input className={pickerClasses.checkbox} type="radio" name="opt-plan-pick" checked={picked} onClick={(event) => event.stopPropagation()} onChange={() => setPlanPicked(plan.planno)} aria-label={`${plan.planno} 선택`} /></td>
           <td><b>{plan.planno}</b></td>
           <td className={pickerClasses.center}><span className={badge(PLAN_STATUS[plan.status]?.tone)}>{PLAN_STATUS[plan.status]?.label || plan.status}</span></td>
-          <td>{plan.rawkind === 'STOCK' ? '현재고' : '신규 매입'}</td>
+          <td title={plan.stock_issue ? `원자재 ${plan.stock_issue} · 불러오면 다시 계산합니다` : undefined}>
+            {plan.rawkind === 'STOCK' ? '현재고' : '신규 매입'}
+            {plan.stock_issue && <span className={badge('orange')} style={{ marginLeft: 6 }}>{stockIssueLabel(plan.stock_issue)}</span>}
+          </td>
           <td title={plan.itemname || ''}>{plan.itemname} {fmt(plan.thickness, 3)} × {fmt(plan.width)}{plan.length ? ` × ${fmt(plan.length)}` : ' × C'}</td>
           <td>{plan.processmode === 'SPLIT' ? '등분' : plan.processmode === 'PARTIAL' ? '일부가공' : plan.materialtype === 'COIL' ? '원샷' : '절단'} · {plan.combo === 'MIXED' ? '혼합' : '단독'}</td>
           <td className={pickerClasses.right}><b>{fmt(plan.yieldrate, 2)}%</b></td>

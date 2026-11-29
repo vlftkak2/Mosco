@@ -19,6 +19,7 @@ import { applyExcelHeaderStyle } from '../../utils/excelHeaderStyle';
 import useErpPageRibbon from '../../components/common/useErpPageRibbon';
 import ErpBreadcrumb from '../../components/common/ErpBreadcrumb';
 import ExcelBulkActions from '../../components/common/ExcelBulkActions';
+import { LinkedOrderBadge, linkedReason } from '../../components/common/LinkedOrderNotice';
 import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
 import { cachedDateFormat, kstDate } from '../../utils/dateFormat';
 import { useUnsavedChanges } from '../../utils/dirtyRegistry';
@@ -146,6 +147,7 @@ const makeRow = (values = {}) => ({
   created_by: values.created_by || '', updated_by: values.updated_by || '',
   has_movements: Boolean(values.has_movements),
   delete_block: values.delete_block || '',
+  linked_orders: values.linked_orders || '',   // 확정 가공계획(PL…) · 주문(AI…)에 잡힌 재고
 });
 const cleanNumber = (value) => String(value ?? '').replace(/,/g, '').replace(/[^\d.]/g, '').replace(/(\..*)\./g, '$1');
 const numberText = (value) => {
@@ -1083,11 +1085,12 @@ const StockGridRowCells = memo(function StockGridRowCells({ row, rowNumber, isSe
   const amounts = calculateAmounts(row, masters.price);
 
   return <>
-    <GridCell className={codeClasses.checkCol} title={saved && row.delete_block ? `삭제 불가: ${DELETE_BLOCK_TEXT[row.delete_block] || row.delete_block}` : undefined}>
-      {/* Saved lines can be selected for deletion only while their stock source row is unused. */}
-      <input type="checkbox" checked={isSelected} disabled={saving || (saved && Boolean(row.delete_block))} onChange={(event) => handlers.toggleRowSelection(row.id, event.nativeEvent.shiftKey)} />
+    <GridCell className={codeClasses.checkCol} title={saved && row.delete_block ? `삭제 불가 · ${DELETE_BLOCK_TEXT[row.delete_block] || row.delete_block}`
+      : saved && row.linked_orders ? `삭제 불가 · ${linkedReason(row.linked_orders)}` : undefined}>
+      {/* Saved lines can be selected for deletion only while their stock source row is unused (and not held by a confirmed plan). */}
+      <input type="checkbox" checked={isSelected} disabled={saving || (saved && (Boolean(row.delete_block) || Boolean(row.linked_orders)))} onChange={(event) => handlers.toggleRowSelection(row.id, event.nativeEvent.shiftKey)} />
     </GridCell>
-    <GridCell className={`${codeClasses.rowNumber} ${!saved ? classes.newRowNumber : ''}`}>{rowNumber}</GridCell>
+    <GridCell className={`${codeClasses.rowNumber} ${!saved ? classes.newRowNumber : ''}`}>{rowNumber}{saved && <LinkedOrderBadge orders={row.linked_orders} compact />}</GridCell>
     {GRID_FIELDS.map(renderField)}
   </>;
 });
@@ -1408,7 +1411,7 @@ export default function StockStandPage() {
     const source = rows.find((row) => row.id === selectedIds[0]);
     if (!source || source.lineno) return;
     const values = Object.fromEntries(Object.entries(source)
-      .filter(([key]) => !['id', 'lineno', 'isNew', 'has_movements', 'delete_block', 'created_at', 'updated_at', 'created_by', 'updated_by'].includes(key)));
+      .filter(([key]) => !['id', 'lineno', 'isNew', 'has_movements', 'delete_block', 'linked_orders', 'created_at', 'updated_at', 'created_by', 'updated_by'].includes(key)));
     const copy = makeRow(values);
     const nextPage = hasSavedStock ? page : Math.ceil((rows.length + 1) / pageSize);
     setRows((current) => [...current, copy]);
@@ -1732,7 +1735,7 @@ export default function StockStandPage() {
     }
     const row = duplicate
       ? makeRow(Object.fromEntries(Object.entries(source)
-        .filter(([key]) => !['id', 'lineno', 'isNew', 'has_movements', 'delete_block', 'created_at', 'updated_at', 'created_by', 'updated_by'].includes(key))))
+        .filter(([key]) => !['id', 'lineno', 'isNew', 'has_movements', 'delete_block', 'linked_orders', 'created_at', 'updated_at', 'created_by', 'updated_by'].includes(key))))
       : newStandRow();
     placeRow(row, index + 1, field);
   };

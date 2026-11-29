@@ -114,7 +114,7 @@ def test_purchase_return_blocked_once_stock_used(api):
     assert response.status_code == 400 and "매출" in response.text
     assert snapshot(C) == before
     lines = {line["lineno"]: line for line in ok(api.get(f"/api/inbound-return/originals/{inno}"))["receipt"]["items"]}
-    assert lines[1]["block_reason"] == "매출됨" and D(lines[1]["returnable_qty"]) == 0
+    assert lines[1]["block_reason"] == "매출 사용" and D(lines[1]["returnable_qty"]) == 0
     assert lines[2]["block_reason"] is None
 
     # 팔린 뒤 전량 매출반품으로 수량이 돌아와도 매입반품은 불가 (사용 기록으로 판단)
@@ -193,7 +193,7 @@ def test_sales_return_cost_restore_ledger_profit_and_protection(api):
     assert restored == D("630000.00")
     assert (lot(C, key)["qty"], lot(C, key)["costamt"]) == (D(10), D("1050000.00"))
     lines = ok(api.get(f"/api/outbound-return/originals/{sale}"))["receipt"]["items"]
-    assert lines[0]["block_reason"] == "전량 반품됨"
+    assert lines[0]["block_reason"] == "반품 완료"
     assert_consistent(C, "sales return full")
 
     # 되돌린 재고를 다시 팔면 그 반품은 삭제 불가 → 그 매출을 지우면 가능
@@ -525,10 +525,10 @@ def test_original_line_picker_lists_lines_with_same_rules(api):
     assert [(r["receiptno"], r["lineno"]) for r in lines] == [(inno, 2)], "매출에 쓰인 1행은 빠진다"
     assert D(lines[0]["returnable_weight"]) == D(400) and lines[0]["block_reason"] is None
     every = ok(api.get("/api/inbound-return/original-lines", params={**p, "only_returnable": False}))
-    assert every["total"] == 2 and {r["lineno"]: r["block_reason"] for r in every["items"]} == {1: "매출됨", 2: None}
+    assert every["total"] == 2 and {r["lineno"]: r["block_reason"] for r in every["items"]} == {1: "매출 사용", 2: None}
     # 같은 원전표의 get_original 과 같은 판단
     detail = {r["lineno"]: r["block_reason"] for r in ok(api.get(f"/api/inbound-return/originals/{inno}"))["receipt"]["items"]}
-    assert detail == {1: "매출됨", 2: None}
+    assert detail == {1: "매출 사용", 2: None}
     # '반품 가능만' = '전체' 중 불가 사유가 없는 줄 (빠른 조회 경로와 자세한 판정이 같은 규칙인지, 일부 반품 · 원전표 여러 장 섞어서)
     part = pr(api, inno, [(2, 1, 100)])["receiptno"]
     inno2, _ = create_inbound(api, "2026-11-03", lines=[inbound_line(qty="3", weight="300"), inbound_line(qty="2", weight="200")])
@@ -548,7 +548,7 @@ def test_original_line_picker_lists_lines_with_same_rules(api):
     back = sr(api, sale, [(1, 2, 200)])["receiptno"]
     assert ok(api.get("/api/outbound-return/original-lines", params={**p, "receiptno": sale}))["total"] == 0, "전량 반품된 줄은 빠진다"
     gone = ok(api.get("/api/outbound-return/original-lines", params={**p, "receiptno": sale, "only_returnable": False}))["items"]
-    assert gone[0]["block_reason"] == "전량 반품됨"
+    assert gone[0]["block_reason"] == "반품 완료"
 
     ok(api.delete(f"/api/outbound-return/receipts/{back}"))
     ok(api.delete(f"/api/outbound-register/receipts/{sale}"))

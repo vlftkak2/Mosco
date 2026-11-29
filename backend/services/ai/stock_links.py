@@ -24,7 +24,33 @@ def linked_orders_sql(alias: str) -> str:
                  WHERE plan.companyid = {alias}.companyid AND plan.status = 'CONFIRMED' AND plan.rawkind = 'STOCK'
                    AND plan.stocksourcetype = {alias}.sourcetype
                    AND plan.stocksourceno = {alias}.sourceno
-                   AND plan.stocksourceline = {alias}.sourceline) AS refs)"""
+                   AND plan.stocksourceline = {alias}.sourceline
+                UNION
+                -- 원판 계획이 여러 로트를 쓰면 pattern.lots 의 로트도 모두 잡힌 재고 (ensure_not_linked 와 같은 규칙)
+                SELECT plan.planno
+                  FROM aiplan01t AS plan
+                  CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(plan.pattern->'lots') = 'array'
+                                                               THEN plan.pattern->'lots' ELSE '[]'::jsonb END) AS lot
+                 WHERE plan.companyid = {alias}.companyid AND plan.status = 'CONFIRMED' AND plan.rawkind = 'STOCK'
+                   AND plan.materialtype = 'SHEET'
+                   AND lot->>'sourcetype' = {alias}.sourcetype AND lot->>'sourceno' = {alias}.sourceno
+                   AND (lot->>'sourceline')::integer = {alias}.sourceline) AS refs)"""
+
+
+def split_refs(refs) -> tuple[list[str], list[str]]:
+    """linked_orders 문자열 → (확정 가공계획 번호들, 주문번호들). 계획번호는 PL 로 시작한다."""
+    items = [r.strip() for r in str(refs or "").split(",") if r.strip()]
+    return [r for r in items if r.startswith("PL")], [r for r in items if not r.startswith("PL")]
+
+
+def link_label(refs) -> str | None:
+    """선택 창의 짧은 사유: '계획확정 PL…' / '주문연결 AI…' (둘 다면 계획 우선)."""
+    plans, orders = split_refs(refs)
+    if plans:
+        return f"계획확정 {', '.join(plans)}"
+    if orders:
+        return f"주문연결 {', '.join(orders)}"
+    return None
 
 
 def plan_outstanding_sql(alias: str, exclude_sql: str = "''") -> str:
@@ -82,9 +108,14 @@ def ensure_not_linked(cursor, companyid: str, keys, allowed=frozenset(), action:
     )
     rows = cursor.fetchall()
     if rows:
-        detail = " / ".join(f"{no}-{line} ({orders})" for _, no, line, orders in rows[:3])
-        raise ValueError(f"주문 연결 또는 가공 계획에 잡힌 재고는 {action}할 수 없습니다: {detail}. "
-                         f"주문서 관리에서 연결을 해제하거나 가공 최적화에서 계획을 취소한 뒤 {action}해 주세요.")
+        lots = ", ".join(f"{no}-{line}" for _, no, line, _refs in rows[:3]) + (f" 외 {len(rows) - 3}건" if len(rows) > 3 else "")
+        plans = sorted({p for *_, refs in rows for p in split_refs(refs)[0]})
+        orders = sorted({o for *_, refs in rows for o in split_refs(refs)[1]})
+        if plans:
+            raise ValueError(f"가공계획이 확정된 재고는 {action}할 수 없습니다 (재고 {lots} · 계획 {', '.join(plans)}). "
+                             "가공 최적화에서 계획을 취소한 후 다시 시도하세요.")
+        raise ValueError(f"주문에 연결된 재고는 {action}할 수 없습니다 (재고 {lots} · 주문 {', '.join(orders)}). "
+                         "주문서 관리에서 연결을 해제한 후 다시 시도하세요.")
 
 
 # ── 공유 재고 배분 ───────────────────────────────────────────────────────────

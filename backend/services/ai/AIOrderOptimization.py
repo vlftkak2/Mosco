@@ -33,7 +33,7 @@ from psycopg2.extras import RealDictCursor
 
 import db as _shared_db
 from services.ai.numbering import next_number
-from services.ai.stock_links import allocate_coil_run, kg_step, plan_outstanding_sql, stock_shares
+from services.ai.stock_links import allocate_coil_run, kg_step, link_label, linked_orders_sql, plan_outstanding_sql, stock_shares
 from services.ai import sheet_engine as SE
 from services.ai import sheet_alloc as SA
 
@@ -1555,7 +1555,7 @@ def _ensure_same_plan(plan: dict, raw: dict, expect) -> None:
     if expect.get("sheets") is not None and now["sheets"] is not None and int(to_number(expect["sheets"]) or 0) != int(now["sheets"]):
         changed.append("원판 매수")
     if changed:
-        raise ValueError(f"화면의 계산 결과와 지금 다시 계산한 결과가 다릅니다 ({' · '.join(changed)}). 새 결과를 확인한 뒤 다시 저장해 주세요.")
+        raise ValueError(f"계산 결과가 변경되었습니다 ({' · '.join(changed)}). 변경된 결과를 확인한 후 다시 저장하세요.")
 
 
 def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> dict:
@@ -1577,7 +1577,7 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
     # 화면에서 고른 원자재 · 안이 서버가 다시 계산한 결과와 같아야 저장한다 (그 사이 재고가 다른 계획에 잡히거나 값이 바뀌면 말없이 바꾸지 않음)
     wanted_raw = str(settings.get("raw_id") or "").strip()
     if wanted_raw and raw.get("id") != wanted_raw:
-        raise ValueError("화면에서 고른 원자재를 지금은 쓸 수 없습니다 (다른 계획에 잡혔거나 재고가 바뀜). 다시 계산된 원자재 후보를 확인한 뒤 저장해 주세요.")
+        raise ValueError("선택한 원자재의 재고가 변경되었습니다 (출고 · 재고이동 · 가공 또는 다른 계획 확정). 다시 계산된 원자재 후보를 확인한 후 저장하세요.")
     if status == "CONFIRMED" and not isinstance(payload.get("expect"), dict):
         raise ValueError("화면의 계산 결과 정보가 없습니다. 화면을 새로 고친 뒤 다시 확정해 주세요.")
     _ensure_same_plan(plan, raw, payload.get("expect"))
@@ -1617,16 +1617,16 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
             for key in ordered:
                 lot_now = now.get(key)
                 if not lot_now or (float(lot_now["qty"] or 0) <= 0 and float(lot_now["weight"] or 0) <= 0):
-                    raise ValueError(f"선택한 원자재 재고({key[1]} / {key[2]})가 그 사이 출고 · 반품되어 없습니다. 다시 계산해 주세요.")
+                    raise ValueError(f"선택한 원자재 재고({key[1]}-{key[2]})가 없습니다 (출고 · 반품 · 재고이동). 다시 계산한 후 저장하세요.")
                 if sheet_lots and uses[key] > float(lot_now["qty"] or 0) + 1e-6:
-                    raise ValueError(f"원판 로트({key[1]} / {key[2]})의 남은 매수가 {int(float(lot_now['qty'] or 0))}매로 줄어 "
-                                     f"필요한 {int(uses[key])}매를 쓸 수 없습니다. 다시 계산해 주세요.")
+                    raise ValueError(f"원판 재고({key[1]}-{key[2]})가 부족합니다 (현재 {int(float(lot_now['qty'] or 0))}매 · 필요 {int(uses[key])}매). "
+                                     "다시 계산한 후 저장하세요.")
             if not sheet_lots:
                 lot_now = now[ordered[0]]
                 need = float(plan.get("int_input") if plan.get("coil") and plan.get("int_input") is not None else plan.get("input_weight") or 0)
                 if need > float(lot_now["weight"] or 0) + 0.0005:
-                    raise ValueError(f"선택한 원자재의 남은 중량 {_kg_text(lot_now['weight'])}kg로는 가공중량 {_kg_text(need)}kg을 채울 수 없습니다. "
-                                     "다시 계산해 주세요.")
+                    raise ValueError(f"선택한 원자재 재고가 부족합니다 (현재 {_kg_text(lot_now['weight'])}kg · 필요 {_kg_text(need)}kg). "
+                                     "다시 계산한 후 저장하세요.")
         first = None   # 임시저장 수정: 처음 작성자 · 작성 시각은 그대로 둔다
         if planno:
             cur.execute("SELECT status, created_at, created_by FROM aiplan01t WHERE companyid = %s AND planno = %s FOR UPDATE", (companyid, planno))
@@ -1663,8 +1663,8 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
                 if not found:
                     raise ValueError("선택한 원자재 재고를 찾을 수 없습니다.")
                 if float(found["used"] or 0) + float(plan.get("input_weight") or 0) > float(found["weight"] or 0) + 0.0005:
-                    raise ValueError(f"선택한 원자재는 다른 확정 계획({found['plans']})이 {_kg_text(found['used'])}kg을 잡고 있어 "
-                                     f"남은 {_kg_text(max(0.0, float(found['weight']) - float(found['used'])))}kg로는 가공중량을 채울 수 없습니다.")
+                    raise ValueError(f"선택한 원자재 중 {_kg_text(found['used'])}kg이 다른 계획({found['plans']})에 배정되어 있습니다 "
+                                     f"(잔여 {_kg_text(max(0.0, float(found['weight']) - float(found['used'])))}kg · 가공중량 부족). 다시 계산한 후 저장하세요.")
             elif plan.get("coil"):
                 # 시트 '코일 길이 절단': 코일 슬리팅 확정 계획이 잡아 둔 중량 + 이번 가공중량 ≤ 코일 현재고
                 cur.execute(f"""SELECT s.weight, {plan_outstanding_sql('s', '%s')} AS used
@@ -1676,8 +1676,8 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
                     raise ValueError("선택한 원자재 재고를 찾을 수 없습니다.")
                 need = float(plan.get("int_input") if plan.get("int_input") is not None else plan.get("input_weight") or 0)
                 if float(found["used"] or 0) > 0 and float(found["used"]) + need > float(found["weight"] or 0) + 0.0005:
-                    raise ValueError(f"선택한 코일은 다른 확정 계획이 {_kg_text(found['used'])}kg을 잡고 있어 "
-                                     f"남은 {_kg_text(max(0.0, float(found['weight']) - float(found['used'])))}kg로는 가공중량을 채울 수 없습니다.")
+                    raise ValueError(f"선택한 코일 중 {_kg_text(found['used'])}kg이 다른 계획에 배정되어 있습니다 "
+                                     f"(잔여 {_kg_text(max(0.0, float(found['weight']) - float(found['used'])))}kg · 가공중량 부족). 다시 계산한 후 저장하세요.")
             if sheet_lots:
                 # 쓰는 로트가 다른 확정 계획(대표 로트 또는 로트 목록)에 잡혀 있으면 확정 불가
                 cur.execute("""SELECT string_agg(DISTINCT pl.planno, ', ') AS plans
@@ -1689,7 +1689,7 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
                             (companyid, planno, *([[x["sourcetype"] for x in sheet_lots], [x["sourceno"] for x in sheet_lots], [int(x["sourceline"]) for x in sheet_lots]] * 2)))
                 busy = cur.fetchone()
                 if busy and busy["plans"]:
-                    raise ValueError(f"선택한 원판 로트가 다른 확정 계획({busy['plans']})에 잡혀 있습니다. 다시 계산해 주세요.")
+                    raise ValueError(f"선택한 원판 로트가 다른 계획({busy['plans']})에 배정되어 있습니다. 다시 계산한 후 저장하세요.")
             cur.execute("""SELECT string_agg(planno, ', ') AS plans, COALESCE(SUM(rawweight), 0) AS used_weight, COALESCE(SUM(rawsheets), 0) AS used_sheets
                              FROM aiplan01t WHERE companyid = %s AND status = 'CONFIRMED' AND rawkind = 'STOCK' AND materialtype = 'SHEET'
                              AND stocksourcetype = %s AND stocksourceno = %s AND stocksourceline = %s AND planno <> %s""",
@@ -1697,7 +1697,7 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
             other = cur.fetchone()
             if other and other["plans"] and (material == "COIL" or plan.get("coil")):
                 # 시트 계획이 잡은 원자재는 줄(로트 · 코일) 단위로 잠긴다 → 같은 줄로 다른 계획 확정 불가
-                raise ValueError(f"선택한 원자재는 다른 확정 계획({other['plans']})에 잡혀 있습니다. 그 계획을 재고가공등록하거나 취소한 뒤 다시 계산해 주세요.")
+                raise ValueError(f"선택한 원자재가 다른 계획({other['plans']})에 배정되어 있습니다. 해당 계획을 재고가공 등록하거나 취소한 후 다시 계산하세요.")
             if material == "SHEET" and other and other["plans"]:
                 # 공유 재고(여러 주문 품목에 연결)는 배분량만큼 여러 계획이 나눠 쓸 수 있다 · 그 밖에는 한 계획만
                 cur.execute("SELECT weight, qty FROM currentstock01t WHERE companyid = %s AND sourcetype = %s AND sourceno = %s AND sourceline = %s",
@@ -1710,8 +1710,8 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
                 else:
                     over = float(other["used_sheets"] or 0) + float(plan.get("sheets") or 0) > float(stock["qty"] or 0) + 1e-6
                 if not is_shared or over:
-                    raise ValueError(f"선택한 원자재는 다른 확정 계획({other['plans']})에 잡혀 있습니다."
-                                     + (" 계획들의 투입량 합계가 재고량을 넘습니다." if is_shared else ""))
+                    raise ValueError(f"선택한 원자재가 다른 계획({other['plans']})에 배정되어 있습니다."
+                                     + (" 계획별 투입량 합계가 재고량을 초과합니다." if is_shared else " 다시 계산한 후 저장하세요."))
         if not planno:
             planno = _next_planno(cur, companyid)
         header = {
@@ -1810,7 +1810,68 @@ def list_plans(companyid: str, status: str = "OPEN") -> dict:
             ORDER BY p.created_at DESC LIMIT 200
         """, (companyid, statuses))
         rows = [{k: (float(v) if isinstance(v, Decimal) else v) for k, v in row.items()} for row in cur.fetchall()]
+        issues = draft_stock_issues(cur, companyid, [r["planno"] for r in rows if r["status"] == "DRAFT" and r["rawkind"] == "STOCK"])
+    for row in rows:
+        row["stock_issue"] = issues.get(row["planno"])
     return {"items": rows}
+
+
+def draft_stock_issues(cur, companyid: str, plannos: list[str]) -> dict:
+    """임시저장(재고 원자재) 계획마다 저장한 뒤 원자재 재고가 변경되었는지 → {planno: '재고 없음' | '재고 부족' | '계획확정 PL…' | '재고 변경'}.
+    임시저장은 재고를 잡지 않으므로 그 사이 출고 · 재고이동 · 가공 · 반품 · 다른 계획 확정이 생길 수 있다 → 목록 · 불러오기에서 알린다.
+    (확정할 때는 서버가 다시 계산하고 재고를 잠가 확인하므로, 여기서는 알림용)"""
+    if not plannos:
+        return {}
+    cur.execute("""SELECT planno, materialtype, stocksourcetype, stocksourceno, stocksourceline, rawweight, rawsheets, inputweight, pattern
+                     FROM aiplan01t WHERE companyid = %s AND planno = ANY(%s) AND status = 'DRAFT' AND rawkind = 'STOCK'""",
+                (companyid, list(plannos)))
+    plans = cur.fetchall()
+    wanted, per_plan = set(), {}
+    for p in plans:
+        pattern = p["pattern"] if isinstance(p["pattern"], dict) else json.loads(p["pattern"] or "{}")
+        lots = pattern.get("lots") or []
+        if lots:   # 원판 여러 로트: 저장 때 로트 매수(qty) · 쓰는 매수(use)
+            uses = [((str(l["sourcetype"]), str(l["sourceno"]), int(l["sourceline"])), float(l.get("use") or 0), l.get("qty")) for l in lots]
+        elif p["stocksourceno"]:
+            uses = [((p["stocksourcetype"], p["stocksourceno"], int(p["stocksourceline"])), None, None)]
+        else:
+            continue
+        per_plan[p["planno"]] = (p, uses)
+        wanted.update(key for key, *_ in uses)
+    if not wanted:
+        return {}
+    keys = sorted(wanted)
+    cur.execute(f"""SELECT s.sourcetype, s.sourceno, s.sourceline, s.qty, s.weight, {linked_orders_sql('s')} AS linked
+                      FROM currentstock01t s
+                     WHERE s.companyid = %s AND (s.sourcetype, s.sourceno, s.sourceline) IN (SELECT * FROM unnest(%s::varchar[], %s::varchar[], %s::integer[]))""",
+                (companyid, [k[0] for k in keys], [k[1] for k in keys], [k[2] for k in keys]))
+    now = {(r["sourcetype"], r["sourceno"], int(r["sourceline"])): r for r in cur.fetchall()}
+    issues = {}
+    for planno, (p, uses) in per_plan.items():
+        issue = None
+        for key, use, saved_qty in uses:
+            lot = now.get(key)
+            if not lot or (float(lot["qty"] or 0) <= 0 and float(lot["weight"] or 0) <= 0):
+                issue = "재고 없음"
+                break
+            if lot["linked"]:
+                issue = link_label(lot["linked"])
+                break
+            if use is not None and use > float(lot["qty"] or 0) + 1e-6:
+                issue = "재고 부족"
+                break
+            if use is not None and saved_qty is not None and abs(float(saved_qty) - float(lot["qty"] or 0)) > 1e-6:
+                issue = issue or "재고 변경"
+        if not issue and uses[0][1] is None:   # 코일 · 코일 길이 절단(로트 목록 없음): 중량으로 본다
+            lot = now[uses[0][0]]
+            need = float(p["inputweight"] or 0)
+            if need > float(lot["weight"] or 0) + 0.0005:
+                issue = "재고 부족"
+            elif p["materialtype"] == "COIL" and p["rawweight"] is not None and abs(float(p["rawweight"]) - float(lot["weight"] or 0)) > 0.0005:
+                issue = "재고 변경"
+        if issue:
+            issues[planno] = issue
+    return issues
 
 
 def get_plan(companyid: str, planno: str) -> dict | None:
@@ -1825,6 +1886,9 @@ def get_plan(companyid: str, planno: str) -> dict | None:
     head = clean(head)
     pattern = head.get("pattern")
     head["pattern"] = json.loads(pattern) if isinstance(pattern, str) else pattern
+    if head.get("status") == "DRAFT" and head.get("rawkind") == "STOCK":
+        with _connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            head["stock_issue"] = draft_stock_issues(cur, companyid, [planno]).get(planno)
     return {"header": head, "lines": [clean(x) for x in lines]}
 
 

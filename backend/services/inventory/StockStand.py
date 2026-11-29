@@ -1,5 +1,5 @@
 from psycopg2.extras import execute_values
-from services.ai.stock_links import ensure_not_linked
+from services.ai.stock_links import ensure_not_linked, linked_orders_sql
 import logging
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
@@ -190,7 +190,9 @@ def list_stand_items(
                          AND d.itemcode = s.itemcode AND COALESCE(d.warehousecode, '') = s.warehousecode
                    )
                ) AS has_movements,
-               {_DELETE_BLOCK_SQL} AS delete_block
+               {_DELETE_BLOCK_SQL} AS delete_block,
+               -- 확정 가공계획 · 주문에 잡힌 기초재고 (화면에서 삭제 선택을 막고 사유를 보여 준다 · 삭제는 서버가 다시 막는다)
+               CASE WHEN cs.companyid IS NULL THEN NULL ELSE {linked_orders_sql("cs")} END AS linked_orders
         FROM StandStock01t s
         JOIN page_keys p
           ON p.companyid = s.companyid AND p.standdate = s.standdate AND p.lineno = s.lineno
@@ -694,6 +696,9 @@ def delete_stand_items(companyid: str):
         )
         if cursor.fetchone()[0]:
             raise ValueError("입고 또는 출고 수불 내역이 있어 기초재고 전체를 삭제할 수 없습니다.")
+        # 확정 가공계획 · 주문에 잡힌 기초재고가 있으면 전체 삭제도 불가 (줄 삭제와 같은 규칙)
+        cursor.execute("SELECT sourceno, sourceline FROM CurrentStock01t WHERE companyid = %s AND sourcetype = 'OPENING'", (companyid,))
+        ensure_not_linked(cursor, companyid, {("OPENING", no, int(line)) for no, line in cursor.fetchall()}, action="삭제")
 
         current_stock_module.reverse_all_opening_stock(cursor, companyid)
 

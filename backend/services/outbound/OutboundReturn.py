@@ -132,11 +132,11 @@ def _finish_line(line: dict) -> dict:
     left_qty = rs.dec(line["qty"]) - rs.dec(line["returned_qty"])
     left_weight = rs.dec(line["weight"]) - rs.dec(line["returned_weight"])
     if line["lot_missing"]:
-        line["block_reason"] = "원래 재고 없음"
+        line["block_reason"] = "원재고 없음"
     elif line.get("pending_request"):
-        line["block_reason"] = f"원 매출 승인 대기 ({line['pending_request']})"
+        line["block_reason"] = f"승인대기 {line['pending_request']}"
     elif left_qty <= 0 and left_weight <= 0:
-        line["block_reason"] = "전량 반품됨"
+        line["block_reason"] = "반품 완료"
     else:
         line["block_reason"] = None
     ok = line["block_reason"] is None

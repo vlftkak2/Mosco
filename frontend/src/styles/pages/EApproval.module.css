@@ -315,45 +315,10 @@ button.lineMiniBad:hover { text-decoration-color: var(--dk-tx-e0434b, #e0434b); 
 .cfTag { margin-left: 6px; padding: 1px 6px; border-radius: 4px; background: var(--dk-bg-f2f4f7, #f2f4f7); color: var(--dk-tx-6b7280, #6b7280); font-size: 11px; font-weight: 600; }
 
 /* 양식 추가 · 수정 창 (간결 디자인: 32px 입력칸 · 얇은 선 · 버튼 3색) */
-.feSectionHead { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-.feSectionHead h3 { margin: 0; color: var(--dk-tx-222, #222); font-size: 14px; font-weight: 700; }
-.feSectionHead h3 em { margin-left: 4px; color: #e0434b; font-size: 12px; font-style: normal; }
-.feSectionHead h3 small { margin-left: 6px; color: var(--dk-tx-9aa3af, #9aa3af); font-size: 11.5px; font-weight: 500; }
-.feSectionHead > span { color: var(--dk-tx-9aa3af, #9aa3af); font-size: 12px; }
-.feLabel { display: block; margin-bottom: 6px; color: var(--dk-tx-222, #222); font-size: 13px; font-weight: 700; }
-.feLabel i { color: #e0434b; font-style: normal; }
-.feInput { width: 100%; height: 32px; padding: 0 9px; border: 1px solid var(--dk-ln-ccc, #ccc); border-radius: 4px; background: var(--dk-bg-fff, #fff); color: var(--dk-tx-333, #333); font: inherit; font-size: 13px; }
-.feInput:focus { border-color: #e0434b; outline: 0; box-shadow: 0 0 0 2px #e0434b26; }
-select.feInput { padding-right: 4px; cursor: pointer; }
-.feTextBtn { margin-left: auto; padding: 0; border: 0; background: none; color: #3b4a62; font: inherit; font-size: 12.5px; font-weight: 700; cursor: pointer; }
-.feTextBtn:hover { color: #e0434b; }
 /* 입력칸 목록: 번호 · 이름 · 종류 · 필수 · 도구 */
-.feList { border-top: 1px solid var(--dk-ln-e4e4e4, #e4e4e4); }
-.feRow { display: grid; grid-template-columns: 22px minmax(0, 1fr) 88px 36px 96px; align-items: center; gap: 8px; }
-.feRowHead { padding: 6px 0; border-bottom: 1px solid var(--dk-ln-e4e4e4, #e4e4e4); color: var(--dk-tx-888, #888); font-size: 11.5px; font-weight: 700; }
-.feRowHead span:nth-child(1), .feRowHead span:nth-child(4) { text-align: center; }
-.feItem { padding: 6px 0; border-bottom: 1px solid var(--dk-ln-f0f2f5, #f0f2f5); }
-.feNo { color: var(--dk-tx-9aa3af, #9aa3af); font-size: 12px; font-variant-numeric: tabular-nums; text-align: center; }
-.feCheck { display: flex; justify-content: center; }
-.feCheck input { width: 15px; height: 15px; margin: 0; accent-color: #e0434b; cursor: pointer; }
-.feTools { display: flex; align-items: center; justify-content: flex-end; gap: 2px; }
-.feTools button { height: 26px; min-width: 24px; padding: 0 4px; border: 0; border-radius: 4px; background: none; color: var(--dk-tx-888, #888); font: inherit; font-size: 12.5px; cursor: pointer; }
-.feTools button:hover:not(:disabled) { background: var(--dk-bg-f3f4f6, #f3f4f6); color: var(--dk-tx-222, #222); }
-.feTools button:disabled { opacity: .3; cursor: default; }
-.feTools .feRemove:hover:not(:disabled) { color: #e0434b; }
-.feOptions { display: grid; grid-template-columns: 22px auto minmax(0, 1fr); align-items: center; gap: 8px; margin-top: 6px; }
-.feOptions::before { content: ''; }
-.feOptions span { color: var(--dk-tx-888, #888); font-size: 12px; font-weight: 600; }
 /* HTML 서식 */
-.feSwitch { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--dk-tx-555, #555); font-size: 12.5px; cursor: pointer; user-select: none; }
-.feSwitch input { width: 15px; height: 15px; margin: 0; accent-color: #e0434b; }
-.feChips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
-.feChips button { height: 24px; padding: 0 8px; border: 1px solid var(--dk-ln-dcdfe4, #dcdfe4); border-radius: 4px; background: var(--dk-bg-fff, #fff); color: var(--dk-tx-374151, #374151); font: inherit; font-size: 12px; cursor: pointer; }
-.feChips button:hover { border-color: #e0434b; color: #e0434b; }
-.feChips .feSample { border-style: dashed; color: var(--dk-tx-888, #888); }
 .feCode { width: 100%; min-height: 180px; padding: 8px 10px; resize: vertical; border: 1px solid var(--dk-ln-ccc, #ccc); border-radius: 4px; background: var(--dk-bg-f9fafb, #f9fafb); color: var(--dk-tx-222, #222); font-family: Consolas, 'D2Coding', monospace; font-size: 12px; line-height: 1.55; }
 .feCode:focus { border-color: #e0434b; outline: 0; box-shadow: 0 0 0 2px #e0434b26; }
-.feHint { margin: 6px 0 0; color: var(--dk-tx-9aa3af, #9aa3af); font-size: 12px; line-height: 1.5; }
 .feWarn { margin: 6px 0 0; padding: 6px 10px; border-left: 3px solid #e0a43b; border-radius: 4px; background: #fff8ec; color: #7a5212; font-size: 12px; }
 /* 미리보기 */
 .fePaper { padding: 18px 20px 6px; border: 1px solid var(--dk-ln-e4e4e4, #e4e4e4); border-radius: 6px; background: var(--dk-bg-fff, #fff); }
@@ -361,8 +326,98 @@ select.feInput { padding-right: 4px; cursor: pointer; }
 /* 아래 버튼 줄 */
 @media (max-width: 960px) { .feBody { grid-template-columns: minmax(0, 1fr); max-height: none; overflow: visible; } .feMain { border-right: 0; } }
 
-/* 양식관리 (급여등록과 같은 배치: 왼쪽 목록 · 오른쪽 편집) */
-.fmLayout { grid-template-columns: minmax(420px, 1fr) minmax(560px, 720px); }
-.fmSection { padding: 0 0 16px; margin-bottom: 16px; border-bottom: 1px solid var(--dk-ln-eef0f3, #eef0f3); }
-.fmSection:last-child { margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
-@media (max-width: 1100px) { .fmLayout { grid-template-columns: minmax(0, 1fr); } }
+/* 추가 양식 · 표 항목 (작성: 줄 추가 · 합계 / 읽기: 같은 모양) */
+.cfTableWrap { min-width: 0; overflow-x: auto; }
+.cfTable { width: 100%; border-collapse: collapse; font-size: 13px; }
+.cfTable th { height: 30px; padding: 0 8px; border: 1px solid var(--dk-ln-e1e5ea, #e1e5ea); background: var(--dk-bg-f7f8fa, #f7f8fa); color: var(--dk-tx-333333, #333); font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.cfTable td { height: 32px; padding: 0 8px; border: 1px solid var(--dk-ln-e1e5ea, #e1e5ea); color: var(--dk-tx-333333, #333); }
+.cfTable .cfNum { text-align: right; font-variant-numeric: tabular-nums; }
+.cfTable .cfTotal td { background: var(--dk-bg-fafafa, #fafafa); font-weight: 700; }
+.cfTableEdit td { padding: 2px 3px; }
+.cfTableEdit .cfNo { width: 40px; color: var(--dk-tx-999999, #999); text-align: center; }
+.cfTableEdit .cfDel { width: 32px; text-align: center; }
+.cfTableEdit .cfTotal td { padding: 0 8px; }
+.cfCell { width: 100%; height: 28px; padding: 0 7px; border: 1px solid transparent; border-radius: 3px; background: none; color: inherit; font: inherit; font-size: 13px; }
+.cfCell:hover { border-color: var(--dk-ln-dcdfe4, #dcdfe4); }
+.cfCell:focus { border-color: #e0434b; outline: 0; background: var(--dk-bg-ffffff, #fff); box-shadow: 0 0 0 2px #e0434b26; }
+.cfNum .cfCell { text-align: right; }
+.cfDel button { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--dk-tx-999999, #999); font-size: 14px; cursor: pointer; }
+.cfDel button:hover:not(:disabled) { background: var(--dk-bg-f1f2f5, #f1f2f5); color: #e0434b; }
+.cfDel button:disabled { opacity: .3; cursor: default; }
+.cfAddRow { margin-top: 6px; height: 26px; padding: 0 10px; border: 1px dashed var(--dk-ln-cfd4da, #cfd4da); border-radius: 4px; background: var(--dk-bg-ffffff, #fff); color: var(--dk-tx-555555, #555); font: inherit; font-size: 12px; cursor: pointer; }
+.cfAddRow:hover { border-color: #e0434b; border-style: solid; color: #e0434b; }
+.cfReadTable { overflow-x: auto; }
+
+/* 양식관리 (급여등록과 같은 배치 · 글자 · 입력칸: 왼쪽 목록 · 오른쪽 선택한 양식) */
+/* 목록 칸은 언제나 300px (양식 추가 · 기본 양식 · 추가 양식 모두 같은 폭) — 급여등록 entryLayout 보다 우선하도록 클래스 두 번 */
+.fmLayout.fmLayout { grid-template-columns: 300px minmax(0, 1fr); }
+/* 기본 양식 안내: 화면 끝까지 늘리지 않고 내용 크기만큼 */
+.fmCompact.fmCompact { max-width: 920px; height: auto; align-self: start; }
+.fmCompact > div:nth-child(2) { flex: none; overflow: visible; }
+/* 양식 추가 · 고치기: 목록 | 입력칸 | 미리보기 */
+.fmLayout.fmLayout3 { grid-template-columns: 300px minmax(480px, 1fr) minmax(340px, 440px); }
+.fmHead { flex-wrap: nowrap; padding-top: 8px; padding-bottom: 8px; min-height: 48px; }
+.fmHead h3 { font-size: 15px; letter-spacing: -.2px; white-space: nowrap; }
+.fmTabs { margin-left: auto; }
+.fmGridWrap { margin-bottom: 10px; overflow-x: auto; }
+.fmGrid { table-layout: fixed; border-bottom: 1px solid var(--dk-ln-e6e8ec, #e6e8ec); }
+.fmGrid th { position: static !important; height: 30px; font-size: 12px; }
+.fmGrid td { height: 34px; }
+.fmCheck { width: 15px; height: 15px; margin: 0; vertical-align: middle; accent-color: #e0434b; cursor: pointer; }
+.fmTools { padding: 0 2px !important; white-space: nowrap; }
+.fmTools button { width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--dk-tx-999999, #999); font: inherit; font-size: 13px; cursor: pointer; }
+.fmTools button:hover:not(:disabled) { background: var(--dk-bg-f1f2f5, #f1f2f5); color: var(--dk-tx-222222, #222); }
+.fmTools button:last-child:hover:not(:disabled) { color: #e0434b; }
+.fmTools button:disabled { opacity: .3; cursor: default; }
+.fmAdd { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.fmAdd > span { margin-right: 4px; color: var(--dk-tx-888888, #888); font-size: 12px; font-weight: 600; }
+.fmAdd button { height: 26px; padding: 0 10px; border: 1px solid var(--dk-ln-dcdfe4, #dcdfe4); border-radius: 4px; background: var(--dk-bg-ffffff, #fff); color: var(--dk-tx-333333, #333); font: inherit; font-size: 12px; cursor: pointer; }
+.fmAdd button:hover { border-color: #e0434b; color: #e0434b; }
+.fmNote { margin: 12px 0 0; color: var(--dk-tx-888888, #888); font-size: 12px; }
+.fmCodeBar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 6px; }
+.fmCodeBar > button:not(:last-child) { height: 24px; padding: 0 8px; border: 1px solid var(--dk-ln-dcdfe4, #dcdfe4); border-radius: 4px; background: var(--dk-bg-ffffff, #fff); color: var(--dk-tx-374151, #374151); font: inherit; font-size: 12px; cursor: pointer; }
+.fmCodeBar > button:not(:last-child):hover { border-color: #e0434b; color: #e0434b; }
+.fmGap { flex: 1 1 auto; }
+/* 표 칸의 열: 표 줄 바로 아래, 왼쪽 선으로 묶은 세로 목록 (한 줄에 열 하나) */
+.fmColsRow td { height: auto !important; padding: 0 6px 10px 4px !important; white-space: normal !important; overflow: visible !important; }
+.fmColsRow:hover td { background: none !important; }
+.fmColBox { margin-left: 2px; padding: 8px 10px 10px 12px; border-left: 2px solid var(--dk-ln-cfd4da, #cfd4da); border-radius: 0 4px 4px 0; background: var(--dk-bg-fafbfc, #fafbfc); }
+.fmColTitle { margin-bottom: 6px; color: var(--dk-tx-555555, #555); font-size: 12px; }
+.fmColTitle b { color: var(--dk-tx-222222, #222); font-weight: 700; }
+.fmColTitle span { margin-left: 6px; color: var(--dk-tx-aaaaaa, #aaa); }
+.fmColLine { display: grid; grid-template-columns: minmax(90px, 1fr) 108px minmax(150px, 1.4fr) 24px; align-items: center; gap: 6px; padding: 2px 0; }
+.fmColLine input, .fmColLine select { height: 28px; font-size: 12.5px; }
+.fmColHead { padding: 0 0 2px; color: var(--dk-tx-999999, #999); font-size: 11.5px; font-weight: 600; }
+.fmFormula { display: grid; grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1fr); align-items: center; gap: 4px; }
+.fmFormula em { color: var(--dk-tx-999999, #999); font-size: 12px; font-style: normal; text-align: center; }
+.fmFormula select.fmCalcEmpty { border-color: #e0434b; color: #e0434b; }
+.fmNoFormula { padding-left: 8px; color: var(--dk-tx-cccccc, #ccc); font-size: 12px; }
+.fmColBox > input.fmNeed { border-color: #e0434b; }
+.fmColDel { width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--dk-tx-999999, #999); font-size: 13px; cursor: pointer; }
+.fmColDel:hover:not(:disabled) { background: var(--dk-bg-f1f2f5, #f1f2f5); color: #e0434b; }
+.fmColDel:disabled { opacity: .3; cursor: default; }
+.fmColAdd { margin-top: 6px; height: 26px; padding: 0 10px; border: 1px dashed var(--dk-ln-cfd4da, #cfd4da); border-radius: 4px; background: var(--dk-bg-ffffff, #fff); color: var(--dk-tx-555555, #555); font: inherit; font-size: 12px; cursor: pointer; }
+.fmColAdd:hover { border-color: #e0434b; border-style: solid; color: #e0434b; }
+/* 입력칸 안내 · 표 계산 열 */
+.fmGuide { margin: -2px 0 8px; color: var(--dk-tx-888888, #888); font-size: 12px; }
+.fmGuide em { margin-left: 4px; color: var(--dk-tx-aaaaaa, #aaa); font-style: normal; }
+.cfCalc { display: block; padding: 0 8px; color: var(--dk-tx-222222, #222); font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+/* 기본 양식 안내: 이름 | 내용 칸 */
+.fmInfo { margin: 0; overflow: hidden; border: 1px solid var(--dk-ln-e6e8ec, #e6e8ec); border-radius: 6px; font-size: 13px; }
+.fmInfo > div { display: grid; grid-template-columns: 120px minmax(0, 1fr); border-bottom: 1px solid var(--dk-ln-eef0f3, #eef0f3); }
+.fmInfo > div:last-child { border-bottom: 0; }
+.fmInfo dt { padding: 11px 14px; background: var(--dk-bg-f7f8fa, #f7f8fa); color: var(--dk-tx-555555, #555); font-weight: 600; }
+.fmInfo dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 0; padding: 11px 14px; color: var(--dk-tx-222222, #222); }
+.fmInfo small { color: var(--dk-tx-999999, #999); font-size: 12px; }
+.fmInfoFoot { margin: 10px 0 0; color: var(--dk-tx-888888, #888); font-size: 12.5px; }
+
+/* 미리보기: 화면 크기에 맞춘 작은 문서 (제목 14px · 얇은 선 · '항목명 | 입력' 한 줄씩) */
+.fePaper.fmSheet { padding: 14px 16px 4px; border-color: var(--dk-ln-e6e8ec, #e6e8ec); border-radius: 6px; }
+.fePaper.fmSheet h4 { padding-bottom: 10px; border-bottom: 1px solid var(--dk-ln-333333, #333); font-size: 14px; font-weight: 700; letter-spacing: -.2px; }
+.fieldGrid.fmSheetGrid { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 4px 0 8px; }
+.fmSheetGrid > div:has(> span.label) { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: start; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--dk-ln-f2f3f5, #f2f3f5); }
+.fmSheetGrid > div:has(> span.label):last-child { border-bottom: 0; }
+.fmSheetGrid .label { margin: 0; padding-top: 8px; font-size: 12.5px; font-weight: 600; }
+.fmSheetGrid :global(.mantine-Input-input), .fmSheetGrid :global(.mantine-Textarea-input) { min-height: 32px; font-size: 13px; }
+.fmSheetGrid .cfTemplate { font-size: 13px; }
+@media (max-width: 1100px) { .fmLayout.fmLayout, .fmLayout.fmLayout3 { grid-template-columns: minmax(0, 1fr); } }
