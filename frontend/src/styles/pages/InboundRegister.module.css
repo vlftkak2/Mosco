@@ -591,3 +591,8 @@
 .rangeCell :global(select) { background-color: var(--dk-bg-fdecec, #fdecec) !important; }
 .emptyPasteTarget { cursor: text; outline: none; }
 .emptyPasteTarget:focus-visible { box-shadow: inset 0 0 0 2px #e8a3a6; }
+
+/* 매입 · 매출 상세 머리의 필수 칸(일자 · 거래처 · 창고): 마우스를 올리면 손 모양 (누를 수 있는 칸임을 알게) */
+.pointerField :global(.mantine-Input-input):not(:disabled),
+.pointerField :global(input):not(:disabled),
+.pointerField :global(.mantine-Input-section) { cursor: pointer; }

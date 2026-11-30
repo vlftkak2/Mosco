@@ -1995,7 +1995,7 @@ export default function ReceiptPayment() {
             <Box className={`${inboundClasses.sharedReceiptFields} ${classes.headerFields}`}>
               <Box className={inboundClasses.sharedReceiptField}><Text className={classes.fieldLabel}>수금/지급일 <i>*</i></Text><ErpDateInput type="date" value={header.receiptdate} disabled={saving || readOnlyDocument} onChange={(event) => { const { value: nextValue } = event.currentTarget; setHeader((v) => ({ ...v, receiptdate: nextValue })); }} /></Box>
               <Box className={inboundClasses.sharedReceiptField}><Text className={classes.fieldLabel}>구분 <i>*</i></Text><Select data={TRANSACTION_OPTIONS} value={header.transactiontype} disabled={saving || readOnlyDocument || hasHeldRows} title={hasHeldRows ? '보유증권 행이 있어 구분을 바꿀 수 없습니다.' : undefined} onChange={changeTransactionType} /></Box>
-              <Box className={`${inboundClasses.sharedReceiptField} ${classes.customerField}`}><Text className={classes.fieldLabel}>거래처 <i>*</i></Text>
+              <Box className={`${inboundClasses.sharedReceiptField} ${classes.customerField} ${inboundClasses.pointerField}`}><Text className={classes.fieldLabel}>거래처 <i>*</i></Text>
                 <Box onDoubleClick={() => { if (!saving && !readOnlyDocument) setCustomerPickerOpen(true); }}>
                   {/* 저장된 전표는 읽기 전용 → 거래처 목록(수백 건)을 그리지 않고 이름만 표시해 행 선택 반응을 빠르게 */}
                   {readOnlyDocument ? <TextInput aria-label="거래처" value={header.customname || header.customcode || ''} disabled readOnly />

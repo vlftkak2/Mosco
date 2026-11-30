@@ -206,18 +206,60 @@ const readRows = (doc, setup) => {
   return [['제목', c.title || doc.title], ['보고 구분', `${setup?.report_types?.[c.report_type] || c.report_type} 보고`], ['보고기간', period], ['업무 실적', c.done], ['업무 계획', c.plan], ['이슈 · 건의', c.issue]];
 };
 
+// ── 새 문서 작성: 양식 카드 고르기 ─────────────────────────────────────
+// 분류: 전체 칩 + 분류별 칩(양식이 있는 분류만). 전체일 때는 분류 제목 아래 카드로 묶는다.
+function FormCards({ forms, categories, onPick }) {
+  const [filter, setFilter] = useState('');
+  // 분류 순서는 양식관리 > 분류 관리에서 정한 순서. 목록에 없는 분류는 '기타'로.
+  const known = new Set((categories || []).map((c) => c.code));
+  const groups = [...(categories || []).map((c) => ({ name: c.name, forms: forms.filter((f) => f.category === c.code) })),
+    { name: '기타', forms: forms.filter((f) => !known.has(f.category)) }].filter((g) => g.forms.length);
+  const shown = filter ? groups.filter((g) => g.name === filter) : groups;
+  const card = (form) => <button key={form.formcode} type="button" className={ea.pickCard} onClick={() => onPick(form.formcode)}>
+    <span className={ea.pickTop}>
+      <b>{form.formname}</b>
+      {!(form.line || []).length ? <em className={ea.pickWarn}>결재선 없음</em> : form.custom ? <em>추가 양식</em> : null}
+    </span>
+  </button>;
+  return <Paper className={`${ea.sheetPanel} ${ea.pickPanel}`} withBorder>
+    <div className={ea.pickHead}>
+      <h2>새 문서 작성</h2>
+      <p>작성할 결재 양식을 선택하세요.</p>
+    </div>
+    {groups.length > 1 && <div className={ea.pickFilters} role="tablist">
+      {[{ name: '', count: forms.length }, ...groups.map((g) => ({ name: g.name, count: g.forms.length }))].map((f) => <button key={f.name || 'all'} type="button" role="tab"
+        aria-selected={filter === f.name} className={`${ea.formChip} ${filter === f.name ? ea.formChipOn : ''}`} onClick={() => setFilter(f.name)}>
+        {f.name || '전체'} <span>{f.count}</span></button>)}
+    </div>}
+    {shown.map((group) => <section key={group.name} className={ea.pickGroup}>
+      {groups.length > 1 && <h3 className={ea.pickGroupHead}>{group.name}<span>{group.forms.length}</span></h3>}
+      <div className={ea.pickGrid}>{group.forms.map(card)}</div>
+    </section>)}
+  </Paper>;
+}
+
 // ── 신규작성 (임시저장 문서 고치기 포함) ───────────────────────────────
+//  새 문서: 양식 카드를 고르면 작성 화면 → [뒤로가기]로 카드 목록 (작성 중이면 확인)
+//  다시 작성 · 임시저장 문서: 그 양식으로 바로 연다
 function WriteTab({ setup, draft, onSaved, onBack }) {
   const forms = setup?.forms || [];
-  const [formcode, setFormcode] = useState(draft?.formcode || forms[0]?.formcode || 'LEAVE');
-  const [content, setContent] = useState(() => ({ ...emptyContent(draft?.formcode || forms[0]?.formcode || 'LEAVE'), ...(draft?.content || {}) }));
+  const [formcode, setFormcode] = useState(draft?.formcode || null);   // null 이면 양식 카드 고르기
+  const [content, setContent] = useState(() => ({ ...emptyContent(draft?.formcode || 'LEAVE'), ...(draft?.content || {}) }));
+  const [touched, setTouched] = useState(false);
+  const [leaveAsk, setLeaveAsk] = useState(false);
   const [busy, setBusy] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const docno = draft?.docno || null;
   const form = forms.find((item) => item.formcode === formcode);
   // patch: 바꿀 값 또는 (현재 내용 → 바꿀 값) 함수 (추가 양식 입력칸처럼 이전 값에 이어 붙일 때)
-  const set = useCallback((patch) => setContent((current) => ({ ...current, ...(typeof patch === 'function' ? patch(current) : patch) })), []);
-  const pick = (code) => { if (code === formcode) return; setFormcode(code); setContent(emptyContent(code)); };
+  const set = useCallback((patch) => { setTouched(true); setContent((current) => ({ ...current, ...(typeof patch === 'function' ? patch(current) : patch) })); }, []);
+  const pick = (code) => { setFormcode(code); setContent(emptyContent(code)); setTouched(false); };
+  // 뒤로가기: 임시저장 문서는 임시저장함 목록, 새 문서는 양식 카드 (쓰던 내용이 있으면 확인)
+  const goBack = () => {
+    if (onBack) { onBack(); return; }
+    if (touched) { setLeaveAsk(true); return; }
+    setFormcode(null);
+  };
 
   const send = async (kind) => {
     setBusy(true);
@@ -242,13 +284,11 @@ function WriteTab({ setup, draft, onSaved, onBack }) {
     } finally { setBusy(false); }
   };
 
-  if (!forms.length) return <Paper className={ea.sheetPanel} withBorder><div className={ea.empty}>사용할 수 있는 양식이 없습니다. 관리자에게 결재양식관리에서 양식 사용과 결재선 지정을 요청해 주세요.</div></Paper>;
+  if (!forms.length) return <Paper className={ea.sheetPanel} withBorder><div className={ea.empty}>사용할 수 있는 양식이 없습니다. 관리자에게 결재설정에서 양식 사용과 결재선 지정을 요청해 주세요.</div></Paper>;
+  if (!formcode || !form) return <FormCards forms={forms} categories={setup?.categories} onPick={pick} />;
   return <div className={ea.writeWrap}>
     <Paper className={ea.sheetPanel} withBorder>
-      {onBack && <button type="button" className={ea.backLink} onClick={onBack}>‹ 임시저장함 목록</button>}
-      {!docno && <div className={ea.formPicker} role="tablist">
-        {forms.map((item) => <button key={item.formcode} type="button" className={`${ea.formChip} ${item.formcode === formcode ? ea.formChipOn : ''}`} onClick={() => pick(item.formcode)}>{item.formname}</button>)}
-      </div>}
+      <button type="button" className={ea.backLink} onClick={goBack}>‹ 뒤로가기</button>
       <div className={ea.docHead}>
         <div>
           <h2 className={ea.docTitle}>{form?.formname || ''}</h2>
@@ -284,6 +324,8 @@ function WriteTab({ setup, draft, onSaved, onBack }) {
     </Paper>
     <ConfirmDeleteModal opened={deleteOpen} onClose={() => setDeleteOpen(false)} onConfirm={remove} loading={busy}
       title="임시저장 문서를 삭제할까요?" target={docno} message="작성한 내용이 모두 삭제되며" note="삭제한 문서는 복구할 수 없습니다." />
+    <ConfirmDeleteModal opened={leaveAsk} onClose={() => setLeaveAsk(false)} onConfirm={() => { setLeaveAsk(false); setTouched(false); setFormcode(null); }}
+      showIcon={false} title="작성 중인 내용이 있습니다" target={form?.formname} message="양식 선택으로 돌아가면 입력한 내용이 사라집니다." note="필요하면 먼저 [임시저장]하세요." confirmLabel="돌아가기" />
   </div>;
 }
 

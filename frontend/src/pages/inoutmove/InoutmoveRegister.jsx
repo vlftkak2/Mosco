@@ -887,7 +887,7 @@ export default function InoutmoveRegister() {
     </Table>
   ), [documents, highlightedReceiptno, listColumnWidths, listTableWidth, resizeGridColumn, selectDocument]);
   const detailTable = useMemo(() => (
-    <Table stickyHeader withTableBorder withColumnBorders className={`${sharedClasses.table} ${classes.table} ${classes.detailTable}`}
+    <Table stickyHeader withTableBorder withColumnBorders className={`${sharedClasses.table} ${classes.table} ${classes.detailTable} ${outboundClasses.boxInputs}`}
       style={{ width: `max(100%, ${detailTableWidth}px)`, minWidth: `${detailTableWidth}px`, tableLayout: 'fixed' }}>
       <colgroup>{DETAIL_COLUMNS.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: `${detailColumnWidths[column.key] ?? column.width}px` }} />)}</colgroup>
       <Table.Thead><Table.Tr>{DETAIL_COLUMNS.map((column) => <Table.Th key={column.key} className={column.key === 'select' ? `${codeClasses.checkCol} ${classes.checkCell}` : codeClasses.resizableHeader} style={{ position: 'relative', width: detailColumnWidths[column.key] ?? column.width }}>
@@ -905,7 +905,10 @@ export default function InoutmoveRegister() {
             title={`현재고 ${number(row.available_qty)} 이내`} value={row.qty}
             onFocus={(event) => event.currentTarget.select()}
             onChange={(event) => {
-              const qty = cleanQtyInput(event.currentTarget.value);
+              // 현재고 수량보다 크게는 넣을 수 없다 (넘게 치면 현재고 수량으로 고정 · 재고가공 투입 수량과 같은 규칙)
+              const typed = cleanQtyInput(event.currentTarget.value);
+              const limit = Number(row.available_qty || 0);
+              const qty = limit > 0 && Number(typed) > limit ? String(limit) : typed;
               const key = sourceKey(row);
               setItems((current) => current.map((item) => (sourceKey(item) === key ? { ...item, qty, weight: transferWeight(item, qty) } : item)));
             }} />
@@ -965,9 +968,9 @@ export default function InoutmoveRegister() {
               <Group gap={8} align="center"><Text size="xs" fw={700} c="dimmed">총 수량 {number(totals.qty)} · 총 중량 {number(totals.weight)} KG</Text></Group>
             </Group>
             <Box className={inboundClasses.sharedReceiptFields}>
-              <Box className={inboundClasses.sharedReceiptField}><Text size="xs" fw={700} mb={4}>이전일자 *</Text><ErpDateInput type="date" value={header.receptdate} disabled={readOnly} onChange={(event) => updateHeader('receptdate', event.currentTarget.value)} /></Box>
-              <Box className={inboundClasses.sharedReceiptField}><Text size="xs" fw={700} mb={4}>출고 창고 *</Text><Select data={fromWarehouseData} value={header.fromwarehousecode || null} disabled placeholder={readOnly ? '' : '재고 선택 시 자동'} /></Box>
-              <Box className={inboundClasses.sharedReceiptField}><Text size="xs" fw={700} mb={4}>입고 창고 *</Text><Select ref={toWarehouseRef} data={toWarehouseData} value={header.towarehousecode || null} disabled={readOnly} searchable
+              <Box className={`${inboundClasses.sharedReceiptField} ${inboundClasses.pointerField}`}><Text size="xs" fw={700} mb={4}>이전일자 *</Text><ErpDateInput type="date" value={header.receptdate} disabled={readOnly} onChange={(event) => updateHeader('receptdate', event.currentTarget.value)} /></Box>
+              <Box className={`${inboundClasses.sharedReceiptField} ${inboundClasses.pointerField}`}><Text size="xs" fw={700} mb={4}>출고 창고 *</Text><Select data={fromWarehouseData} value={header.fromwarehousecode || null} disabled placeholder={readOnly ? '' : '재고 선택 시 자동'} /></Box>
+              <Box className={`${inboundClasses.sharedReceiptField} ${inboundClasses.pointerField}`}><Text size="xs" fw={700} mb={4}>입고 창고 *</Text><Select ref={toWarehouseRef} data={toWarehouseData} value={header.towarehousecode || null} disabled={readOnly} searchable
                 dropdownOpened={toDropdownOpen} onDropdownOpen={() => { if (!suppressToDropdownRef.current) setToDropdownOpen(true); }} onDropdownClose={() => setToDropdownOpen(false)}
                 onChange={(value) => updateHeader('towarehousecode', value)} /></Box>
               <Box className={inboundClasses.sharedReceiptField}><Text size="xs" fw={700} mb={4}>담당자</Text><HeaderTextInput value={header.manager} disabled={readOnly} inputRef={managerInputRef} onCommit={(value) => updateHeader('manager', value)} /></Box>

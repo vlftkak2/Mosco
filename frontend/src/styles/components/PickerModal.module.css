@@ -328,6 +328,10 @@
 .content.saas.flat .table th { border-right: 1px solid var(--dk-ln-eceef3, #eceef3); border-top: 1px solid var(--dk-ln-e6e9ee, #e6e9ee); background: var(--dk-bg-fafbfc, #fafbfc); }
 .content.saas.flat .table td { border-right: 1px solid var(--dk-ln-f0f2f5, #f0f2f5); }
 .content.saas.flat .table th:last-child, .content.saas.flat .table td:last-child { border-right: 0; }
+/* 두 줄 머리 (묶음 제목 → 수량 · 중량): 둘째 줄은 첫 줄 바로 아래에 붙어 함께 고정된다 */
+.content.saas .table thead tr.groupHead th { height: 30px; }
+.content.saas .table thead tr.groupHead th.groupCell { text-align: center; border-right: 1px solid var(--dk-ln-eceef3, #eceef3); }
+.content.saas .table thead tr.subHead th { top: var(--group-head-h, 30px); height: 30px; border-top: 0; }
 /* 행: 모두 흰색 (고른 행 · 담을 수 없는 행도). 고른 행은 체크 · 상태로, 담을 수 없는 행은 흐린 글자 · 빨간 상태로 */
 .content.saas.flat .table tbody tr,
 .content.saas.flat .table tbody tr:nth-child(even),

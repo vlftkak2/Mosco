@@ -8,7 +8,7 @@
 // 서버: backend/services/eapproval/EApproval.py (admin_settings · create_form · update_form · delete_form)
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
-import { Box, Text } from '@mantine/core';
+import { Box, Modal, Text } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import useErpPageRibbon from '../../components/common/useErpPageRibbon';
 import usePageReactivated from '../../components/common/usePageReactivated';
@@ -44,7 +44,7 @@ const QUICK_ADD = [
 // 종류를 '표'로 바꿨는데 열이 없으면 넣어 두는 열
 const DEFAULT_COLUMNS = [{ key: 'c1', label: '항목', type: 'text' }, { key: 'c2', label: '금액', type: 'money' }];
 // 종류 고르기: 무엇을 입력하는 칸인지 같이 보여 준다
-const TYPE_HINTS = { text: '글자 (한 줄)', textarea: '긴글 (여러 줄)', number: '숫자', money: '금액 (원)', date: '날짜', period: '기간 (시작~종료)', select: '선택 (보기 중 하나)', table: '표 (여러 줄)' };
+const TYPE_HINTS = { text: '글자 (한 줄)', textarea: '긴글 (여러 줄)', number: '숫자', money: '금액 (원)', date: '날짜', period: '기간 (시작~끝)', select: '선택 (보기)', table: '표 (여러 줄)' };
 const COLUMN_HINTS = { text: '글자', number: '숫자', money: '금액', date: '날짜', calc: '계산 (A×B)' };
 // 열 key: 화면에서 c1, c2 … 를 붙인다 (계산 열이 key 로 다른 열을 가리킨다)
 const nextColumnKey = (columns) => `c${Math.max(0, ...columns.map((c) => Number(/^c(\d+)$/.exec(c.key || '')?.[1] || 0))) + 1}`;
@@ -55,17 +55,19 @@ const LIST_COLUMNS = [
   { key: 'use', label: '사용', width: 72 },
 ];
 
-// 입력칸 표 열 (머리글 오른쪽 끝을 끌어 너비 조절 · 두 번 누르면 원래대로). 선택 칸의 보기 · 표의 열은 그 칸 바로 아래 줄에서.
+// 입력칸 표 열: 칸 이름은 남는 폭을 모두 쓰고, 나머지는 머리글 오른쪽 끝을 끌어 너비 조절(두 번 누르면 원래대로).
+// 선택 칸의 보기 · 표의 열은 그 칸 바로 아래 줄에서 정한다.
 const FIELD_COLUMNS = [
-  { key: 'no', label: 'No', width: 40, minWidth: 36 },
-  { key: 'label', label: '칸 이름', width: 200, minWidth: 100 },
-  { key: 'type', label: '입력 방식', width: 150, minWidth: 110 },
-  { key: 'required', label: '필수', width: 52, minWidth: 44 },
-  { key: 'tools', label: '', width: 86, minWidth: 80 },
+  { key: 'no', label: 'No', width: 36, minWidth: 32 },
+  { key: 'label', label: '칸 이름', flex: true, minWidth: 96 },
+  { key: 'type', label: '입력 방식', width: 124, minWidth: 100 },
+  { key: 'required', label: '필수', width: 44, minWidth: 40 },
+  { key: 'tools', label: '', width: 76, minWidth: 72 },
 ];
 const field = (patch = {}) => ({ key: '', label: '', type: 'text', required: false, options: [], columns: [], ...patch });
 const toDraft = (form) => ({
   name: form?.formname || '',
+  category: form?.category || '',   // 분류 코드 (비면 화면이 첫 분류로)
   fields: form?.fields?.length ? form.fields.map((f) => field(f)) : [field({ label: '제목', required: true }), field({ label: '내용', type: 'textarea', required: true })],
   template: form?.template || '',
 });
@@ -99,14 +101,22 @@ export default function EApprovalFormManage() {
 
   const forms = useMemo(() => data?.forms || [], [data]);
   const canTemplate = Boolean(data?.can_template);
+  const categories = useMemo(() => data?.categories || [], [data]);   // [{ code, name }] — 분류 관리에서 바꾼다
+  const categoryName = (code) => categories.find((c) => c.code === code)?.name || '';
+  const defaultCategory = categories.find((c) => c.code === 'GEN')?.code || categories[0]?.code || '';
+  const [catEdit, setCatEdit] = useState(null);   // 분류 관리 창: [{ code, name }]
+  const [catSaving, setCatSaving] = useState(false);
   const current = forms.find((f) => f.formcode === selected) || null;
   const customCount = forms.filter((f) => f.custom).length;
   const shown = forms.filter((f) => (filter === 'all' ? true : filter === 'custom' ? f.custom : !f.custom));
-  const editable = adding || Boolean(current?.custom);
+  // 추가 양식: 평소에는 기본 양식처럼 안내 카드, [수정]을 누르면 편집(입력칸 · 미리보기 3칸). 양식 추가는 바로 편집.
+  const [editing, setEditing] = useState(false);
+  const editable = adding || (Boolean(current?.custom) && editing);
 
   const reset = (form, isNew = false) => {
     setSelected(isNew ? '' : form?.formcode || '');
     setAdding(isNew);
+    setEditing(isNew);
     setDraft(isNew || form?.custom ? toDraft(isNew ? null : form) : null);
     setMode('fields');
     setPreviewValues({});
@@ -123,6 +133,7 @@ export default function EApprovalFormManage() {
       const target = result.forms.find((f) => f.formcode === keep) || (keep === null ? result.forms.find((f) => f.custom) || result.forms[0] : null);
       setSelected(target?.formcode || '');
       setAdding(false);
+      setEditing(false);
       setDraft(target?.custom ? toDraft(target) : null);
       setMode('fields');
       setPreviewValues({});
@@ -208,7 +219,7 @@ export default function EApprovalFormManage() {
     if (!canSave || saving) return;
     setSaving(true);
     try {
-      const body = { formname: draft.name.trim(), template: htmlOn ? draft.template : '',
+      const body = { formname: draft.name.trim(), category: draft.category || defaultCategory, template: htmlOn ? draft.template : '',
         fields: draft.fields.filter((f) => f.label.trim()).map((f) => ({ key: f.key || undefined, label: f.label.trim(), type: f.type, required: f.required,
           options: f.type === 'select' ? (f.options || []).filter(Boolean) : undefined,
           columns: f.type === 'table' ? (f.columns || []).filter((c) => c.label.trim()).map((c) => ({ key: c.key || undefined, label: c.label.trim(), type: c.type,
@@ -224,9 +235,45 @@ export default function EApprovalFormManage() {
     } catch (error) {
       notifications.show({ title: '저장할 수 없습니다', message: apiErrorMessage(error, '양식을 저장하지 못했습니다.'), color: 'red' });
     } finally { setSaving(false); }
-  }, [adding, canSave, draft, htmlOn, load, saving, selected]);
+  }, [adding, canSave, defaultCategory, draft, htmlOn, load, saving, selected]);
 
   const canDelete = Boolean(current?.custom && !adding && !current.doc_count);
+  // 기본 양식 분류: 고르면 바로 저장 (입력칸은 그대로)
+  const saveCategory = async (category) => {
+    try {
+      await axios.put(`/api/eapproval/admin/forms/${encodeURIComponent(selected)}/category`, { category }, authConfig());
+      setData((cur) => ({ ...cur, forms: cur.forms.map((f) => (f.formcode === selected ? { ...f, category } : f)) }));
+      notifications.show({ title: '분류 저장', message: `${current?.formname || ''} → ${categoryName(category)}`, color: 'teal' });
+    } catch (error) {
+      notifications.show({ title: '분류를 저장하지 못했습니다', message: apiErrorMessage(error, '분류를 저장하지 못했습니다.'), color: 'red' });
+    }
+  };
+  // 분류 관리: 이름 · 순서 · 추가 · 삭제(쓰는 양식이 있으면 서버가 막는다)
+  const openCategories = () => setCatEdit(categories.map((c) => ({ ...c })));
+  const moveCategory = (index, diff) => setCatEdit((list) => {
+    const target = index + diff;
+    if (target < 0 || target >= list.length) return list;
+    const next = [...list];
+    [next[index], next[target]] = [next[target], next[index]];
+    return next;
+  });
+  const usedBy = (code) => forms.filter((f) => f.category === code).map((f) => f.formname);
+  const saveCategories = async () => {
+    setCatSaving(true);
+    try {
+      await axios.put('/api/eapproval/admin/categories', { items: catEdit.map((c) => ({ code: c.code || undefined, name: c.name.trim() })) }, authConfig());
+      notifications.show({ title: '분류 저장', message: `분류 ${catEdit.length}개를 저장했습니다.`, color: 'teal' });
+      setCatEdit(null);
+      if (dirty) {   // 고치던 양식은 그대로 두고 분류 목록만 새로
+        const { data: result } = await axios.get('/api/eapproval/admin', authConfig());
+        setData((cur) => ({ ...cur, categories: result.categories, forms: result.forms }));
+      } else {
+        await load(adding ? null : selected || null);
+      }
+    } catch (error) {
+      notifications.show({ title: '분류를 저장하지 못했습니다', message: apiErrorMessage(error, '분류를 저장하지 못했습니다.'), color: 'red' });
+    } finally { setCatSaving(false); }
+  };
   const remove = async () => {
     setSaving(true);
     try {
@@ -294,23 +341,40 @@ export default function EApprovalFormManage() {
             </tbody>
           </table>
         </div>
+        {/* 분류: 새 문서 작성 화면에서 양식 카드를 묶는 이름 */}
+        <div className={`${pc.saveBar} ${ea.fmCatBar}`}>
+          <span>분류 <b>{categories.length}</b>개 · {categories.map((c) => c.name).join(' · ')}</span>
+          <button type="button" className={`${pc.btn} ${pc.btnGray} ${pc.btnSmall}`} onClick={openCategories} disabled={!data}>분류 관리</button>
+        </div>
       </section>
 
       {/* 가운데: 선택한 양식 (기본 양식 안내는 내용 크기만큼의 작은 카드) */}
       <section className={`${pc.detailCard} ${!editable && current ? ea.fmCompact : ''}`}>
         {!adding && !current ? <div className={pc.placeholder}>{loading ? '조회 중...' : '왼쪽 목록에서 양식을 선택하세요.'}</div>
           : !editable ? <>
-            {/* 기본 양식: 시스템에 등록된 양식 — 안내 글만 */}
+            {/* 안내 카드: 기본 양식(보기만) · 추가 양식(저장된 모양, [수정]으로 편집) */}
             <div className={`${pc.personHead} ${ea.fmHead}`}>
               <h3>{current.formname}</h3>
             </div>
             <div className={pc.detailScroll}>
               <dl className={ea.fmInfo}>
-                <div><dt>구분</dt><dd>기본 양식 <small>시스템에 처음부터 등록된 양식</small></dd></div>
-                <div><dt>항목</dt><dd>변경 불가 <small>항목 구성이 정해져 있습니다</small></dd></div>
+                <div><dt>구분</dt><dd>{current.custom ? <>추가 양식 <small>회사에서 만든 양식</small></> : <>기본 양식 <small>시스템에 처음부터 등록된 양식</small></>}</dd></div>
+                <div><dt>분류</dt><dd>
+                  <select className={`${pc.input} ${ea.fmCategory}`} value={current.category || defaultCategory} aria-label="분류" onChange={(e) => { void saveCategory(e.currentTarget.value); }}>
+                    {categories.map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}
+                  </select><small>새 문서 작성 화면에서 이 분류로 묶여 보입니다 · 고르면 바로 저장</small></dd></div>
+                {current.custom
+                  ? <div><dt>입력칸</dt><dd>{(current.fields || []).map((f) => f.label).join(' · ') || '-'} <small>{(current.fields || []).length}개{current.template ? ' · HTML 서식 사용' : ''}</small></dd></div>
+                  : <div><dt>항목</dt><dd>변경 불가 <small>항목 구성이 정해져 있습니다</small></dd></div>}
                 <div><dt>사용 · 결재선</dt><dd>결재설정에서 정합니다</dd></div>
               </dl>
-              <p className={ea.fmInfoFoot}>다른 입력칸이 필요하면 왼쪽 위 [양식 추가]로 새 양식을 만드세요.</p>
+              {current.custom
+                ? <div className={ea.fmInfoActions}>
+                  <button type="button" className={`${pc.btn} ${pc.btnGray}`} onClick={() => setDeleteOpen(true)} disabled={saving || !canDelete}
+                    title={current.doc_count ? '이 양식으로 작성한 문서가 있어 지울 수 없습니다. 결재설정에서 사용을 끄세요.' : undefined}>삭제</button>
+                  <button type="button" className={`${pc.btn} ${pc.btnRed}`} onClick={() => { setDraft(toDraft(current)); setMode('fields'); setPreviewValues({}); setDirty(false); setEditing(true); }}>수정</button>
+                </div>
+                : <p className={ea.fmInfoFoot}>다른 입력칸이 필요하면 왼쪽 위 [양식 추가]로 새 양식을 만드세요.</p>}
             </div>
           </> : <>
             <div className={`${pc.personHead} ${ea.fmHead}`}>
@@ -327,13 +391,18 @@ export default function EApprovalFormManage() {
                   <label className={pc.grow}><span>양식 이름</span>
                     <input className={pc.input} value={draft.name} maxLength={100} placeholder="예: 구매요청서" aria-label="양식 이름" autoFocus={adding}
                       onChange={(e) => patch({ name: e.currentTarget.value })} /></label>
+                  <label><span>분류</span>
+                    <select className={`${pc.input} ${ea.fmCategory}`} value={draft.category || defaultCategory} aria-label="분류" onChange={(e) => patch({ category: e.currentTarget.value })}>
+                      {categories.map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}
+                    </select></label>
                 </div>
 
                 <div className={pc.itemHead}><h4>입력칸</h4><span>{draft.fields.length}개</span></div>
-                <p className={ea.fmGuide}>직원이 문서를 쓸 때 채우는 칸입니다. 위에서부터 차례로 보입니다. <em>예) 제목 · 글자 (한 줄), 내용 · 긴글 (여러 줄)</em></p>
-                <div className={ea.fmGridWrap}><table className={`${pc.grid} ${pc.editGrid} ${ea.fmGrid}`} style={{ width: `max(100%, ${fieldCols.tableWidth}px)` }}>
-                  <colgroup>{FIELD_COLUMNS.map((c) => <col key={c.key} data-column-key={c.key} style={{ width: fieldCols.widthOf(c) }} />)}</colgroup>
-                  <thead><tr>{FIELD_COLUMNS.map((c) => <th key={c.key} className={pickerClasses.resizableHead}>{c.label}{c.key !== 'tools' && <ColumnResizeHandle column={c} columns={fieldCols} />}</th>)}</tr></thead>
+                <div className={ea.fmGridWrap}><table className={`${pc.grid} ${pc.editGrid} ${ea.fmGrid}`}
+                  style={{ width: '100%', minWidth: FIELD_COLUMNS.reduce((sum, c) => sum + (c.flex ? c.minWidth : fieldCols.widthOf(c)), 0) }}>
+                  <colgroup>{FIELD_COLUMNS.map((c) => <col key={c.key} data-column-key={c.key} style={c.flex ? undefined : { width: fieldCols.widthOf(c) }} />)}</colgroup>
+                  <thead><tr>{FIELD_COLUMNS.map((c) => <th key={c.key} className={c.flex || c.key === 'tools' ? '' : pickerClasses.resizableHead}>{c.label}
+                    {!c.flex && c.key !== 'tools' && <ColumnResizeHandle column={c} columns={fieldCols} />}</th>)}</tr></thead>
                   <tbody>
                     {draft.fields.map((item, index) => [<tr key={item.key || `n${index}`}>
                       <td className={pc.center}>{index + 1}</td>
@@ -368,7 +437,7 @@ export default function EApprovalFormManage() {
                       <td colSpan={4}>
                         <div className={ea.fmColBox}>
                           <div className={ea.fmColTitle}><b>{item.label.trim() || '표'}</b> 의 열 <span>{item.columns.length}개 · 작성자가 줄을 늘려 입력합니다</span></div>
-                          <div className={`${ea.fmColLine} ${ea.fmColHead}`}><span>열 이름</span><span>입력 방식</span><span>계산식</span><span /></div>
+                          <div className={`${ea.fmColLine} ${ea.fmColHead}`}><span>열 이름</span><span>입력 방식</span><span /></div>
                           {item.columns.map((column, ci) => {
                             const nums = numericColumns(item.columns).filter((c) => c.key && c.key !== column.key);
                             return <div key={column.key || `c${ci}`} className={ea.fmColLine}>
@@ -377,17 +446,18 @@ export default function EApprovalFormManage() {
                               <select className={pc.input} value={column.type} aria-label={`${item.label} ${ci + 1}번 열 입력 방식`} onChange={(e) => setColumn(index, ci, { type: e.currentTarget.value })}>
                                 {Object.keys(COLUMN_TYPE_LABELS).map((value) => <option key={value} value={value}>{COLUMN_HINTS[value] || COLUMN_TYPE_LABELS[value]}</option>)}
                               </select>
-                              {/* 계산 열만: 곱할 두 열 (예: 수량 × 단가) */}
-                              {column.type === 'calc' ? <div className={ea.fmFormula}>
+                              <button type="button" className={ea.fmColDel} aria-label="열 빼기" title="열 빼기" disabled={item.columns.length === 1}
+                                onClick={() => removeColumn(index, ci)}>×</button>
+                              {/* 계산 열만: 바로 아래 줄에 곱할 두 열 (예: = 수량 × 단가) */}
+                              {column.type === 'calc' && <div className={ea.fmFormula}>
+                                <em>= </em>
                                 {[0, 1].map((pos) => [pos === 1 && <em key="x">×</em>,
                                   <select key={pos} className={`${pc.input} ${column.of?.[pos] ? '' : ea.fmCalcEmpty}`} value={column.of?.[pos] || ''} aria-label={`${column.label} 계산 ${pos + 1}번째 열`}
                                     onChange={(e) => setCalcOf(index, ci, pos, e.currentTarget.value)}>
                                     <option value="">열 선택</option>
                                     {nums.map((c) => <option key={c.key} value={c.key}>{c.label || '이름 없음'}</option>)}
                                   </select>])}
-                              </div> : <span className={ea.fmNoFormula}>-</span>}
-                              <button type="button" className={ea.fmColDel} aria-label="열 빼기" title="열 빼기" disabled={item.columns.length === 1}
-                                onClick={() => removeColumn(index, ci)}>×</button>
+                              </div>}
                             </div>;
                           })}
                           {item.columns.length < 10 && <button type="button" className={ea.fmColAdd} onClick={() => addColumn(index)}>+ 열 추가</button>}
@@ -418,11 +488,10 @@ export default function EApprovalFormManage() {
             </div>
 
             <div className={pc.saveBar}>
-              {!adding && <button type="button" className={`${pc.btn} ${pc.btnGray}`} onClick={() => setDeleteOpen(true)} disabled={saving || !canDelete}
-                title={current?.doc_count ? '이 양식으로 작성한 문서가 있어 지울 수 없습니다. 결재설정에서 사용을 끄세요.' : undefined}>삭제</button>}
-              {current?.doc_count > 0 && <span className={pc.equation}>작성된 문서는 작성 당시 모양 그대로 보입니다.</span>}
               <div className={pc.saveActions}>
-                {(adding || dirty) && <button type="button" className={`${pc.btn} ${pc.btnGray}`} onClick={cancel} disabled={saving}>취소</button>}
+                {(adding || dirty || editing) && <button type="button" className={`${pc.btn} ${pc.btnGray}`} onClick={cancel} disabled={saving}>취소</button>}
+                {!adding && <button type="button" className={`${pc.btn} ${pc.btnGray}`} onClick={() => setDeleteOpen(true)} disabled={saving || !canDelete}
+                  title={current?.doc_count ? '이 양식으로 작성한 문서가 있어 지울 수 없습니다. 결재설정에서 사용을 끄세요.' : undefined}>삭제</button>}
                 <button type="button" className={`${pc.btn} ${pc.btnRed}`} onClick={save} disabled={saving || !canSave || (!dirty && !adding)}>{adding ? '추가' : '저장'}</button>
               </div>
             </div>
@@ -436,6 +505,36 @@ export default function EApprovalFormManage() {
       </section>}
     </div>
 
+    {/* 분류 관리 창 */}
+    <Modal opened={Boolean(catEdit)} onClose={() => { if (!catSaving) setCatEdit(null); }} centered size={440} radius={8} padding={0} withCloseButton={false}
+      overlayProps={{ backgroundOpacity: 0.3 }}>
+      {catEdit && <div className={ea.catBox}>
+        <div className={ea.catHead}><h3>분류 관리</h3><span>새 문서 작성 화면에서 양식을 이 분류로 묶어 보여 줍니다</span></div>
+        <div className={ea.catList}>
+          {catEdit.map((c, index) => {
+            const used = c.code ? usedBy(c.code) : [];
+            return <div key={c.code || `new${index}`} className={ea.catRow}>
+              <span className={ea.catNo}>{index + 1}</span>
+              <input className={pc.input} value={c.name} maxLength={20} placeholder="분류 이름" aria-label={`${index + 1}번 분류 이름`} autoFocus={!c.code && index === catEdit.length - 1}
+                onChange={(e) => { const name = e.currentTarget.value; setCatEdit((list) => list.map((x, i) => (i === index ? { ...x, name } : x))); }} />
+              <span className={ea.catUsed} title={used.join(', ')}>{used.length ? `양식 ${used.length}` : ''}</span>
+              <div className={ea.fmTools}>
+                <button type="button" onClick={() => moveCategory(index, -1)} disabled={index === 0} aria-label="위로" title="위로">↑</button>
+                <button type="button" onClick={() => moveCategory(index, 1)} disabled={index === catEdit.length - 1} aria-label="아래로" title="아래로">↓</button>
+                <button type="button" onClick={() => setCatEdit((list) => list.filter((_, i) => i !== index))} disabled={catEdit.length === 1 || used.length > 0}
+                  aria-label="빼기" title={used.length ? `쓰는 양식이 있어 뺄 수 없습니다: ${used.join(', ')}` : '빼기'}>×</button>
+              </div>
+            </div>;
+          })}
+        </div>
+        {catEdit.length < 20 && <button type="button" className={ea.fmColAdd} onClick={() => setCatEdit((list) => [...list, { code: '', name: '' }])}>+ 분류 추가</button>}
+        <p className={ea.catHint}>양식이 쓰고 있는 분류는 뺄 수 없습니다. 양식의 분류를 먼저 바꿔 주세요.</p>
+        <div className={ea.catFoot}>
+          <button type="button" className={`${pc.btn} ${pc.btnGray}`} onClick={() => setCatEdit(null)} disabled={catSaving}>취소</button>
+          <button type="button" className={`${pc.btn} ${pc.btnRed}`} onClick={saveCategories} disabled={catSaving || catEdit.some((c) => !c.name.trim())}>저장</button>
+        </div>
+      </div>}
+    </Modal>
     <ConfirmDeleteModal opened={deleteOpen} onClose={() => setDeleteOpen(false)} onConfirm={remove} loading={saving}
       title="양식을 지울까요?" target={current?.formname} message="결재선도 함께 지워지며" />
     <ConfirmDeleteModal opened={Boolean(ask)} onClose={() => setAsk(null)}

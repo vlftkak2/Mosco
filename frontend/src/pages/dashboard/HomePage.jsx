@@ -3,17 +3,17 @@
 //   매출 · 매출이익 · 월별 추이 = 매출이익 현황, 미수금 = 거래처 잔액 현황, 매입 = 매입 전표 공급가액,
 //   장기재고 = 현재고의 입고일 · 기초재고일부터 오늘까지 경과일.
 // 매출이익 · 미수금은 그 메뉴 권한이 있는 사용자에게만 보인다.
-import { Suspense, lazy, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
-import { Loader, Paper, Text, TextInput } from '@mantine/core';
+import { Loader } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import {
   IconBox, IconChartBar, IconChevronRight, IconCloud, IconCloudFog,
-  IconCloudRain, IconCloudStorm, IconCoins, IconDroplet, IconExternalLink, IconNews, IconSearch, IconShoppingCart, IconSnowflake,
-  IconSun, IconSunHigh, IconTrendingUp, IconUmbrella,
+  IconCloudRain, IconCloudStorm, IconCoins, IconExternalLink, IconNews, IconSearch, IconShoppingCart, IconSnowflake,
+  IconSun, IconSunHigh, IconTrendingUp,
 } from '@tabler/icons-react';
-import { CustomerPicker, DashboardHeader, KPI_PALETTE, KpiCard, KpiGrid, PeriodFilter, PillNote, TrendPill, useCustomerPicker } from '../../components/common/DashboardKit';
+import { CustomerPicker, DashboardHeader, KpiCard, KpiGrid, PeriodFilter, PillNote, TrendPill, useCustomerPicker } from '../../components/common/DashboardKit';
 import useErpPageRibbon from '../../components/common/useErpPageRibbon';
 import usePageReactivated from '../../components/common/usePageReactivated';
 import { MenuAccessContext } from '../../components/layout/MainLayout';
@@ -22,13 +22,13 @@ import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import searchClasses from '../../styles/pages/InboundSearch.module.css';
 import classes from '../../styles/pages/HomeDashboard.module.css';
 import { apiErrorMessage } from '../../utils/apiError';
+import HomeMonthlyChart from './HomeMonthlyChart';
 
-// 검증된 범주 팔레트 (순서 고정) · 장기재고는 파랑 한 가지 색의 밝음→어두움 (오래될수록 진하게)
-const KPI_COLOR = { sales: KPI_PALETTE.blue, purchase: KPI_PALETTE.orange, profit: KPI_PALETTE.green, recv: KPI_PALETTE.amber, stock: KPI_PALETTE.slate };
-const COST_COLOR = { past: '#dbe3ee', current: '#9fb1c8' };
-const PROFIT_COLOR = { past: '#a9e0c9', current: '#1baf7a' };
-const SALES_COLOR = { past: '#bcd6f3', current: '#2a78d6' };
-const AGING_COLORS = { m3: 'var(--dk-chart-cfe1f7, #cfe1f7)', m6: 'var(--dk-chart-9cc2ee, #9cc2ee)', m9: '#5f9be0', y1: '#2a78d6', over1: '#1a4f94', unknown: 'var(--dk-chart-c3cad4, #c3cad4)' };   // var: 다크일 때 어두운 같은 계열 (darkCharts.css)
+// 요약 카드 색 (요약 카드는 공통 부품 그대로) · 차트 · 장기재고 색은 HomeDashboard.module.css 변수 (라이트 / 다크)
+// 카드별 색 (매출 파랑 · 매입 초록 · 매출이익 남색 · 미수금 빨강 · 현재고 주황) — 값은 HomeDashboard.module.css 의 --hd-k-* (라이트 / 다크)
+const cardPalette = (name) => ({ color: `var(--hd-k-${name})`, tint: `var(--hd-k-${name}-bg)`, soft: `var(--hd-k-${name}-bg)` });
+const KPI_COLOR = { sales: cardPalette('blue'), purchase: cardPalette('green'), profit: cardPalette('indigo'), recv: cardPalette('red'), stock: cardPalette('amber') };
+const AGING_TONE = { m3: 'age1', m6: 'age2', m9: 'age3', y1: 'age4', over1: 'ageHot', unknown: 'ageUnknown' };
 
 const pad = (value) => String(value).padStart(2, '0');
 const toDate = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
@@ -55,50 +55,83 @@ const specNum = (value) => (toNumber(value) > 0 ? toNumber(value).toLocaleString
 
 // 전월 같은 기간 대비 알약 (공통 부품) · unit '%p' 이면 마진율처럼 %p 차이
 const Trend = ({ unit = '%', ...props }) => (unit === '%p'
-  ? <TrendPill {...props} mode="point" note="" emptyText="전월 실적 없음" />
-  : <TrendPill {...props} mode="rate" note="" emptyText="전월 실적 없음" />);
+  ? <TrendPill {...props} colored mode="point" note="" emptyText="전월 실적 없음" />
+  : <TrendPill {...props} colored mode="rate" note="" emptyText="전월 실적 없음" />);
 const Kpi = ({ tone, ...props }) => <KpiCard palette={KPI_COLOR[tone]} {...props} />;
 
-function Panel({ title, sub, action, children, className = '' }) {
-  return <Paper className={`${classes.panel} ${className}`} withBorder>
-    <div className={classes.panelHead}>
-      <div className={classes.panelTitleWrap}><Text className={classes.panelTitle}>{title}</Text>{sub && <Text className={classes.panelSub}>{sub}</Text>}</div>
-      {action}
+// 카드: 제목(또는 탭) · 오른쪽 동작 · 본문
+function Card({ title, sub, head, action, children, className = '' }) {
+  return <section className={`${classes.card} ${className}`}>
+    <div className={classes.cardHead}>
+      {head || <div className={classes.cardTitleWrap}><div className={classes.cardTitle}>{title}</div>{sub && <div className={classes.cardSub}>{sub}</div>}</div>}
+      {action && <div className={classes.cardAction}>{action}</div>}
     </div>
-    <div className={classes.panelBody}>{children}</div>
-  </Paper>;
+    {children}
+  </section>;
 }
 const Empty = ({ loading, text = '데이터가 없습니다.' }) => <div className={classes.empty}>{loading ? <Loader size="sm" color="red" /> : text}</div>;
 const MoreLink = ({ onClick, children = '전체보기' }) => (onClick
   ? <button type="button" className={classes.moreLink} onClick={onClick}>{children}<IconChevronRight size={13} /></button> : null);
-
-// 월별 매출 차트: recharts 가 커서 따로 받는다. 화면 코드와 동시에 받기 시작하고, 받기 전에는 그 칸만 불러오는 중으로 보인다
-const loadMonthlyChart = () => import('./HomeMonthlyChart');
-void loadMonthlyChart().catch(() => {});
-const HomeMonthlyChart = lazy(loadMonthlyChart);
-
 // 최근 매입 / 매출 전표 (전표 한 장 = 한 줄)
-function RecentTable({ title, rows, kind, onMore, loading }) {
-  return <Panel title={title} action={<MoreLink onClick={onMore} />} className={classes.tablePanel}>
-    {rows.length ? <div className={classes.tableScroll}>
-      <table className={classes.table}>
-        <thead><tr><th>일자</th><th>거래처</th><th>품명</th><th className={classes.num}>두께</th><th className={classes.num}>폭</th><th className={classes.num}>길이</th><th className={classes.num}>중량(kg)</th><th className={classes.num}>{kind === 'in' ? '매입' : '매출'}금액</th></tr></thead>
-        <tbody>{rows.map((row) => <tr key={row.receiptno} title={row.is_return ? `${row.receiptno} (${kind === 'in' ? '매입' : '매출'}반품)` : row.receiptno}>
-          <td className={classes.dateCell}>{shortDate(row.receptdate)}</td>
-          <td className={classes.nameCell}>{row.customname || '-'}</td>
-          <td className={classes.itemCell}>{row.is_return && <span className={classes.returnTag}>반품</span>}{row.itemname || '-'}{row.line_count > 1 && <span className={classes.more}> 외 {row.line_count - 1}건</span>}</td>
-          <td className={classes.num}>{specNum(row.thickness)}</td>
-          <td className={classes.num}>{specNum(row.width)}</td>
-          <td className={classes.num}>{specNum(row.length)}</td>
-          <td className={classes.num}>{kgText(row.weight)}</td>
-          <td className={`${classes.num} ${classes.strong}`}>{toNumber(row.amount).toLocaleString('ko-KR')}</td>
-        </tr>)}</tbody>
-      </table>
-    </div> : <Empty loading={loading} text="조회기간에 전표가 없습니다." />}
-  </Panel>;
+function RecentTable({ rows, kind, loading }) {
+  if (!rows.length) return <Empty loading={loading} text="조회기간에 전표가 없습니다." />;
+  return <div className={classes.tableScroll}>
+    <table className={classes.table}>
+      <colgroup><col style={{ width: 58 }} /><col style={{ width: '20%' }} /><col /><col style={{ width: 44 }} /><col style={{ width: 60 }} /><col style={{ width: 60 }} /><col style={{ width: 68 }} /><col style={{ width: 100 }} /></colgroup>
+      <thead><tr><th>일자</th><th>거래처</th><th>품명</th><th className={classes.num}>두께</th><th className={classes.num}>폭</th><th className={classes.num}>길이</th><th className={classes.num}>중량(kg)</th><th className={classes.num}>{kind === 'in' ? '매입' : '매출'}금액</th></tr></thead>
+      <tbody>{rows.map((row) => <tr key={row.receiptno} title={row.is_return ? `${row.receiptno} (${kind === 'in' ? '매입' : '매출'}반품)` : row.receiptno}>
+        <td className={classes.dim}>{shortDate(row.receptdate)}</td>
+        <td className={classes.strong} title={row.customname || ''}>{row.customname || '-'}</td>
+        <td title={row.itemname || ''}>{row.is_return && <span className={classes.returnTag}>반품</span>}{row.itemname || '-'}{row.line_count > 1 && <span className={classes.more}>외 {row.line_count - 1}건</span>}</td>
+        <td className={classes.num}>{specNum(row.thickness)}</td>
+        <td className={classes.num}>{specNum(row.width)}</td>
+        <td className={classes.num}>{specNum(row.length)}</td>
+        <td className={classes.num}>{kgText(row.weight)}</td>
+        <td className={`${classes.num} ${classes.strong}`}>{toNumber(row.amount).toLocaleString('ko-KR')}</td>
+      </tr>)}</tbody>
+    </table>
+  </div>;
 }
 
-// 장기재고: 경과 기간별 비율 막대 + 구간별 중량 · 금액
+// 최근 매입 / 최근 매출 카드 (검색은 이 카드 안에서만 · 거래처 · 품명 · 두께 · 폭 · 길이 · 전표번호)
+const TradeCard = memo(function TradeCard({ title, kind, rows, loading, onMore }) {
+  const [keyword, setKeyword] = useState('');
+  const query = useDeferredValue(keyword.trim().toLocaleLowerCase());   // 입력칸은 바로, 표는 한 박자 뒤 (빠르게 쳐도 끊기지 않게)
+  const shown = useMemo(() => (query
+    ? (rows || []).filter((row) => [row.receiptno, row.customname, row.itemname, row.thickness, row.width, row.length].some((value) => String(value || '').toLocaleLowerCase().includes(query)))
+    : (rows || [])), [rows, query]);
+  return <Card title={title} action={<>
+    <label className={classes.search}><IconSearch size={14} />
+      <input placeholder="거래처, 품명, 두께-폭-길이, 전표번호 검색" value={keyword} onChange={(event) => setKeyword(event.currentTarget.value)} aria-label={`${title} 검색`} />
+    </label>
+    <MoreLink onClick={onMore} />
+  </>}>
+    {shown.length || !query ? <RecentTable kind={kind} rows={shown} loading={loading} /> : <Empty text="검색 결과가 없습니다." />}
+  </Card>;
+});
+
+// 오래된 재고 (1년 넘은 재고 · 오래된 순)
+function OldStockTable({ rows, loading }) {
+  if (!rows?.length) return <Empty loading={loading} text="1년 넘은 재고가 없습니다." />;
+  return <div className={classes.tableScroll}>
+    <table className={classes.table}>
+      <colgroup><col style={{ width: 138 }} /><col style={{ width: 50 }} /><col /><col style={{ width: 44 }} /><col style={{ width: 56 }} /><col style={{ width: 56 }} /><col style={{ width: 76 }} /><col style={{ width: 76 }} /></colgroup>
+      <thead><tr><th>입고일</th><th className={classes.num}>경과</th><th>품명</th><th className={classes.num}>두께</th><th className={classes.num}>폭</th><th className={classes.num}>길이</th><th>창고</th><th className={classes.num}>중량(kg)</th></tr></thead>
+      <tbody>{rows.map((row, index) => <tr key={index}>
+        <td className={classes.dim}>{dateText(row.agedate)}{row.kind === 'OPENING' && <span className={classes.kindTag}>기초</span>}</td>
+        <td className={`${classes.num} ${classes.strong} ${row.days >= 1096 ? classes.oldText : ''}`}>{ageText(row.days)}</td>
+        <td title={row.itemname || ''}>{row.itemname || '-'}</td>
+        <td className={classes.num}>{specNum(row.thickness)}</td>
+        <td className={classes.num}>{specNum(row.width)}</td>
+        <td className={classes.num}>{specNum(row.length)}</td>
+        <td className={classes.dim}>{row.warehousecodename || '-'}</td>
+        <td className={`${classes.num} ${classes.strong}`}>{kgText(row.weight)}</td>
+      </tr>)}</tbody>
+    </table>
+  </div>;
+}
+
+// 장기재고: 경과 기간별 비율 막대 + 구간별 중량 · 비율 · 금액
 function StockAging({ stock }) {
   const total = toNumber(stock.total_weight);
   if (!total) return <Empty text="남은 재고가 없습니다." />;
@@ -111,15 +144,14 @@ function StockAging({ stock }) {
     <div className={classes.agingBar} role="img" aria-label="재고 경과 기간 비율">
       {parts.map((row) => {
         const share = (toNumber(row.weight) / total) * 100;
-        return <div key={row.key} className={classes.agingPart} style={{ flexGrow: share, background: AGING_COLORS[row.key] }} title={`${row.label} ${kgWeight(row.weight)} (${share.toFixed(1)}%)`}>
-          {share >= 9 && <span className={['m3', 'm6', 'unknown'].includes(row.key) ? classes.agingTextDark : classes.agingText}>{share.toFixed(0)}%</span>}
+        return <div key={row.key} className={`${classes.agingPart} ${classes[AGING_TONE[row.key]] || ''}`} style={{ flexGrow: share }} title={`${row.label} ${kgWeight(row.weight)} (${share.toFixed(1)}%)`}>
+          {share >= 10 && `${share.toFixed(0)}%`}
         </div>;
       })}
     </div>
     <div className={classes.agingLegend}>
-      {stock.buckets.map((row) => <div key={row.key} className={classes.agingRow}>
-        <span className={classes.swatch} style={{ background: AGING_COLORS[row.key] }} />
-        <span className={classes.agingName}>{row.label}</span>
+      {stock.buckets.map((row) => <div key={row.key} className={`${classes.agingRow} ${row.key === 'over1' ? classes.agingHotRow : ''}`}>
+        <span className={classes.agingName}><i className={`${classes.agingDot} ${classes[AGING_TONE[row.key]] || ''}`} />{row.label}</span>
         <span className={classes.agingWeight}>{kgWeight(row.weight)}</span>
         <span className={classes.agingPct}>{((toNumber(row.weight) / total) * 100).toFixed(1)}%</span>
         <span className={classes.agingAmount}>{compact(row.amount)}원</span>
@@ -143,7 +175,7 @@ function Clock() {
   </div>;
 }
 
-const WEATHER_ICON_PROPS = { size: 34, stroke: 1.6, className: classes.weatherIcon };
+const WEATHER_ICON_PROPS = { size: 30, stroke: 2, className: classes.weatherIcon };
 const weatherIcon = (condition = '') => {
   if (condition.includes('뇌우')) return <IconCloudStorm {...WEATHER_ICON_PROPS} />;
   if (condition.includes('눈')) return <IconSnowflake {...WEATHER_ICON_PROPS} />;
@@ -181,27 +213,19 @@ function TodayPanel() {
 
   const weather = today?.weather;
   const news = (today?.news || []).slice(0, 5);
-  return <Paper className={`${classes.panel} ${classes.todayPanel}`} withBorder>
+  return <section className={`${classes.card} ${classes.todayCard}`}>
     <div className={classes.todayTop}>
       <Clock />
       <div className={classes.weather}>
         {weather ? <>
-          <div className={classes.weatherMain}>
-            {weatherIcon(weather.condition)}
-            <span className={classes.weatherTemp}>{weather.temperature}°</span>
-          </div>
+          <div className={classes.weatherMain}>{weatherIcon(weather.condition)}<span>{weather.temperature}°</span></div>
           <span className={classes.weatherCondition}>{weather.location} · {weather.condition}</span>
-          <span className={classes.weatherRange}>최고 <b className={classes.high}>{weather.todayHigh}°</b> · 최저 <b className={classes.low}>{weather.todayLow}°</b></span>
-          <span className={classes.weatherMeta}>
-            <span title="강수확률"><IconUmbrella size={12} />{weather.rainProbability ?? 0}%</span>
-            <span title="습도"><IconDroplet size={12} />{weather.humidity ?? '–'}%</span>
-          </span>
-        </> : <span className={classes.weatherEmpty}>{failed || today ? '날씨 정보를 불러오지 못했습니다' : '날씨 불러오는 중…'}</span>}
+          <span className={classes.weatherMeta}>최고 <b className={classes.high}>{weather.todayHigh}°</b> · 최저 <b className={classes.low}>{weather.todayLow}°</b><br />
+            강수 {weather.rainProbability ?? 0}% · 습도 {weather.humidity ?? '–'}%</span>
+        </> : <span className={classes.weatherMeta}>{failed || today ? '날씨 정보를 불러오지 못했습니다' : '날씨 불러오는 중…'}</span>}
       </div>
     </div>
-    <div className={classes.newsHead}>
-      <span className={classes.newsTitle}><IconNews size={16} stroke={1.9} />철강 이슈</span>
-    </div>
+    <div className={classes.newsHead}><IconNews size={16} stroke={2} />철강 이슈</div>
     <div className={classes.newsList}>
       {news.length ? news.map((item, index) => <a key={item.url} className={classes.newsItem} href={item.url} target="_blank" rel="noopener noreferrer">
         <span className={classes.newsRank}>{index + 1}</span>
@@ -209,10 +233,10 @@ function TodayPanel() {
           <span className={classes.newsText}>{item.title}</span>
           <span className={classes.newsMeta}>{item.source}{item.published_at ? ` · ${agoText(item.published_at)}` : ''}</span>
         </span>
-        <IconExternalLink size={13} className={classes.newsLink} />
+        <IconExternalLink size={14} className={classes.newsLink} />
       </a>) : <div className={classes.newsEmpty}>{today || failed ? '지금은 철강 기사를 불러올 수 없습니다.' : <Loader size="sm" color="red" />}</div>}
     </div>
-  </Paper>;
+  </section>;
 }
 
 export default function HomePage() {
@@ -225,7 +249,6 @@ export default function HomePage() {
   const [period, setPeriod] = useState(thisMonth);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [keyword, setKeyword] = useState('');
   const requestId = useRef(0);
   const picker = useCustomerPicker('/api/dashboard/customers');
 
@@ -286,13 +309,8 @@ export default function HomePage() {
     };
   }), [sales, profit]);
 
-  const filterRows = useCallback((rows) => {
-    const query = keyword.trim().toLocaleLowerCase();
-    if (!query) return rows || [];
-    return (rows || []).filter((row) => [row.receiptno, row.customname, row.itemname, row.thickness, row.width, row.length].some((value) => String(value || '').toLocaleLowerCase().includes(query)));
-  }, [keyword]);
-  const recentIn = useMemo(() => filterRows(data?.recent_inbound), [data, filterRows]);
-  const recentOut = useMemo(() => filterRows(data?.recent_outbound), [data, filterRows]);
+  const moreInbound = useMemo(() => go('INBOUND_SEARCH', '/InboundSearchPage'), [go]);
+  const moreOutbound = useMemo(() => go('OUTBOUND_SEARCH', '/OutboundSearchPage'), [go]);
 
   // 카드 마우스 올림: 숫자 구성 (각 메뉴와 같은 기준)
   const breakdowns = {};
@@ -350,11 +368,11 @@ export default function HomePage() {
       onClick: go('GROSS_PROFIT_DASHBOARD', '/GrossProfitDashboard') });
     if (balance) kpis.push({ key: 'recv', tone: 'recv', icon: IconCoins, label: '미수금', basis: '오늘 기준', value: Math.round(toNumber(balance.receivable)).toLocaleString('ko-KR'),
       trend: <PillNote>거래처 {balance.receivable_customers}곳</PillNote>,
-      stats: [{ label: '30일 넘은 미수금', value: toNumber(balance.late) > 0 ? `${compact(balance.late)}원` : '없음', warn: toNumber(balance.late) > 0 }, { label: '미지급금', value: `${compact(balance.payable)}원` }],
+      stats: [{ label: '30일 넘은 미수금', value: toNumber(balance.late) > 0 ? `${compact(balance.late)}원` : '없음', warn: toNumber(balance.late) > 0, cardColor: true }, { label: '미지급금', value: `${compact(balance.payable)}원` }],
       onClick: go('CUSTOMER_BALANCE_DASHBOARD', '/CustomerBalanceDashboard') });
     kpis.push({ key: 'stock', tone: 'stock', icon: IconBox, label: '현재고', basis: period.customer ? '오늘 기준 · 이 거래처 매입분' : '오늘 기준', value: toNumber(stock.total_weight).toLocaleString('ko-KR', { maximumFractionDigits: 1 }), unit: 'kg',
       trend: <PillNote>재고금액 {compact(stock.total_amount)}원</PillNote>,
-      stats: [{ label: '1년 넘은 재고', value: kgWeight(stock.long_weight), warn: toNumber(stock.long_weight) > 0 }, { label: '장기재고 비중', value: toNumber(stock.total_weight) ? `${((toNumber(stock.long_weight) / toNumber(stock.total_weight)) * 100).toFixed(1)}%` : '–' }],
+      stats: [{ label: '1년 넘은 재고', value: kgWeight(stock.long_weight), warn: toNumber(stock.long_weight) > 0, cardColor: true }, { label: '장기재고 비중', value: toNumber(stock.total_weight) ? `${((toNumber(stock.long_weight) / toNumber(stock.total_weight)) * 100).toFixed(1)}%` : '–' }],
       onClick: go('STOCK_CURRENT', '/CurrentStockPage') });
   }
 
@@ -368,59 +386,37 @@ export default function HomePage() {
       </DashboardHeader>
 
       <div className={classes.scroll}>
-        {data ? <KpiGrid count={kpis.length}>
+        {data ? <KpiGrid count={kpis.length} flat>
           {kpis.map(({ key, ...kpi }) => <Kpi key={key} breakdown={breakdowns[key]} {...kpi} />)}
         </KpiGrid> : <Empty loading={loading} />}
 
         <div className={classes.row2_1}>
-          <Panel title={profit ? '월별 매출 · 매출이익' : '월별 매출'} sub="최근 12개월" className={classes.chartPanel}
+          <Card title={profit ? '월별 판매중량 · 매출이익' : '월별 판매중량 · 매출'} sub={`최근 12개월 · 눈금 ${profit ? '매출이익' : '매출'} 기준`} className={classes.chartCard}
             action={<MoreLink onClick={go('GROSS_PROFIT_DASHBOARD', '/GrossProfitDashboard')}>매출이익요약</MoreLink>}>
             {data ? <>
-              <div className={classes.monthLegend}>
-                {profit ? <>
-                  <span><i className={classes.swatch} style={{ background: PROFIT_COLOR.current }} />매출이익</span>
-                  <span><i className={classes.swatch} style={{ background: COST_COLOR.current }} />비용</span>
-                </> : <span><i className={classes.swatch} style={{ background: SALES_COLOR.current }} />매출</span>}
+              <div className={classes.chartLegend}>
+                <span><i className={classes.keyWeight} />판매중량</span>
+                <span><i className={classes.keyAmount} />{profit ? '매출이익' : '매출'}</span>
+                <span><i className={classes.keyAmountCurrent} />당월</span>
               </div>
-              <Suspense fallback={<Empty loading />}>
-                <HomeMonthlyChart data={monthly} showProfit={Boolean(profit)} compact={compact} won={won} kgWeight={kgWeight} pctText={pctText} />
-              </Suspense>
+              <HomeMonthlyChart data={monthly} showProfit={Boolean(profit)} compact={compact} won={won} kgWeight={kgWeight} pctText={pctText} />
             </> : <Empty loading={loading} />}
-          </Panel>
+          </Card>
           <TodayPanel />
         </div>
 
-        <div className={classes.tableHead}>
-          <Text className={classes.sectionTitle}>최근 매입 · 매출 전표</Text>
-          <TextInput size="xs" className={classes.tableSearch} leftSection={<IconSearch size={13} />} placeholder="거래처, 품명, 두께·폭·길이, 전표번호 검색"
-            value={keyword} onChange={(event) => setKeyword(event.currentTarget.value)} aria-label="최근 전표 검색" />
-        </div>
         <div className={classes.row1_1}>
-          <RecentTable title="최근 매입" kind="in" rows={recentIn} loading={loading} onMore={go('INBOUND_SEARCH', '/InboundSearchPage')} />
-          <RecentTable title="최근 매출" kind="out" rows={recentOut} loading={loading} onMore={go('OUTBOUND_SEARCH', '/OutboundSearchPage')} />
+          <Card title="장기재고" sub="오늘 기준 · 입고 후 지난 기간" action={<MoreLink onClick={go('STOCK_CURRENT', '/CurrentStockPage')}>현재고현황</MoreLink>}>
+            {stock ? <StockAging stock={stock} /> : <Empty loading={loading} />}
+          </Card>
+          <Card title="오래된 재고" sub="1년 넘은 재고 · 오래된 순" action={<MoreLink onClick={go('STOCK_CURRENT', '/CurrentStockPage')}>현재고현황</MoreLink>}>
+            <OldStockTable rows={stock?.oldest} loading={loading} />
+          </Card>
         </div>
 
         <div className={classes.row1_1}>
-          <Panel title="장기재고" sub="오늘 기준 · 입고 후 지난 기간" action={<MoreLink onClick={go('STOCK_CURRENT', '/CurrentStockPage')}>현재고현황</MoreLink>}>
-            {stock ? <StockAging stock={stock} /> : <Empty loading={loading} />}
-          </Panel>
-          <Panel title="오래된 재고" sub="1년 넘은 재고" className={classes.tablePanel}>
-            {stock?.oldest?.length ? <div className={classes.tableScroll}>
-              <table className={classes.table}>
-                <thead><tr><th>입고일</th><th className={classes.num}>경과</th><th>품명</th><th className={classes.num}>두께</th><th className={classes.num}>폭</th><th className={classes.num}>길이</th><th>창고</th><th className={classes.num}>중량(kg)</th></tr></thead>
-                <tbody>{stock.oldest.map((row, index) => <tr key={index}>
-                  <td className={classes.dateCell}>{dateText(row.agedate)}{row.kind === 'OPENING' && <span className={classes.kindTag}>기초</span>}</td>
-                  <td className={`${classes.num} ${row.days >= 1096 ? classes.oldText : ''}`}>{ageText(row.days)}</td>
-                  <td className={classes.itemCell}>{row.itemname || '-'}</td>
-                  <td className={classes.num}>{specNum(row.thickness)}</td>
-                  <td className={classes.num}>{specNum(row.width)}</td>
-                  <td className={classes.num}>{specNum(row.length)}</td>
-                  <td>{row.warehousecodename || '-'}</td>
-                  <td className={`${classes.num} ${classes.strong}`}>{kgText(row.weight)}</td>
-                </tr>)}</tbody>
-              </table>
-            </div> : <Empty loading={loading} text="1년 넘은 재고가 없습니다." />}
-          </Panel>
+          <TradeCard title="최근 매입" kind="in" rows={data?.recent_inbound} loading={loading} onMore={moreInbound} />
+          <TradeCard title="최근 매출" kind="out" rows={data?.recent_outbound} loading={loading} onMore={moreOutbound} />
         </div>
       </div>
     </div>

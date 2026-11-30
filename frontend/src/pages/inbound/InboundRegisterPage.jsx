@@ -3369,12 +3369,12 @@ export default function InboundRegisterPage() {
   ), [total, receiptTableWidth, receiptColumnWidths, receiptAutoWidths, renderReceiptHeader, receipts, highlightedReceiptno, handleOpenReceipt, loading, receiptSubtotals, syncReceiptScroll, pageSize, loadReceipts, filters, page]);
   const receiptHeaderFields = useMemo(() => (
     <Box className={classes.sharedReceiptFields}>
-      <Box className={classes.sharedReceiptField}>
+      <Box className={`${classes.sharedReceiptField} ${classes.pointerField}`}>
         <Text size="xs" fw={700} mb={4}>매입일자 <span className={codeClasses.required}>*</span></Text>
         <ErpDateInput type="date" aria-label="매입일자" value={header.receptdate || ''} disabled={readOnly || saving}
           onChange={(event) => changeReceiptField('receptdate', event.currentTarget.value)} />
       </Box>
-      <Box className={classes.sharedReceiptField}>
+      <Box className={`${classes.sharedReceiptField} ${classes.pointerField}`}>
         <Text size="xs" fw={700} mb={4}>매입처 <span className={codeClasses.required}>*</span></Text>
         <Select searchable autoSelectOnBlur aria-label="매입처" placeholder=""
           disabled={readOnly || saving} data={receiptCustomerData} value={header.customcode || null}
@@ -3385,7 +3385,7 @@ export default function InboundRegisterPage() {
             });
           }} />
       </Box>
-      <Box className={classes.sharedReceiptField}>
+      <Box className={`${classes.sharedReceiptField} ${classes.pointerField}`}>
         <Text size="xs" fw={700} mb={4}>창고 <span className={codeClasses.required}>*</span></Text>
         <Select searchable autoSelectOnBlur aria-label="창고" placeholder=""
           disabled={readOnly || saving} data={receiptWarehouseData} value={header.warehousecode || null}

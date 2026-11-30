@@ -148,6 +148,13 @@ export default function ReturnOriginalPicker({ opened, config, onClose, onApply 
     });
   };
 
+  // 그 수량에 해당하는 최대 중량: 남은 수량 전부면 남은 중량 전부, 아니면 남은 양 비율 (소수 3자리). 이보다 큰 중량은 넣을 수 없다.
+  const weightCap = (line, qty) => {
+    const { qty: maxQty, weight: maxWeight } = returnableOf(line);
+    if (!(qty > 0) || !(maxQty > 0)) return 0;
+    return qty >= maxQty ? maxWeight : Math.min(maxWeight, roundTo(maxWeight * qty / maxQty, 3));
+  };
+
   const updateInput = (line, field, value) => {
     const key = lineKey(line);
     const { qty: maxQty, weight: maxWeight } = returnableOf(line);
@@ -158,10 +165,10 @@ export default function ReturnOriginalPicker({ opened, config, onClose, onApply 
       if (field === 'input_qty') {
         // 수량을 바꾸면 중량은 남은 양 비율로 (전부면 남은 중량 전부) — 매출 재고 선택과 같은 동작
         const qty = Math.min(Number.isFinite(number) ? number : 0, maxQty);
-        const weight = qty >= maxQty ? maxWeight : (maxQty > 0 ? roundTo(maxWeight * qty / maxQty, 3) : 0);
+        const weight = weightCap(line, qty);
         return { ...current, [key]: { ...base, input_qty: text && qty < number ? decimalText(qty) : text, input_weight: decimalText(weight) } };
       }
-      const weight = Math.min(Number.isFinite(number) ? number : 0, maxWeight);
+      const weight = Math.min(Number.isFinite(number) ? number : 0, weightCap(line, Number(base.input_qty)));
       return { ...current, [key]: { ...base, input_weight: text && weight < number ? decimalText(weight) : text } };
     });
   };
@@ -188,6 +195,10 @@ export default function ReturnOriginalPicker({ opened, config, onClose, onApply 
       const { qty: maxQty, weight: maxWeight } = returnableOf(line);
       if (!(qty > 0) || !(weight > 0) || qty > maxQty + 1e-9 || weight > maxWeight + 1e-9) {
         notifications.show({ title: '반품량 확인', message: `${line.lineno}행 ${line.itemname}: 반품 수량 · 중량은 0보다 크고 가능한 양 이하여야 합니다.`, color: 'orange' });
+        return;
+      }
+      if (weight > weightCap(line, qty) + 1e-9) {
+        notifications.show({ title: '반품량 확인', message: `${line.lineno}행 ${line.itemname}: 중량은 수량 ${formatNumber(qty)}에 해당하는 ${formatNumber(weightCap(line, qty))}kg 이하로 입력하세요.`, color: 'orange' });
         return;
       }
     }

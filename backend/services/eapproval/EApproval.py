@@ -24,6 +24,108 @@ MENU_FORM = "EAPPROVAL_FORM"
 FORMS = [("LEAVE", "휴가신청서", 1), ("TRIP", "출장신청서", 2), ("REPORT", "업무보고서", 3)]
 FORM_NAME = {code: name for code, name, _ in FORMS}   # 기본 양식 (입력칸 · 검사를 코드가 정함). 그 밖의 formcode(C001 …)는 추가 양식
 PLATFORM_COMPANY = "001"   # HTML 서식은 모스코 회사만
+# 양식 분류 (새 문서 작성 화면의 묶음) — 회사별 공통코드 codemaster01t 의 EAPPR_CATEGORY 그룹 (새 테이블 없음).
+#  양식(eappr_form01t.category)에는 분류 코드를 둔다 → 분류 이름을 바꿔도 양식은 그대로 따라간다.
+#  처음 쓸 때 기본 4개를 만들고, 담당자가 양식관리 > [분류 관리]에서 추가 · 이름 · 순서 · 삭제(쓰는 양식이 없을 때만).
+#  분류를 안 골랐거나 지워진 코드면: 휴가신청서는 '인사'(HR), 그 밖은 '일반'(GEN) — 없으면 첫 번째 분류.
+CATEGORY_GROUP, CATEGORY_GROUP_NAME = "EAPPR_CATEGORY", "결재 양식 분류"
+DEFAULT_CATEGORIES = [("GEN", "일반"), ("FIN", "재무"), ("HR", "인사"), ("GA", "총무")]
+DEFAULT_FORM_CATEGORY = {"LEAVE": "HR"}
+MAX_CATEGORIES = 20
+
+
+def _categories(cursor, companyid: str) -> list[dict]:
+    """회사의 분류 (순서대로). 처음이면 기본 분류를 만든다."""
+    cursor.execute(
+        """SELECT code, code_name FROM codemaster01t WHERE companyid = %s AND groupcode = %s AND BTRIM(use_yn) = 'Y'
+           ORDER BY sort_order, code""", (companyid, CATEGORY_GROUP))
+    rows = cursor.fetchall()
+    if rows:
+        return [{"code": code, "name": name} for code, name in rows]
+    cursor.execute("SELECT 1 FROM codemaster01t WHERE companyid = %s AND groupcode = %s LIMIT 1", (companyid, CATEGORY_GROUP))
+    if cursor.fetchone():   # 모두 사용중지된 경우는 그대로 (만들지 않는다)
+        return []
+    for order, (code, name) in enumerate(DEFAULT_CATEGORIES, start=1):
+        cursor.execute(
+            """INSERT INTO codemaster01t (companyid, companyname, groupcode, groupname, code, code_name, sort_order, use_yn, created_at)
+               VALUES (%s, COALESCE((SELECT companyname FROM company01t WHERE companyid = %s), ''), %s, %s, %s, %s, %s, 'Y', CURRENT_TIMESTAMP)
+               ON CONFLICT (companyid, groupcode, code) DO NOTHING""",
+            (companyid, companyid, CATEGORY_GROUP, CATEGORY_GROUP_NAME, code, name, order))
+    return [{"code": code, "name": name} for code, name in DEFAULT_CATEGORIES]
+
+
+def _category(formcode: str, value: str | None, categories: list[dict]) -> str:
+    """양식이 보일 분류 코드 (비었거나 지워진 분류면 기본값)."""
+    codes = [c["code"] for c in categories]
+    if value in codes:
+        return value
+    fallback = DEFAULT_FORM_CATEGORY.get(formcode, "GEN")
+    if fallback not in codes:
+        fallback = "GEN"
+    return fallback if fallback in codes else (codes[0] if codes else "")
+
+
+def _clean_category(cursor, companyid: str, value) -> str:
+    value = str(value or "").strip()
+    if value and value not in {c["code"] for c in _categories(cursor, companyid)}:
+        raise ValueError("분류를 다시 골라 주세요. (지워졌거나 없는 분류입니다)")
+    return value
+
+
+def save_categories(user: dict, items: list[dict]) -> dict:
+    """분류 저장: 목록 순서가 표시 순서. key(code) 가 없으면 새 분류 (C01, C02 …). 빠진 분류는 지운다 — 쓰는 양식이 있으면 막는다."""
+    _require(user, MENU_FORM, "결재양식관리")
+    companyid, actor = user["companyid"], user.get("email")
+    clean, names = [], set()
+    for raw in items or []:
+        name = str((raw or {}).get("name") or "").strip()[:20]
+        if not name:
+            raise ValueError("분류 이름을 입력해 주세요.")
+        if name in names:
+            raise ValueError(f"같은 이름의 분류가 있습니다: {name}")
+        names.add(name)
+        clean.append({"code": str((raw or {}).get("code") or "").strip(), "name": name})
+    if not clean:
+        raise ValueError("분류를 1개 이상 두어 주세요.")
+    if len(clean) > MAX_CATEGORIES:
+        raise ValueError(f"분류는 {MAX_CATEGORIES}개까지 만들 수 있습니다.")
+    with _db.connect() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"eappr-category:{companyid}",))
+        _ensure_forms(cursor, companyid)
+        current = {c["code"]: c["name"] for c in _categories(cursor, companyid)}
+        cursor.execute("SELECT code FROM codemaster01t WHERE companyid = %s AND groupcode = %s", (companyid, CATEGORY_GROUP))
+        all_codes = {r[0] for r in cursor.fetchall()}
+        for item in clean:
+            if item["code"] and item["code"] not in current:
+                raise ValueError("분류 목록이 바뀌었습니다. 다시 조회한 뒤 저장해 주세요.")
+        # 지우는 분류: 쓰는 양식이 있으면 막는다 (휴가신청서처럼 비어 있어도 기본으로 그 분류에 보이는 양식 포함)
+        removed = set(current) - {i["code"] for i in clean if i["code"]}
+        if removed:
+            categories = [{"code": c, "name": n} for c, n in current.items()]
+            cursor.execute("SELECT formcode, formname, category FROM eappr_form01t WHERE companyid = %s", (companyid,))
+            using = [(name, _category(code, cat, categories)) for code, name, cat in cursor.fetchall()]
+            blocked = [f"{current[c]}({', '.join(n for n, used in using if used == c)})" for c in removed if any(used == c for _, used in using)]
+            if blocked:
+                raise ValueError(f"양식이 쓰고 있는 분류는 지울 수 없습니다: {' · '.join(blocked)} — 양식의 분류를 먼저 바꿔 주세요.")
+            cursor.execute("DELETE FROM codemaster01t WHERE companyid = %s AND groupcode = %s AND code = ANY(%s)",
+                           (companyid, CATEGORY_GROUP, list(removed)))
+        next_no = max([int(c[1:]) for c in all_codes if c[:1] == "C" and c[1:].isdigit()] + [0]) + 1
+        for order, item in enumerate(clean, start=1):
+            if item["code"]:
+                cursor.execute(
+                    """UPDATE codemaster01t SET code_name = %s, sort_order = %s, use_yn = 'Y', updated_at = CURRENT_TIMESTAMP, updated_by = %s
+                       WHERE companyid = %s AND groupcode = %s AND code = %s""",
+                    (item["name"], order, actor, companyid, CATEGORY_GROUP, item["code"]))
+            else:
+                while f"C{next_no:02d}" in all_codes:
+                    next_no += 1
+                code = f"C{next_no:02d}"
+                next_no += 1
+                cursor.execute(
+                    """INSERT INTO codemaster01t (companyid, companyname, groupcode, groupname, code, code_name, sort_order, use_yn, created_at, created_by)
+                       VALUES (%s, COALESCE((SELECT companyname FROM company01t WHERE companyid = %s), ''), %s, %s, %s, %s, %s, 'Y', CURRENT_TIMESTAMP, %s)""",
+                    (companyid, companyid, CATEGORY_GROUP, CATEGORY_GROUP_NAME, code, item["name"], order, actor))
+        return {"categories": _categories(cursor, companyid)}
 STATUS_LABEL = {"DRAFT": "임시저장", "PENDING": "결재중", "APPROVED": "완료", "REJECTED": "반려"}
 STEP_LABEL = {"WAIT": "대기", "APPROVED": "승인", "REJECTED": "반려"}
 
@@ -673,16 +775,17 @@ def forms_for_writer(user: dict) -> dict:
         _ensure_forms(cursor, companyid)
         names = _user_names(cursor, companyid)
         lines = _form_lines(cursor, companyid)
-        cursor.execute("SELECT formcode, formname, useyn, fields, template FROM eappr_form01t WHERE companyid = %s ORDER BY sort_order, formcode", (companyid,))
+        categories = _categories(cursor, companyid)   # 양식 조회보다 먼저 (같은 커서)
+        cursor.execute("SELECT formcode, formname, useyn, fields, template, category FROM eappr_form01t WHERE companyid = %s ORDER BY sort_order, formcode", (companyid,))
         mine = user.get("email")
         own_line = lambda code: [a for a in lines.get(code) or [] if a != mine] or (lines.get(code) or [])[:1]   # noqa: E731 — 신청자 본인 단계는 빠진다
-        forms = [{"formcode": code, "formname": name, "custom": code not in FORM_NAME,
+        forms = [{"formcode": code, "formname": name, "custom": code not in FORM_NAME, "category": _category(code, category, categories),
                   **({"fields": fields or [], "template": template or ""} if code not in FORM_NAME else {}),
                   "line": [{"step": i, "approver": a, **names.get(a, {"name": a})} for i, a in enumerate(own_line(code), start=1)]}
-                 for code, name, useyn, fields, template in cursor.fetchall() if useyn == "Y"]
+                 for code, name, useyn, fields, template, category in cursor.fetchall() if useyn == "Y"]
         me = names.get(user.get("email"), {})
         times = leave_times(cursor, companyid)
-    return {"forms": forms, "leave_kinds": LEAVE_KINDS, "leave_times": times, "report_types": REPORT_TYPES, "leave": leave_status(user),
+    return {"forms": forms, "categories": categories, "leave_kinds": LEAVE_KINDS, "leave_times": times, "report_types": REPORT_TYPES, "leave": leave_status(user),
             "me": {"email": user.get("email"), "name": me.get("name") or user.get("username"), "team": me.get("team", ""), "position": me.get("position", "")}}
 
 
@@ -694,15 +797,17 @@ def admin_settings(user: dict, year: int | None = None) -> dict:
     with _db.connect() as connection, connection.cursor() as cursor:
         _ensure_forms(cursor, companyid)
         lines = _form_lines(cursor, companyid)
+        categories = _categories(cursor, companyid)   # 양식 조회보다 먼저 (같은 커서)
         cursor.execute(
-            """SELECT f.formcode, f.formname, f.useyn, f.fields, f.template, COALESCE(f.updatedat, f.createdat) AS changed_at,
+            """SELECT f.formcode, f.formname, f.useyn, f.fields, f.template, f.category, COALESCE(f.updatedat, f.createdat) AS changed_at,
                       COALESCE(u.username, f.updated_by, f.created_by) AS changed_by,
                       (SELECT COUNT(*) FROM eappr_doc01t d WHERE d.companyid = f.companyid AND d.formcode = f.formcode) AS doc_count
                FROM eappr_form01t f LEFT JOIN user01t u ON u.companyid = f.companyid AND u.email = COALESCE(f.updated_by, f.created_by)
                WHERE f.companyid = %s ORDER BY f.sort_order, f.formcode""",
             (companyid,),
         )
-        forms = [{**r, "useyn": r["useyn"] == "Y", "custom": r["formcode"] not in FORM_NAME, "line": lines.get(r["formcode"]) or []}
+        forms = [{**r, "useyn": r["useyn"] == "Y", "custom": r["formcode"] not in FORM_NAME, "category": _category(r["formcode"], r["category"], categories),
+                  "line": lines.get(r["formcode"]) or []}
                  for r in _rows(cursor)]
         cursor.execute(
             """SELECT u.email, u.username, u.team, u.position, u.hiredate, l.granted_days
@@ -720,7 +825,7 @@ def admin_settings(user: dict, year: int | None = None) -> dict:
             row.pop("granted_days", None)
         times = leave_times(cursor, companyid)
     return {"year": year, "forms": forms, "users": users, "leave_times": times,
-            "field_types": custom_form.FIELD_TYPES, "can_template": companyid == PLATFORM_COMPANY}
+            "field_types": custom_form.FIELD_TYPES, "categories": categories, "can_template": companyid == PLATFORM_COMPANY}
 
 
 def _clean_times(times: dict) -> dict:
@@ -836,13 +941,14 @@ def _clean_form_input(user: dict, name: str, fields: list, template: str, existi
     return name, clean, template, custom_form.template_problems(template, clean)
 
 
-def create_form(user: dict, name: str, fields: list, template: str = "") -> dict:
+def create_form(user: dict, name: str, fields: list, template: str = "", category: str = "") -> dict:
     """양식 추가: C001, C002 … (회사별). 처음에는 사용 안 함 — 결재선을 정하고 켠다."""
     _require(user, MENU_FORM, "결재양식관리")
     companyid, actor = user["companyid"], user.get("email")
     name, clean, template, problems = _clean_form_input(user, name, fields, template)
     with _db.connect() as connection, connection.cursor() as cursor:
         _ensure_forms(cursor, companyid)
+        category = _clean_category(cursor, companyid, category)
         cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"eappr-form:{companyid}",))
         cursor.execute("SELECT 1 FROM eappr_form01t WHERE companyid = %s AND formname = %s", (companyid, name))
         if cursor.fetchone():
@@ -855,14 +961,14 @@ def create_form(user: dict, name: str, fields: list, template: str = "") -> dict
         order = cursor.fetchone()[0] + 1
         code = f"C{last_no + 1:03d}"
         cursor.execute(
-            """INSERT INTO eappr_form01t (companyid, companyname, formcode, formname, useyn, sort_order, fields, template, created_by)
-               VALUES (%s, (SELECT companyname FROM company01t WHERE companyid = %s), %s, %s, 'N', %s, %s::jsonb, %s, %s)""",
-            (companyid, companyid, code, name, order, json.dumps(clean, ensure_ascii=False), template, actor),
+            """INSERT INTO eappr_form01t (companyid, companyname, formcode, formname, useyn, sort_order, fields, template, category, created_by)
+               VALUES (%s, (SELECT companyname FROM company01t WHERE companyid = %s), %s, %s, 'N', %s, %s::jsonb, %s, %s, %s)""",
+            (companyid, companyid, code, name, order, json.dumps(clean, ensure_ascii=False), template, category, actor),
         )
     return {"formcode": code, "problems": problems}
 
 
-def update_form(user: dict, formcode: str, name: str, fields: list, template: str = "") -> dict:
+def update_form(user: dict, formcode: str, name: str, fields: list, template: str = "", category: str = "") -> dict:
     """추가 양식 고치기. 이미 신청한 문서는 신청 때 저장한 양식 그대로 보인다."""
     _require(user, MENU_FORM, "결재양식관리")
     companyid, actor = user["companyid"], user.get("email")
@@ -876,15 +982,35 @@ def update_form(user: dict, formcode: str, name: str, fields: list, template: st
         if user["companyid"] != PLATFORM_COMPANY:
             template = ""   # 다른 회사는 HTML 서식을 쓰지 않는다 (예전에 있던 것도 비운다)
         name, clean, template, problems = _clean_form_input(user, name, fields, template, form["fields"])
+        category = _clean_category(cursor, companyid, category)
         cursor.execute("SELECT 1 FROM eappr_form01t WHERE companyid = %s AND formname = %s AND formcode <> %s", (companyid, name, formcode))
         if cursor.fetchone():
             raise ValueError(f"같은 이름의 양식이 있습니다: {name}")
         cursor.execute(
-            """UPDATE eappr_form01t SET formname = %s, fields = %s::jsonb, template = %s, updatedat = CURRENT_TIMESTAMP, updated_by = %s
+            """UPDATE eappr_form01t SET formname = %s, fields = %s::jsonb, template = %s, category = %s, updatedat = CURRENT_TIMESTAMP, updated_by = %s
                WHERE companyid = %s AND formcode = %s""",
-            (name, json.dumps(clean, ensure_ascii=False), template, actor, companyid, formcode),
+            (name, json.dumps(clean, ensure_ascii=False), template, category, actor, companyid, formcode),
         )
     return {"formcode": formcode, "problems": problems}
+
+
+def set_form_category(user: dict, formcode: str, category: str) -> dict:
+    """양식 분류만 바꾸기 (기본 양식도 된다 — 입력칸은 그대로)."""
+    _require(user, MENU_FORM, "결재양식관리")
+    companyid, actor = user["companyid"], user.get("email")
+    formcode = str(formcode or "").upper()
+    with _db.connect() as connection, connection.cursor() as cursor:
+        _ensure_forms(cursor, companyid)
+        category = _clean_category(cursor, companyid, category)
+        cursor.execute(
+            """UPDATE eappr_form01t SET category = %s, updatedat = CURRENT_TIMESTAMP, updated_by = %s
+               WHERE companyid = %s AND formcode = %s""",
+            (category, actor, companyid, formcode),
+        )
+        if cursor.rowcount == 0:
+            raise LookupError("양식을 찾을 수 없습니다.")
+        shown = _category(formcode, category, _categories(cursor, companyid))
+    return {"formcode": formcode, "category": shown}
 
 
 def delete_form(user: dict, formcode: str) -> dict:

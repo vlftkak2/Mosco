@@ -167,7 +167,8 @@ export function CustomerPicker({ picker, onPick, onClear, onEnter, label = '거�
 }
 
 // mode: 'rate' = 증감률(%), 'point' = %p 차이, 'diff' = 금액 차이(format 으로 표시) · note 가 비면 알약만
-export function TrendPill({ current, previous, goodWhenUp = true, neutral = false, mode = 'rate', format = (value) => toNumber(value).toLocaleString('ko-KR'), unit = '', note = '전월 대비', emptyText = '전월 비교 없음' }) {
+// colored: 오르내림 색 대신 카드 색(--kpi-color · --kpi-tint)으로 칠한다 (대시보드 요약 카드)
+export function TrendPill({ current, previous, goodWhenUp = true, neutral = false, colored = false, mode = 'rate', format = (value) => toNumber(value).toLocaleString('ko-KR'), unit = '', note = '전월 대비', emptyText = '전월 비교 없음' }) {
   if (previous === null || previous === undefined || current === null || current === undefined) return <span className={classes.pillNote}>{emptyText}</span>;
   const now = toNumber(current);
   const before = toNumber(previous);
@@ -188,14 +189,16 @@ export function TrendPill({ current, previous, goodWhenUp = true, neutral = fals
   if (Math.abs(amount) < (mode === 'diff' ? 0.5 : 0.05)) return <><span className={`${classes.pill} ${classes.pillFlat}`}>변동 없음</span>{noteNode}</>;
   const up = amount > 0;
   const Icon = up ? IconArrowUpRight : IconArrowDownRight;
-  const tone = neutral ? classes.pillFlat : up === goodWhenUp ? classes.pillGood : classes.pillBad;
+  const tone = colored ? classes.pillCard : neutral ? classes.pillFlat : up === goodWhenUp ? classes.pillGood : classes.pillBad;
+  if (colored) return <><span className={`${classes.pill} ${tone}`}><span className={classes.pillTri} aria-hidden="true">{up ? '▲' : '▼'}</span>{text}</span>{noteNode}</>;
   return <><span className={`${classes.pill} ${tone}`}><Icon size={13} stroke={2.4} />{text}</span>{noteNode}</>;
 }
 export const PillNote = ({ children }) => <span className={classes.pillNote}>{children}</span>;
 
-export function KpiGrid({ count, children, label = '핵심 지표' }) {
+// flat: 기준(오늘 기준)을 제목 옆에 · 아래 구분선은 실선이고 모든 카드에서 같은 높이 (대시보드)
+export function KpiGrid({ count, children, label = '핵심 지표', flat = false }) {
   // 카드가 4개 이하면 좁은 화면에서도 한 줄 (3 + 1 로 나뉘어 빈자리가 생기지 않게)
-  return <div className={`${classes.kpis} ${(count || 5) <= 4 ? classes.kpisFew : ''}`} aria-label={label} style={{ '--kpi-count': count || 5 }}>{children}</div>;
+  return <div className={`${classes.kpis} ${(count || 5) <= 4 ? classes.kpisFew : ''} ${flat ? classes.kpisFlat : ''}`} aria-label={label} style={{ '--kpi-count': count || 5 }}>{children}</div>;
 }
 
 // breakdown: { title, rows: [{ op: '' | '+' | '−' | '÷' | '=', label, hint, value, strong }], note }
@@ -227,7 +230,7 @@ export function KpiCard({ palette = KPI_PALETTE.blue, icon: Icon, label, basis, 
     </div>
     <div className={`${classes.kpiValue} ${negative ? classes.negative : ''}`}>{value}{unit && <small>{unit}</small>}</div>
     {trend ? <div className={classes.kpiTrend}>{trend}</div> : null}
-    {stats.length > 0 && <div className={classes.kpiStats}>{stats.map((stat) => <div key={stat.label} className={classes.kpiStat}><span>{stat.label}</span><b className={stat.warn ? classes.warn : stat.good ? classes.good : ''}>{stat.value}</b></div>)}</div>}
+    {stats.length > 0 && <div className={classes.kpiStats}>{stats.map((stat) => <div key={stat.label} className={classes.kpiStat}><span>{stat.label}</span><b className={stat.warn ? (stat.cardColor ? classes.warnCard : classes.warn) : stat.good ? classes.good : ''}>{stat.value}</b></div>)}</div>}
   </Tag>;
   if (!breakdown) return card;
   return <HoverCard width={300} position="bottom" {...HOVER_PROPS}>

@@ -168,6 +168,21 @@ const cleanSignedInput = (value) => {
   return negative ? `-${digits}` : digits;
 };
 const signedNumber = (value) => Number(cleanSignedInput(value)) || 0;
+// 조정(kg) 한계: 현재고에서 불러온 새 줄은 총중량(중량 + 조정)이 현재고중량을 넘을 수 없고, 0 아래로 내려갈 수 없다.
+// 넘게 치면 한계값으로 고정 (입력 중인 '-' · '12.' 은 그대로 둔다)
+const clampAdjweight = (row, value) => {
+  const text = cleanSignedInput(value);
+  const limit = Number(row.current_weight);
+  const weight = Number(String(row.weight ?? '').replace(/,/g, ''));
+  if (!row.is_new || !row.stocksourceno || !text || text === '-' || text.endsWith('.') || !Number.isFinite(limit) || !Number.isFinite(weight)) return text;
+  const adj = Number(text);
+  const max = Math.round((limit - weight) * 1000) / 1000;
+  if (adj > max) return String(Math.max(0, max));
+  // 총중량은 0이 될 수 없다 → 빼는 쪽은 최소 0.001kg 이 남게 (중량 소수 3자리)
+  const min = -Math.round((weight - 0.001) * 1000) / 1000;
+  if (adj < min) return String(Math.min(0, min));
+  return text;
+};
 // 총중량 = 중량 + 조정 (소수 3자리)
 const totalWeightOf = (row) => {
   const weight = Number(String(row.weight ?? '').replace(/,/g, ''));
@@ -592,7 +607,7 @@ const EDITABLE_FIELD_SET = new Set(EDITABLE_FIELDS);
 const editableFieldsBetween = (left, right) => DETAIL_FIELDS.slice(left, right + 1).map(({ key }) => key).filter((key) => EDITABLE_FIELD_SET.has(key));
 // 한 칸 값을 옮기거나 지운다 — 손으로 칠 때(onChange)와 같은 규칙: 조정은 부호 있는 숫자, 비고는 글자
 const copyDetailField = (target, source, field) => {
-  if (field === 'adjweight') target.adjweight = cleanSignedInput(source.adjweight);
+  if (field === 'adjweight') target.adjweight = clampAdjweight(target, source.adjweight);
   else if (field === 'description') target.description = String(source.description ?? '');
 };
 const clearDetailField = (target, field) => {
@@ -1159,7 +1174,7 @@ const DetailCells = memo(function DetailCells({ row, index, selected, disabled, 
     </Table.Td>
     <Table.Td className={`${codeClasses.rowNumber} ${classes.rowNumberCell} ${saved ? classes.savedCell : ''}`}>{index + 1}</Table.Td>
     {DETAIL_FIELDS.map(({ key, label }) => (
-      <Table.Td key={key} className={[saved && !(key === 'manager' && managerEditable) && !(key === 'unitprice' && priceEditable) && classes.savedCell, ((key === 'manager' && managerEditable) || (key === 'unitprice' && saved && priceEditable)) && inboundClasses.managerEditableCell].filter(Boolean).join(' ')}>
+      <Table.Td key={key} data-field={key} className={[saved && !(key === 'manager' && managerEditable) && !(key === 'unitprice' && priceEditable) && classes.savedCell, ((key === 'manager' && managerEditable) || (key === 'unitprice' && saved && priceEditable)) && inboundClasses.managerEditableCell].filter(Boolean).join(' ')}>
         {saved && key === 'unitprice' && priceEditable ? (
           <SavedPriceInput key={`${row.id}:${row.unitprice ?? ''}`} row={row} label={label} onChange={onChange} registerCellInput={registerCellInput} onFocusCell={onFocusCell} />
         ) : saved && key !== 'manager' ? (
@@ -2064,7 +2079,7 @@ export default function OutboundRegisterPage() {
       return;
     }
     if (key !== 'itemcode') {
-      setRows((current) => current.map((row) => row.id === id ? { ...row, [key]: value, is_dirty: !row.is_new } : row));
+      setRows((current) => current.map((row) => row.id === id ? { ...row, [key]: key === 'adjweight' ? clampAdjweight(row, value) : value, is_dirty: !row.is_new } : row));
       setDocumentDirty(true);
       return;
     }
@@ -2416,7 +2431,7 @@ export default function OutboundRegisterPage() {
       warehousecodename: warehouses.length === 1 ? warehouses[0][1] : warehouses.length > 1 ? `복수 창고 (${warehouses.length})` : '',
     }));
     setRows((current) => [...current, ...addedRows]);
-    setSelectedIds(addedRows.map((row) => row.id));
+    setSelectedIds([]);   // 매출반품처럼 불러온 줄은 체크하지 않는다 (필요하면 직접 체크)
     setDocumentDirty(true);
     setStockPickerOpen(false);
     selectionAnchorRef.current = '';
@@ -2495,7 +2510,7 @@ export default function OutboundRegisterPage() {
             }
           } else if (key && key !== 'itemname' && key !== 'unitamt') {
             // 조정(kg)은 손으로 칠 때처럼 부호(+/-)를 지킨다 (예전에는 붙여넣으면 '-' 가 빠져 빼야 할 중량이 더해졌다)
-            target[key] = key === 'adjweight' ? cleanSignedInput(value) : NUMERIC_FIELDS.has(key) ? cleanNumericInput(value) : value;
+            target[key] = key === 'adjweight' ? clampAdjweight(target, value) : NUMERIC_FIELDS.has(key) ? cleanNumericInput(value) : value;
           }
         });
         target.is_dirty = !target.is_new;
@@ -3126,12 +3141,12 @@ export default function OutboundRegisterPage() {
   </>), [receipts.length, receiptTableWidth, receiptColumnWidths, receiptAutoWidths, receiptTotals, syncReceiptScroll, pageSize, loadReceipts, filters, total, page, loading]);
   const receiptHeaderFields = useMemo(() => (
           <Box className={inboundClasses.sharedReceiptFields}>
-            <Box className={inboundClasses.sharedReceiptField}>
+            <Box className={`${inboundClasses.sharedReceiptField} ${inboundClasses.pointerField}`}>
               <Text size="xs" fw={700} mb={4}>매출일자 <span className={codeClasses.required}>*</span></Text>
               <ErpDateInput type="date" aria-label="매출일자" value={header.receptdate || ''} disabled={saving || locked}
                 onChange={(event) => changeReceiptHeader('receptdate', event.currentTarget.value)} />
             </Box>
-            <Box className={inboundClasses.sharedReceiptField}>
+            <Box className={`${inboundClasses.sharedReceiptField} ${inboundClasses.pointerField}`}>
               <Text size="xs" fw={700} mb={4}>매출처 <span className={codeClasses.required}>*</span></Text>
               <Select ref={headerCustomerRef} searchable autoSelectOnBlur aria-label="매출처" placeholder=""
                 dropdownOpened={customerDropdownOpen}
@@ -3300,7 +3315,7 @@ export default function OutboundRegisterPage() {
               onClick={() => setDetailTab('expenses')}>기타비용 {expenses.length.toLocaleString()}건</button>
           </Box>
           {detailTab === 'details' && <>
-          <Box ref={detailScrollerRef} className={`${codeClasses.tableWrap} ${(rows.length <= 100 || (selectedReceiptno && rows.length <= 200)) ? classes.savedDetailScroller : ''} ${!detailLoading && !rows.length ? inboundClasses.emptyDetailWrap : ''}`} style={{ '--code-table-min-width': `${Math.max(1120, tableWidth)}px` }} onKeyDown={handleTableKeyDown}
+          <Box ref={detailScrollerRef} className={`${codeClasses.tableWrap} ${classes.returnLook} ${(rows.length <= 100 || (selectedReceiptno && rows.length <= 200)) ? classes.savedDetailScroller : ''} ${!detailLoading && !rows.length ? inboundClasses.emptyDetailWrap : ''}`} style={{ '--code-table-min-width': `${Math.max(1120, tableWidth)}px` }} onKeyDown={handleTableKeyDown}
             onKeyDownCapture={handleTableKeyDownCapture} onMouseDownCapture={handleTableMouseDownCapture}
             onCopyCapture={handleTableCopyCapture} onCutCapture={handleTableCutCapture} onPasteCapture={handleTablePasteCapture}>
             {detailLoading ? <Box className={classes.receiptLoading}><Loader size="sm" color="red" /></Box> : rows.length ? (

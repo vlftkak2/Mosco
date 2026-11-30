@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import process from 'node:process'
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -19,17 +21,30 @@ function appVersionPlugin() {
 
 // 허용한 IP 말고는 연결 자체를 바로 끊는다 (요청 내용을 읽기 전에 → 원격 실행 공격 요청이 vite 까지 오지 못함).
 // 2026-11-25: 이 PC 는 공인 IP 라 --host 로 열면 인터넷 전체에 열리고, 실제로 원격 실행 공격이 들어왔다.
+// 다른 PC 접속은 IP 마다 (서버 켤 때마다) 한 번씩 화면과 frontend/logs/vite-access.log 에 남긴다 (허용 · 차단 모두, 이 PC localhost 는 뺀다).
+const ACCESS_LOG = path.resolve(process.cwd(), 'logs', 'vite-access.log')
+function logAccess(ip, ok) {
+  const at = new Date(Date.now() + 9 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19)   // KST
+  const line = `${at} KST  ${ok ? '허용' : '차단'}  ${ip}`
+  ;(ok ? console.log : console.warn)(`[ip-allowlist] ${ok ? '접속' : '허용하지 않은 IP 접속을 막았습니다'}: ${ip}`)
+  try {
+    fs.mkdirSync(path.dirname(ACCESS_LOG), { recursive: true })
+    fs.appendFileSync(ACCESS_LOG, line + '\n')
+  } catch { /* 로그 실패는 접속에 영향 주지 않는다 */ }
+}
+
 function ipAllowlistPlugin(allowedIps) {
-  const allowed = new Set(['127.0.0.1', '::1', ...allowedIps])
-  const reported = new Set()   // 막은 IP 는 한 번씩만 화면에 남긴다 (앞 PC 가 안 열릴 때 IP 확인용)
+  const local = new Set(['127.0.0.1', '::1'])
+  const allowed = new Set([...local, ...allowedIps])
+  const reported = new Set()   // IP 마다 한 번씩만 남긴다 (공격이 몰려도 로그가 무한히 늘지 않게 최대 1000개)
   const guard = (httpServer) => {
     httpServer?.on('connection', (socket) => {
       const ip = String(socket.remoteAddress || '').replace(/^::ffff:/, '')
-      if (allowed.has(ip)) return
-      socket.destroy()
-      if (!reported.has(ip) && reported.size < 50) {
+      const ok = allowed.has(ip)
+      if (!ok) socket.destroy()
+      if (!local.has(ip) && !reported.has(ip) && reported.size < 1000) {
         reported.add(ip)
-        console.warn(`[ip-allowlist] 허용하지 않은 IP 접속을 막았습니다: ${ip}`)
+        logAccess(ip, ok)
       }
     })
   }

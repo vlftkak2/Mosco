@@ -25,11 +25,11 @@ const STOCK_COLUMNS = [
   { key: 'sourceno', label: '원천전표', width: 135, minWidth: 100 },
   { key: 'sourceline', label: '순번', width: 56, minWidth: 48 },
   { key: 'reserved', label: '예약', width: 190, minWidth: 110 },
-  { key: 'currentqty', label: '현재고수량', width: 100, minWidth: 90 },
-  { key: 'currentweight', label: '현재고중량(kg)', width: 125, minWidth: 100 },
+  { key: 'currentqty', label: '현재고수량', group: '현재고', sub: '수량', width: 90, minWidth: 70 },
+  { key: 'currentweight', label: '현재고중량(kg)', group: '현재고', sub: '중량(kg)', width: 110, minWidth: 90 },
   { key: 'unitprice', label: '매출단가', width: 130, minWidth: 100 },
-  { key: 'qty', label: '매출수량', width: 100, minWidth: 90 },
-  { key: 'weight', label: '매출중량(kg)', width: 125, minWidth: 100 },
+  { key: 'qty', label: '매출수량', group: '매출할 양', sub: '수량', width: 90, minWidth: 70 },
+  { key: 'weight', label: '매출중량(kg)', group: '매출할 양', sub: '중량(kg)', width: 110, minWidth: 90 },
   { key: 'productname', label: '제품번호', width: 260, minWidth: 150 },
 ];
 const RIGHT_COLUMNS = new Set(['thickness', 'width', 'length', 'sourceline', 'currentqty', 'currentweight']);
@@ -180,6 +180,15 @@ export default function OutboundStockPickerModal({ opened, receiptno = '', exist
     };
   };
 
+  // 그 수량에 해당하는 최대 중량: 잔량 전부면 남은 중량 전부, 아니면 잔량 비율 (소수 3자리). 이보다 큰 중량은 넣을 수 없다.
+  // (실측 차이는 반영 후 매출 상세의 조정(kg)에 넣는다)
+  const weightCap = (stock, qty) => {
+    const limit = remaining(stock);
+    if (!(qty > 0) || !(limit.qty > 0)) return 0;
+    if (qty >= limit.qty) return limit.weight;
+    return Math.min(limit.weight, Math.round(limit.weight * qty / limit.qty * 1000) / 1000);
+  };
+
   const updateDraft = (stock, field, value) => {
     const key = sourceKey(stock);
     const limit = remaining(stock);
@@ -187,15 +196,14 @@ export default function OutboundStockPickerModal({ opened, receiptno = '', exist
     setDrafts((current) => {
       const previous = current[key] || {
         qty: String(Math.min(1, limit.qty)),
-        weight: String(limit.qty > 0 ? Math.min(limit.weight, num(stock.available_weight) / Math.max(num(stock.available_qty), 1)) : 0),
+        weight: String(weightCap(stock, Math.min(1, limit.qty))),
         unitprice: '',
       };
       if (field === 'qty') {
         const qty = Math.min(nextValue, limit.qty);
-        const ratio = num(stock.available_qty) > 0 ? num(stock.available_weight) / num(stock.available_qty) : 0;
-        return { ...current, [key]: { ...previous, qty: String(qty), weight: String(Math.min(limit.weight, qty * ratio)) } };
+        return { ...current, [key]: { ...previous, qty: String(qty), weight: String(weightCap(stock, qty)) } };
       }
-      return { ...current, [key]: { ...previous, weight: String(Math.min(nextValue, limit.weight)) } };
+      return { ...current, [key]: { ...previous, weight: String(Math.min(nextValue, weightCap(stock, num(previous.qty)))) } };
     });
   };
 
@@ -212,8 +220,7 @@ export default function OutboundStockPickerModal({ opened, receiptno = '', exist
     if (drafts[key]) return drafts[key];
     const limit = remaining(stock);
     const qty = Math.min(1, limit.qty);
-    const weight = num(stock.available_qty) > 0 ? Math.min(limit.weight, num(stock.available_weight) * qty / num(stock.available_qty)) : 0;
-    return { qty: String(qty), weight: String(weight), unitprice: '' };
+    return { qty: String(qty), weight: String(weightCap(stock, qty)), unitprice: '' };
   };
 
   const toggle = (stock, checked) => {
@@ -254,6 +261,10 @@ export default function OutboundStockPickerModal({ opened, receiptno = '', exist
       const limit = remaining(stock);
       if (qty <= 0 || weight <= 0 || qty > limit.qty || weight > limit.weight) {
         notifications.show({ title: '매출량 확인', message: `${stock.itemname}: 매출 수량 또는 중량이 잔량을 초과했습니다.`, color: 'orange' });
+        return;
+      }
+      if (weight > weightCap(stock, qty) + 1e-9) {
+        notifications.show({ title: '매출량 확인', message: `${stock.itemname}: 중량은 수량 ${qty}에 해당하는 ${weightCap(stock, qty)}kg 이하로 입력하세요.`, color: 'orange' });
         return;
       }
       if (!unitpriceText || !Number.isFinite(unitprice) || unitprice < 0) {
@@ -307,9 +318,20 @@ export default function OutboundStockPickerModal({ opened, receiptno = '', exist
     onApply={apply} applyLabel="선택 재고 반영" applyDisabled={!selectedCount || loading}>
     <table className={pickerClasses.table} style={{ width: `max(100%, ${tableWidth}px)`, minWidth: tableWidth }} aria-label="매출 가능 재고">
       <colgroup>{STOCK_COLUMNS.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: columnWidths[column.key] ?? column.width }} />)}</colgroup>
-      <thead><tr>
-        {STOCK_COLUMNS.map((column, index) => <th key={column.key} className={`${index ? pickerClasses.resizableHead : pickerClasses.center} ${RIGHT_COLUMNS.has(column.key) ? pickerClasses.right : ''}`}>
-          {index ? column.label : '선택'}{index > 0 && <span className={pickerClasses.resizeHandle} onPointerDown={(event) => resizeColumn(event, column)} role="separator" aria-label={`${column.label} 열 너비 조절`} />}
+      {/* 두 줄 머리: 현재고 · 매출할 양은 묶음 제목 아래 수량 · 중량 (매입 · 매출반품 상세와 같은 모양) */}
+      <thead><tr className={pickerClasses.groupHead}>
+        {STOCK_COLUMNS.map((column, index) => {
+          if (column.group) {
+            if (STOCK_COLUMNS[index - 1]?.group === column.group) return null;
+            return <th key={`group-${column.key}`} colSpan={STOCK_COLUMNS.filter((other) => other.group === column.group).length} className={pickerClasses.groupCell}>{column.group}</th>;
+          }
+          return <th key={column.key} rowSpan={2} className={`${index ? pickerClasses.resizableHead : pickerClasses.center} ${RIGHT_COLUMNS.has(column.key) ? pickerClasses.right : ''}`}>
+            {index ? column.label : '선택'}{index > 0 && <span className={pickerClasses.resizeHandle} onPointerDown={(event) => resizeColumn(event, column)} role="separator" aria-label={`${column.label} 열 너비 조절`} />}
+          </th>;
+        })}
+      </tr><tr className={pickerClasses.subHead}>
+        {STOCK_COLUMNS.filter((column) => column.group).map((column) => <th key={column.key} className={`${pickerClasses.resizableHead} ${pickerClasses.right}`}>
+          {column.sub}<span className={pickerClasses.resizeHandle} onPointerDown={(event) => resizeColumn(event, column)} role="separator" aria-label={`${column.label} 열 너비 조절`} />
         </th>)}
       </tr></thead>
       <tbody>

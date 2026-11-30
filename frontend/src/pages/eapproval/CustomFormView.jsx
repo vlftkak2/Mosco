@@ -36,23 +36,30 @@ const cellValue = (column, row) => {
   const [a, b] = column.of || [];
   return filled(row?.[a]) && filled(row?.[b]) ? Math.round(toNum(row[a]) * toNum(row[b])) : '';
 };
-const sumColumn = (rows, column) => rows.reduce((total, row) => total + toNum(cellValue(column, row)), 0);
+// 합계: 값이 하나도 없으면 빈칸 (빈 표에 0 이 보이지 않게)
+const sumColumn = (rows, column) => (rows.some((row) => filled(cellValue(column, row))) ? rows.reduce((total, row) => total + toNum(cellValue(column, row)), 0) : '');
 const cellText = (column, value) => {
   if (!filled(value)) return '';
   if (column.type === 'money' || column.type === 'calc') return won(value);
   if (column.type === 'number') return Number(value).toLocaleString('ko-KR', { maximumFractionDigits: 6 });
   return String(value);
 };
-const totalable = (column) => ['money', 'number', 'calc'].includes(column.type);
+// 합계를 내는 열: 숫자 · 금액 · 계산. 단, 계산에 쓰이는 금액 열(단가처럼)은 더해도 뜻이 없어 뺀다.
+const totalColumns = (columns) => {
+  const used = new Set(columns.filter((c) => c.type === 'calc').flatMap((c) => c.of || []));
+  return new Set(columns.filter((c) => c.type === 'number' || c.type === 'calc' || (c.type === 'money' && !used.has(c.key))).map((c) => c.key));
+};
+const numeric = (column) => ['money', 'number', 'calc'].includes(column.type);
 
 // 표 값 → HTML (읽기 화면 · 서식 자리)
 const tableHtml = (field, rows) => {
   const columns = field.columns || [];
   if (!rows?.length) return '&nbsp;';
+  const totals = totalColumns(columns);
   const head = columns.map((c) => `<th>${escapeHtml(c.label)}</th>`).join('');
-  const body = rows.map((row) => `<tr>${columns.map((c) => `<td class="${totalable(c) ? ea.cfNum : ''}">${escapeHtml(cellText(c, cellValue(c, row)))}</td>`).join('')}</tr>`).join('');
-  const foot = columns.some(totalable)
-    ? `<tr class="${ea.cfTotal}">${columns.map((c, i) => `<td class="${totalable(c) ? ea.cfNum : ''}">${totalable(c) ? escapeHtml(cellText(c, sumColumn(rows, c))) : i === 0 ? '합계' : ''}</td>`).join('')}</tr>` : '';
+  const body = rows.map((row) => `<tr>${columns.map((c) => `<td class="${numeric(c) ? ea.cfNum : ''}">${escapeHtml(cellText(c, cellValue(c, row)))}</td>`).join('')}</tr>`).join('');
+  const foot = totals.size
+    ? `<tr class="${ea.cfTotal}">${columns.map((c, i) => `<td class="${numeric(c) ? ea.cfNum : ''}">${totals.has(c.key) ? escapeHtml(cellText(c, sumColumn(rows, c))) : i === 0 ? '합계' : ''}</td>`).join('')}</tr>` : '';
   return `<table class="${ea.cfTable}"><thead><tr>${head}</tr></thead><tbody>${body}${foot}</tbody></table>`;
 };
 
@@ -70,20 +77,21 @@ function TableInput({ field, value, onChange }) {
     if (column.type === 'number') return <input className={ea.cfCell} inputMode="decimal" value={v} aria-label={label} onChange={(e) => setCell(index, column.key, e.currentTarget.value.replace(/[^0-9.-]/g, ''))} />;
     return <input className={ea.cfCell} maxLength={200} value={v} aria-label={label} onChange={(e) => setCell(index, column.key, e.currentTarget.value)} />;
   };
+  const totals = totalColumns(columns);
   const blank = rows.length === 1 && !Object.values(rows[0]).some(Boolean);
   return <div className={ea.cfTableWrap}>
-    <table className={`${ea.cfTable} ${ea.cfTableEdit}`}>
+    <table className={`${ea.cfTable} ${ea.cfTableEdit}`} style={{ minWidth: 72 + columns.length * 84 }}>
       <thead><tr><th className={ea.cfNo}>No</th>{columns.map((c) => <th key={c.key}>{c.label}</th>)}<th className={ea.cfDel} /></tr></thead>
       <tbody>
         {rows.map((row, index) => <tr key={index}>
           <td className={ea.cfNo}>{index + 1}</td>
-          {columns.map((c) => <td key={c.key} className={totalable(c) ? ea.cfNum : ''}>{input(c, row, index)}</td>)}
+          {columns.map((c) => <td key={c.key} className={numeric(c) ? ea.cfNum : ''}>{input(c, row, index)}</td>)}
           <td className={ea.cfDel}><button type="button" aria-label={`${index + 1}번째 줄 빼기`} disabled={blank}
             onClick={() => onChange(rows.length === 1 ? [] : rows.filter((_, i) => i !== index))}>×</button></td>
         </tr>)}
-        {columns.some(totalable) && <tr className={ea.cfTotal}>
+        {totals.size > 0 && <tr className={ea.cfTotal}>
           <td className={ea.cfNo} />
-          {columns.map((c, i) => <td key={c.key} className={totalable(c) ? ea.cfNum : ''}>{totalable(c) ? cellText(c, sumColumn(rows, c)) : i === 0 ? '합계' : ''}</td>)}
+          {columns.map((c, i) => <td key={c.key} className={numeric(c) ? ea.cfNum : ''}>{totals.has(c.key) ? cellText(c, sumColumn(rows, c)) : i === 0 ? '합계' : ''}</td>)}
           <td className={ea.cfDel} />
         </tr>}
       </tbody>

@@ -362,3 +362,56 @@
 .rangeCell { background: var(--dk-bg-fdecec, #fdecec) !important; box-shadow: inset 0 0 0 1px #e8a3a6; }
 .rangeCell :global(input),
 .rangeCell :global(select) { background-color: var(--dk-bg-fdecec, #fdecec) !important; }
+/* 매출 상세 표 = 매입반품 상세와 같은 모양 (디자인만): 흰 행 · 옅은 선 · 읽기 칸은 평범한 글자 ·
+   입력할 수 있는 칸은 옅은 노란 칸 안의 흰 네모 상자(포커스 = 빨간 테두리) · 선택 행은 옅은 분홍 */
+.returnLook :global(.mantine-Table-thead th) { height: 32px; border-color: var(--dk-ln-e0e6ef, #e0e6ef) !important; background: var(--dk-bg-f0f3f7, #f0f3f7) !important; }
+.returnLook tbody td,
+.returnLook :global(.mantine-Table-tbody td) { height: 34px; border: 1px solid var(--dk-ln-e8ecf1, #e8ecf1) !important; background: var(--dk-bg-ffffff, #fff) !important; color: var(--dk-tx-26364e, #26364e) !important; font-size: 12px; }
+.returnLook tbody tr:hover > td { background: var(--dk-bg-f8fafc, #f8fafc) !important; }
+.returnLook tbody tr.selectedRow > td,
+.returnLook tbody tr.selectedRow > td.rowNumberCell { background: var(--dk-bg-fceff0, #fceff0) !important; }
+/* 읽기 전용 칸: 회색 채움 없이 표 글자처럼 */
+.returnLook tbody td :global(input):disabled,
+.returnLook tbody td :global(input):read-only,
+.returnLook tbody tr :global(input).autoFilledInput,
+.returnLook tbody tr :global(input).currentStockInput,
+.returnLook tbody tr.selectedRow > td :global(input):disabled { background: transparent !important; color: var(--dk-tx-26364e, #26364e) !important; }
+.returnLook tbody td :global(input).amountInput { background: transparent !important; }
+/* 숫자 칸은 오른쪽 정렬 */
+.returnLook :global(input)[data-field='myrtle'], .returnLook :global(input)[data-field='thickness'], .returnLook :global(input)[data-field='width'],
+.returnLook :global(input)[data-field='length'], .returnLook :global(input)[data-field='qty'], .returnLook :global(input)[data-field='weight'],
+.returnLook :global(input)[data-field='totalweight'], .returnLook :global(input)[data-field='unitprice'], .returnLook :global(input)[data-field='current_qty'],
+.returnLook :global(input)[data-field='current_weight'], .returnLook :global(input)[data-field='stocksourceline'] { padding-right: 9px; text-align: right; font-variant-numeric: tabular-nums; }
+/* 저장된 전표(글자로 보이는 칸)도 숫자는 오른쪽 */
+.returnLook td:is([data-field='myrtle'], [data-field='thickness'], [data-field='width'], [data-field='length'], [data-field='qty'], [data-field='weight'],
+  [data-field='adjweight'], [data-field='totalweight'], [data-field='unitprice'], [data-field='supplyamt'], [data-field='vat'], [data-field='unitamt'],
+  [data-field='current_qty'], [data-field='current_weight'], [data-field='stocksourceline']) { text-align: right; font-variant-numeric: tabular-nums; }
+.returnLook td:is([data-field='myrtle'], [data-field='thickness'], [data-field='width'], [data-field='length'], [data-field='qty'], [data-field='weight'],
+  [data-field='adjweight'], [data-field='totalweight'], [data-field='unitprice'], [data-field='supplyamt'], [data-field='vat'], [data-field='unitamt'],
+  [data-field='current_qty'], [data-field='current_weight'], [data-field='stocksourceline']) :global(input) { text-align: right; }
+/* 입력할 수 있는 칸 */
+.returnLook tbody td:has(> :global(input):not(:disabled):not(:read-only)) { padding: 3px 5px !important; background: var(--dk-bg-fffdf5, #fffdf5) !important; }
+.returnLook tbody tr.selectedRow > td:has(> :global(input):not(:disabled):not(:read-only)) { background: var(--dk-bg-fceff0, #fceff0) !important; }
+.returnLook tbody td > :global(input):not(:disabled):not(:read-only) {
+  height: 26px; padding: 2px 6px; border: 1px solid var(--dk-ln-cfd8e3, #cfd8e3); border-radius: 4px;
+  background: var(--dk-bg-ffffff, #fff) !important; color: var(--dk-tx-24364b, #24364b) !important; font-size: 12px;
+}
+.returnLook tbody td > :global(input):not(:disabled):not(:read-only):focus { border-color: #e0434b; outline: 0; box-shadow: 0 0 0 2px #e0434b26; }
+:global([data-steel-theme='dark']) .returnLook tbody td,
+:global([data-steel-theme='dark']) .returnLook :global(.mantine-Table-tbody td) { background: transparent !important; border-color: #2f343d !important; color: #d6dbe2 !important; }
+:global([data-steel-theme='dark']) .returnLook :global(.mantine-Table-thead th) { background: #262a31 !important; border-color: #353b45 !important; }
+:global([data-steel-theme='dark']) .returnLook tbody tr.selectedRow > td { background: #3a2226 !important; }
+:global([data-steel-theme='dark']) .returnLook tbody td :global(input):disabled,
+:global([data-steel-theme='dark']) .returnLook tbody tr :global(input).autoFilledInput { color: #d6dbe2 !important; }
+:global([data-steel-theme='dark']) .returnLook tbody td:has(> :global(input):not(:disabled):not(:read-only)) { background: #23262c !important; }
+:global([data-steel-theme='dark']) .returnLook tbody td > :global(input):not(:disabled):not(:read-only) { background: #1d2025 !important; color: #e2e6ec !important; border-color: #3a404a; }
+
+/* 입력 칸만 매입반품 상세처럼 (재고이전 · 가공 상세 표): 옅은 노란 칸 안의 흰 네모 상자 · 포커스 = 빨간 테두리. 표 나머지 모양은 그대로 */
+.boxInputs tbody td:has(> input:not([type='checkbox']):not([type='radio']):not(:disabled):not(:read-only)) { padding: 3px 5px !important; background-color: var(--dk-bg-fffdf5, #fffdf5) !important; }
+.boxInputs tbody td > input:not([type='checkbox']):not([type='radio']):not(:disabled):not(:read-only) {
+  height: 26px !important; padding: 2px 6px !important; border: 1px solid var(--dk-ln-cfd8e3, #cfd8e3) !important; border-radius: 4px !important;
+  background: var(--dk-bg-ffffff, #fff) !important; color: var(--dk-tx-24364b, #24364b) !important; box-shadow: none !important; outline: 0 !important; font-size: 12px !important;
+}
+.boxInputs tbody td > input:not([type='checkbox']):not([type='radio']):not(:disabled):not(:read-only):focus { border-color: #e0434b !important; box-shadow: 0 0 0 2px #e0434b26 !important; }
+:global([data-steel-theme='dark']) .boxInputs tbody td:has(> input:not([type='checkbox']):not([type='radio']):not(:disabled):not(:read-only)) { background-color: #23262c !important; }
+:global([data-steel-theme='dark']) .boxInputs tbody td > input:not([type='checkbox']):not([type='radio']):not(:disabled):not(:read-only) { background: #1d2025 !important; color: #e2e6ec !important; border-color: #3a404a !important; }

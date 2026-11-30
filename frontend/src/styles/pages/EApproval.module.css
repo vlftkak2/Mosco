@@ -8,7 +8,6 @@
 .backLink:hover { background: var(--dk-bg-f3f5f8, #f3f5f8); color: var(--dk-tx-111827, #111827); }
 
 /* 양식 고르기 */
-.formPicker { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; }
 .formChip { height: 32px; padding: 0 14px; border: 1px solid var(--dk-ln-dfe3e8, #dfe3e8); border-radius: 16px; background: var(--dk-bg-ffffff, #fff); color: var(--dk-tx-4b5563, #4b5563); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
 .formChip:hover { border-color: #e0434b; color: var(--dk-tx-e0434b, #e0434b); }
 .formChipOn { border-color: #e0434b; background: var(--dk-bg-fff5f5, #fff5f5); color: var(--dk-tx-c4363f, #c4363f); }
@@ -298,6 +297,25 @@ button.lineMiniBad:hover { text-decoration-color: var(--dk-tx-e0434b, #e0434b); 
 .lsListCount { color: var(--dk-tx-9aa3af, #9aa3af); font-size: 12.5px; font-weight: 700; }
 .lsTableArea { margin-bottom: 20px !important; }
 
+/* 새 문서 작성: 양식 카드 고르기 (간결 디자인: 얇은 선 · 빨강 강조 · 아이콘 없음) */
+.pickPanel.pickPanel { flex: 1 1 0; padding: 22px 26px; }
+.pickHead h2 { margin: 0; color: var(--dk-tx-111827, #111827); font-size: 18px; font-weight: 700; letter-spacing: -.4px; }
+.pickHead p { margin: 4px 0 0; color: var(--dk-tx-6b7280, #6b7280); font-size: 12.5px; }
+.pickFilters { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 16px; }
+.pickFilters .formChip span { margin-left: 3px; color: var(--dk-tx-9aa3af, #9aa3af); font-size: 12px; }
+.pickFilters .formChipOn span { color: inherit; }
+.pickGroup { margin-top: 22px; }
+.pickGroupHead { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; color: var(--dk-tx-111827, #111827); font-size: 14px; font-weight: 700; }
+.pickGroupHead span { padding: 1px 7px; border-radius: 9px; background: var(--dk-bg-fdeced, #fdeced); color: #e0434b; font-size: 11.5px; font-weight: 700; }
+.pickGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.pickCard { display: flex; min-height: 64px; justify-content: center; flex-direction: column; align-items: stretch; gap: 6px; padding: 16px 18px; border: 1px solid var(--dk-ln-e3e7ec, #e3e7ec); border-radius: 8px; background: var(--dk-bg-ffffff, #fff); color: inherit; font: inherit; text-align: left; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+.pickCard:hover { border-color: #e0434b; box-shadow: 0 2px 10px rgba(224, 67, 75, .08); }
+.pickCard:focus-visible { outline: 2px solid #e0434b; outline-offset: 1px; }
+.pickTop { display: flex; align-items: center; gap: 8px; }
+.pickTop b { min-width: 0; flex: 1 1 auto; overflow: hidden; color: var(--dk-tx-111827, #111827); font-size: 14.5px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.pickTop em { flex: none; padding: 2px 8px; border-radius: 10px; background: var(--dk-bg-f2f4f7, #f2f4f7); color: var(--dk-tx-6b7280, #6b7280); font-size: 11px; font-style: normal; font-weight: 600; }
+.pickTop .pickWarn { background: var(--dk-bg-fdeced, #fdeced); color: #e0434b; }
+
 /* ── 추가 양식 (CustomFormView · CustomFormEditor) ───────────────────────── */
 /* HTML 서식: 표 기본 모양 (서식에 스타일이 없어도 읽히게) */
 .cfTemplate { overflow-x: auto; color: var(--dk-tx-111827, #111827); font-size: 13px; line-height: 1.55; }
@@ -333,6 +351,7 @@ button.lineMiniBad:hover { text-decoration-color: var(--dk-tx-e0434b, #e0434b); 
 .cfTable td { height: 32px; padding: 0 8px; border: 1px solid var(--dk-ln-e1e5ea, #e1e5ea); color: var(--dk-tx-333333, #333); }
 .cfTable .cfNum { text-align: right; font-variant-numeric: tabular-nums; }
 .cfTable .cfTotal td { background: var(--dk-bg-fafafa, #fafafa); font-weight: 700; }
+.cfTableEdit { width: 100%; table-layout: fixed; }   /* 열은 같은 폭, 좁으면 표만 가로 스크롤 (최소 폭은 화면에서) */
 .cfTableEdit td { padding: 2px 3px; }
 .cfTableEdit .cfNo { width: 40px; color: var(--dk-tx-999999, #999); text-align: center; }
 .cfTableEdit .cfDel { width: 32px; text-align: center; }
@@ -349,13 +368,13 @@ button.lineMiniBad:hover { text-decoration-color: var(--dk-tx-e0434b, #e0434b); 
 .cfReadTable { overflow-x: auto; }
 
 /* 양식관리 (급여등록과 같은 배치 · 글자 · 입력칸: 왼쪽 목록 · 오른쪽 선택한 양식) */
-/* 목록 칸은 언제나 300px (양식 추가 · 기본 양식 · 추가 양식 모두 같은 폭) — 급여등록 entryLayout 보다 우선하도록 클래스 두 번 */
-.fmLayout.fmLayout { grid-template-columns: 300px minmax(0, 1fr); }
+/* 목록 칸은 언제나 280px (양식 추가 · 기본 양식 · 추가 양식 모두 같은 폭) — 급여등록 entryLayout 보다 우선하도록 클래스 두 번 */
+.fmLayout.fmLayout { grid-template-columns: 280px minmax(0, 1fr); }
 /* 기본 양식 안내: 화면 끝까지 늘리지 않고 내용 크기만큼 */
 .fmCompact.fmCompact { max-width: 920px; height: auto; align-self: start; }
 .fmCompact > div:nth-child(2) { flex: none; overflow: visible; }
 /* 양식 추가 · 고치기: 목록 | 입력칸 | 미리보기 */
-.fmLayout.fmLayout3 { grid-template-columns: 300px minmax(480px, 1fr) minmax(340px, 440px); }
+.fmLayout.fmLayout3 { grid-template-columns: 280px minmax(420px, 1.2fr) minmax(300px, 1fr); }
 .fmHead { flex-wrap: nowrap; padding-top: 8px; padding-bottom: 8px; min-height: 48px; }
 .fmHead h3 { font-size: 15px; letter-spacing: -.2px; white-space: nowrap; }
 .fmTabs { margin-left: auto; }
@@ -385,13 +404,12 @@ button.lineMiniBad:hover { text-decoration-color: var(--dk-tx-e0434b, #e0434b); 
 .fmColTitle { margin-bottom: 6px; color: var(--dk-tx-555555, #555); font-size: 12px; }
 .fmColTitle b { color: var(--dk-tx-222222, #222); font-weight: 700; }
 .fmColTitle span { margin-left: 6px; color: var(--dk-tx-aaaaaa, #aaa); }
-.fmColLine { display: grid; grid-template-columns: minmax(90px, 1fr) 108px minmax(150px, 1.4fr) 24px; align-items: center; gap: 6px; padding: 2px 0; }
+.fmColLine { display: grid; grid-template-columns: minmax(0, 1fr) minmax(96px, 128px) 24px; align-items: center; gap: 6px; padding: 2px 0; }
 .fmColLine input, .fmColLine select { height: 28px; font-size: 12.5px; }
 .fmColHead { padding: 0 0 2px; color: var(--dk-tx-999999, #999); font-size: 11.5px; font-weight: 600; }
-.fmFormula { display: grid; grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1fr); align-items: center; gap: 4px; }
+.fmFormula { display: grid; grid-column: 1 / 3; grid-template-columns: 16px minmax(0, 150px) 14px minmax(0, 150px); align-items: center; gap: 4px; margin: 0 0 4px; padding-left: 12px; }
 .fmFormula em { color: var(--dk-tx-999999, #999); font-size: 12px; font-style: normal; text-align: center; }
 .fmFormula select.fmCalcEmpty { border-color: #e0434b; color: #e0434b; }
-.fmNoFormula { padding-left: 8px; color: var(--dk-tx-cccccc, #ccc); font-size: 12px; }
 .fmColBox > input.fmNeed { border-color: #e0434b; }
 .fmColDel { width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--dk-tx-999999, #999); font-size: 13px; cursor: pointer; }
 .fmColDel:hover:not(:disabled) { background: var(--dk-bg-f1f2f5, #f1f2f5); color: #e0434b; }
@@ -399,8 +417,6 @@ button.lineMiniBad:hover { text-decoration-color: var(--dk-tx-e0434b, #e0434b); 
 .fmColAdd { margin-top: 6px; height: 26px; padding: 0 10px; border: 1px dashed var(--dk-ln-cfd4da, #cfd4da); border-radius: 4px; background: var(--dk-bg-ffffff, #fff); color: var(--dk-tx-555555, #555); font: inherit; font-size: 12px; cursor: pointer; }
 .fmColAdd:hover { border-color: #e0434b; border-style: solid; color: #e0434b; }
 /* 입력칸 안내 · 표 계산 열 */
-.fmGuide { margin: -2px 0 8px; color: var(--dk-tx-888888, #888); font-size: 12px; }
-.fmGuide em { margin-left: 4px; color: var(--dk-tx-aaaaaa, #aaa); font-style: normal; }
 .cfCalc { display: block; padding: 0 8px; color: var(--dk-tx-222222, #222); font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
 /* 기본 양식 안내: 이름 | 내용 칸 */
 .fmInfo { margin: 0; overflow: hidden; border: 1px solid var(--dk-ln-e6e8ec, #e6e8ec); border-radius: 6px; font-size: 13px; }
@@ -409,15 +425,33 @@ button.lineMiniBad:hover { text-decoration-color: var(--dk-tx-e0434b, #e0434b); 
 .fmInfo dt { padding: 11px 14px; background: var(--dk-bg-f7f8fa, #f7f8fa); color: var(--dk-tx-555555, #555); font-weight: 600; }
 .fmInfo dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 0; padding: 11px 14px; color: var(--dk-tx-222222, #222); }
 .fmInfo small { color: var(--dk-tx-999999, #999); font-size: 12px; }
+.fmCategory.fmCategory { width: 110px; flex: none; padding-right: 4px; cursor: pointer; }
+.fmInfo dd .fmCategory { height: 30px; }
+.fmInfo dd:has(.fmCategory) { align-items: center; }
+/* 양식 목록 아래: 분류 요약 + [분류 관리] */
+.fmCatBar.fmCatBar { padding: 8px 12px; }
+.fmCatBar > span { min-width: 0; flex: 1 1 auto; overflow: hidden; color: var(--dk-tx-777777, #777); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.fmCatBar b { color: var(--dk-tx-222222, #222); }
+/* 분류 관리 창 */
+.catBox { padding: 18px 20px 16px; }
+.catHead h3 { margin: 0; color: var(--dk-tx-222222, #222); font-size: 16px; font-weight: 700; }
+.catHead span { display: block; margin-top: 3px; color: var(--dk-tx-888888, #888); font-size: 12px; }
+.catList { margin: 14px 0 8px; border-top: 1px solid var(--dk-ln-e4e4e4, #e4e4e4); }
+.catRow { display: grid; grid-template-columns: 22px minmax(0, 1fr) 48px 76px; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--dk-ln-f0f2f5, #f0f2f5); }
+.catNo { color: var(--dk-tx-9aa3af, #9aa3af); font-size: 12px; text-align: center; }
+.catUsed { color: var(--dk-tx-9aa3af, #9aa3af); font-size: 11.5px; text-align: right; white-space: nowrap; }
+.catHint { margin: 10px 0 0; color: var(--dk-tx-9aa3af, #9aa3af); font-size: 12px; }
+.catFoot { display: flex; justify-content: flex-end; gap: 6px; margin-top: 14px; }
+.fmInfoActions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 12px; }
 .fmInfoFoot { margin: 10px 0 0; color: var(--dk-tx-888888, #888); font-size: 12.5px; }
 
 /* 미리보기: 화면 크기에 맞춘 작은 문서 (제목 14px · 얇은 선 · '항목명 | 입력' 한 줄씩) */
 .fePaper.fmSheet { padding: 14px 16px 4px; border-color: var(--dk-ln-e6e8ec, #e6e8ec); border-radius: 6px; }
 .fePaper.fmSheet h4 { padding-bottom: 10px; border-bottom: 1px solid var(--dk-ln-333333, #333); font-size: 14px; font-weight: 700; letter-spacing: -.2px; }
 .fieldGrid.fmSheetGrid { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 4px 0 8px; }
-.fmSheetGrid > div:has(> span.label) { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: start; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--dk-ln-f2f3f5, #f2f3f5); }
+.fmSheetGrid > div:has(> span.label) { padding: 8px 0 10px; border-bottom: 1px solid var(--dk-ln-f2f3f5, #f2f3f5); }
 .fmSheetGrid > div:has(> span.label):last-child { border-bottom: 0; }
-.fmSheetGrid .label { margin: 0; padding-top: 8px; font-size: 12.5px; font-weight: 600; }
+.fmSheetGrid .label { margin: 0 0 5px; font-size: 12.5px; font-weight: 600; }
 .fmSheetGrid :global(.mantine-Input-input), .fmSheetGrid :global(.mantine-Textarea-input) { min-height: 32px; font-size: 13px; }
 .fmSheetGrid .cfTemplate { font-size: 13px; }
 @media (max-width: 1100px) { .fmLayout.fmLayout, .fmLayout.fmLayout3 { grid-template-columns: minmax(0, 1fr); } }

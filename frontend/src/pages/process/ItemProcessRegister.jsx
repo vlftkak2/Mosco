@@ -831,8 +831,8 @@ export default function ItemProcessRegister() {
     setHeader((current) => ({ ...current, warehousecode: warehouseCode, warehousecodename: selectedWarehouse.warehousecodename || warehouseCode }));
     setSources((current) => [...current, ...addedSources]);
     const addedIds = addedSources.map((source) => source.id);
-    setSelectedDetailIds(addedIds);
-    selectionAnchorRef.current = addedIds.at(-1) || '';
+    setSelectedDetailIds([]);   // 매출반품처럼 불러온 줄은 체크하지 않는다 (필요하면 직접 체크)
+    selectionAnchorRef.current = '';
     lastAddTargetRef.current = addedIds.length ? { sourceId: addedIds.at(-1), parentId: null } : null;
     return true;
   };
@@ -930,9 +930,11 @@ export default function ItemProcessRegister() {
   // 원소재 투입량: 판재·코일 모두 투입 수량을 입력하고, 중량은 현재고 비율로 계산 (다 쓰면 현재고 중량 그대로)
   const updateSourceQty = (sourceId, value) => setSources((current) => current.map((source) => {
     if (source.id !== sourceId) return source;
-    const text = cleanSourceInput(value);
-    const qty = num(text);
     const stockQty = num(source.stock.qty);
+    // 현재고 수량보다 크게는 넣을 수 없다 (매출 · 반품 선택 창처럼 넘으면 현재고 수량으로 고정)
+    const typed = cleanSourceInput(value);
+    const text = stockQty > 0 && num(typed) > stockQty ? String(stockQty) : typed;
+    const qty = num(text);
     const stockWeight = num(source.stock.weight);
     const weight = !text || qty <= 0 || stockQty <= 0 ? '' : qty >= stockQty ? String(stockWeight) : String(Math.round(stockWeight * qty / stockQty * 100) / 100);
     return { ...source, qty: text, weight };
@@ -1471,10 +1473,10 @@ export default function ItemProcessRegister() {
   ), [documents, documentTotal, documentPage, documentPageSize, documentTableWidth, documentColumnWidths, selectedProcessno, prefetchDocument, openDocument, loadDocuments, loading, documentSubtotals, syncDocumentScroll]);
   const headerFields = useMemo(() => (
     <Box className={classes.headerGrid}>
-            <ErpDateInput label="가공일자" disabled={readOnly} value={header.processdate} onChange={(e) => { const { value: nextValue } = e.currentTarget; setHeader((h) => ({ ...h, processdate: nextValue })); }} />
-            <LazySelect ref={customerRef} label="가공처" searchable autoSelectOnBlur disabled={readOnly} data={customerData}
+            <ErpDateInput className={inboundClasses.pointerField} label="가공일자" disabled={readOnly} value={header.processdate} onChange={(e) => { const { value: nextValue } = e.currentTarget; setHeader((h) => ({ ...h, processdate: nextValue })); }} />
+            <LazySelect ref={customerRef} className={inboundClasses.pointerField} label="가공처" searchable autoSelectOnBlur disabled={readOnly} data={customerData}
               dropdownOpened={customerDropdownOpen} onDropdownOpen={() => { if (!suppressCustomerDropdownRef.current) setCustomerDropdownOpen(true); }} onDropdownClose={() => setCustomerDropdownOpen(false)} value={header.customcode || null} onChange={(value) => { const item = options.customers.find((x) => x.code === value); setHeader((h) => ({ ...h, customcode: value || '', customname: item?.name || (value && value === h.customcode ? h.customname : '') })); }} />
-            <LazySelect label="입고창고" searchable autoSelectOnBlur disabled={readOnly || hasSources} data={warehouseData} value={header.warehousecode || null} onChange={(value) => { const item = options.warehouses.find((x) => x.code === value); setHeader((h) => ({ ...h, warehousecode: value || '', warehousecodename: item?.name || (value && value === h.warehousecode ? h.warehousecodename : '') })); }} />
+            <LazySelect className={inboundClasses.pointerField} label="입고창고" searchable autoSelectOnBlur disabled={readOnly || hasSources} data={warehouseData} value={header.warehousecode || null} onChange={(value) => { const item = options.warehouses.find((x) => x.code === value); setHeader((h) => ({ ...h, warehousecode: value || '', warehousecodename: item?.name || (value && value === h.warehousecode ? h.warehousecodename : '') })); }} />
             <TextInput label="담당자" disabled={readOnly} value={header.manager} onChange={(e) => { const { value: nextValue } = e.currentTarget; setHeader((h) => ({ ...h, manager: nextValue })); }} />
             <TextInput label="비고" disabled={readOnly} value={header.description} onChange={(e) => { const { value: nextValue } = e.currentTarget; setHeader((h) => ({ ...h, description: nextValue })); }} />
           </Box>
@@ -1524,7 +1526,7 @@ export default function ItemProcessRegister() {
           <Group className={classes.sectionHeader} justify="space-between"><Group gap={8}><Text className={inboundClasses.sectionTitle} fw={700}>가공 상세</Text><Badge color="gray" variant="light" className={classes.count}>{selectedProcessno || '신규'} · {sources.length}개 원소재</Badge>{planLink && <Badge color="red" variant="light" className={classes.count} title="가공 최적화 확정 계획에서 불러온 전표입니다. 저장하면 계획이 가공완료됩니다.">가공계획 {planLink.planno}</Badge>}</Group><Group gap="sm"><Text size="xs" c={Math.abs(totalSourceWeight - totalLeafWeight) <= 0.001 ? 'teal' : 'red'}>투입 {numberText(totalSourceWeight)} KG · 최종제품 {numberText(totalLeafWeight)} KG</Text></Group></Group>
           {headerFields}
           <Box ref={detailViewportRef} className={classes.detailViewport} {...detailGridProps}>
-            <table className={classes.detailTable} style={{ width: `${detailTableWidth}px`, minWidth: `${detailTableWidth}px` }}><colgroup>{DETAIL_COLUMNS.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: `${detailColumnWidths[column.key] ?? column.width}px` }} />)}</colgroup><thead><tr>{DETAIL_COLUMNS.map((column) => <th key={column.key} className={classes.resizableHeader} style={{ width: `${detailColumnWidths[column.key] ?? column.width}px` }}>{column.key === 'select' ? detailRowIds.length > 0 && <input type="checkbox" aria-label="상세 전체 선택" checked={allDetailsSelected} disabled={structureLocked} onChange={(event) => { setSelectedDetailIds(event.currentTarget.checked ? detailRowIds : []); selectionAnchorRef.current = ''; }} /> : <>{column.label}{column.required && <span style={{ color: '#e03131' }}> *</span>}</>}<span className={classes.columnResizeHandle} data-column-key={column.key} onPointerDown={(event) => startTableColumnResize(event, DETAIL_COLUMNS, detailColumnWidths, setDetailColumnWidths, 1320)} role="separator" aria-label={`${column.label || '선택'} 열 너비 조절`} /></th>)}</tr></thead>
+            <table className={`${classes.detailTable} ${outboundClasses.boxInputs}`} style={{ width: `${detailTableWidth}px`, minWidth: `${detailTableWidth}px` }}><colgroup>{DETAIL_COLUMNS.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: `${detailColumnWidths[column.key] ?? column.width}px` }} />)}</colgroup><thead><tr>{DETAIL_COLUMNS.map((column) => <th key={column.key} className={classes.resizableHeader} style={{ width: `${detailColumnWidths[column.key] ?? column.width}px` }}>{column.key === 'select' ? detailRowIds.length > 0 && <input type="checkbox" aria-label="상세 전체 선택" checked={allDetailsSelected} disabled={structureLocked} onChange={(event) => { setSelectedDetailIds(event.currentTarget.checked ? detailRowIds : []); selectionAnchorRef.current = ''; }} /> : <>{column.label}{column.required && <span style={{ color: '#e03131' }}> *</span>}</>}<span className={classes.columnResizeHandle} data-column-key={column.key} onPointerDown={(event) => startTableColumnResize(event, DETAIL_COLUMNS, detailColumnWidths, setDetailColumnWidths, 1320)} role="separator" aria-label={`${column.label || '선택'} 열 너비 조절`} /></th>)}</tr></thead>
               <tbody>{sources.flatMap((source, sourceIndex) => {
                 const sourceRow = <tr className={classes.sourceRow} key={source.id} data-row-key={source.id}><td className={classes.checkCell}><input type="checkbox" aria-label={`원소재 ${sourceIndex + 1} 선택`} checked={selectedDetailIds.includes(source.id)} disabled={structureLocked} onChange={(event) => toggleDetailSelection(source.id, event.nativeEvent.shiftKey)} /></td><td className={classes.noCell}><div className={classes.noCellContent}><span className={classes.sourceNoLabel}><span>{sourceIndex + 1}</span><Badge size="xs" variant="light">원소재</Badge></span><ActionIcon size="xs" variant="subtle" color="red" disabled={structureLocked} title="가공품 추가" onClick={() => addProduct(source.id)}><IconPlus size={13} /></ActionIcon></div></td><td>재고 연결</td><td></td><td>{source.stock.itemname}</td><td>{source.stock.productname || ''}</td><td>{specText(source.stock.thickness)}</td><td>{specText(source.stock.width)}</td><td>{specText(source.stock.length)}</td><td>{source.inputEditable && !structureLocked
                   ? <input className={classes.sourceInput} data-detail-field="sourceqty" onKeyDown={handleDetailGridKeyDown} inputMode="decimal" aria-label="투입 수량" placeholder={`현재고 ${numberText(source.stock.qty)}`} title={`현재고 수량 ${numberText(source.stock.qty)} 이내`}

@@ -118,6 +118,15 @@ class FormInput(BaseModel):
     formname: str = Field(min_length=1, max_length=100)
     fields: list[dict] = Field(default_factory=list, max_length=30)
     template: str = Field(default="", max_length=200_000)
+    category: str = Field(default="", max_length=20)
+
+
+class CategoryInput(BaseModel):
+    category: str = Field(default="", max_length=20)
+
+
+class CategoriesInput(BaseModel):
+    items: list[dict] = Field(default_factory=list, max_length=20)
 
 
 class TemplateInput(BaseModel):
@@ -126,12 +135,22 @@ class TemplateInput(BaseModel):
 
 @router.post("/admin/forms")
 def create_form(data: FormInput, user: dict = Depends(security_module.get_current_user)):
-    return _call(eapproval_module.create_form, user, data.formname, data.fields, data.template)
+    return _call(eapproval_module.create_form, user, data.formname, data.fields, data.template, data.category)
 
 
 @router.put("/admin/forms/{formcode}")
 def update_form(formcode: str, data: FormInput, user: dict = Depends(security_module.get_current_user)):
-    return _call(eapproval_module.update_form, user, formcode, data.formname, data.fields, data.template)
+    return _call(eapproval_module.update_form, user, formcode, data.formname, data.fields, data.template, data.category)
+
+
+@router.put("/admin/categories")
+def save_categories(data: CategoriesInput, user: dict = Depends(security_module.get_current_user)):
+    return _call(eapproval_module.save_categories, user, data.items)
+
+
+@router.put("/admin/forms/{formcode}/category")
+def set_form_category(formcode: str, data: CategoryInput, user: dict = Depends(security_module.get_current_user)):
+    return _call(eapproval_module.set_form_category, user, formcode, data.category)
 
 
 @router.delete("/admin/forms/{formcode}")

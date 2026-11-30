@@ -3,6 +3,7 @@ import axios from 'axios';
 import { Loader, Modal } from '@mantine/core';
 import classes from '../../styles/pages/StockCostHistoryModal.module.css';
 import { apiErrorMessage } from '../../utils/apiError';
+import { ColumnResizeHandle, pickerClasses, useResizableColumns } from '../../components/common/PickerModal';   // 머리글 오른쪽 끝을 끌어 칸 너비 조절
 
 // 현재고 > 행 더블클릭: 재고 원가 이력.
 // - 원가 구성: 원 전표(매입 · 기초)부터 재고이전 · 가공을 거쳐 이 재고가 만들어지기까지
@@ -55,7 +56,24 @@ const stepFormula = (step) => {
   return step.takes_all ? `잔량 전부 → ${won(step.before_cost)}` : `${won(step.before_cost)} × ${kg(step.weight)} ÷ ${kg(step.before_weight)} = ${won(step.raw_cost)}`;
 };
 
+// 출고 · 반품 내역 칸 (머리글 오른쪽 끝을 끌어 너비 조절 · 두 번 누르면 원래대로)
+const STEP_COLUMNS = [
+  { key: 'date', label: '일자', width: 86 },
+  { key: 'kind', label: '구분', width: 66 },
+  { key: 'doc', label: '전표번호', width: 140 },
+  { key: 'customer', label: '거래처', width: 94 },
+  { key: 'weight', label: '출고중량', width: 64, right: true },
+  { key: 'formula', label: '산식', width: 230, fill: true },   // 남는 너비를 모두 차지 (230 은 최소 — 산식 한 줄)
+  { key: 'cost', label: '출고원가', width: 90, right: true },
+  { key: 'real', label: '매입가액', width: 80, right: true },
+  { key: 'exp', label: '매입부대비', width: 80, right: true },
+  { key: 'fee', label: '가공비', width: 86, right: true },
+  { key: 'after', label: '재고금액', width: 90, right: true },
+  { key: 'afterWeight', label: '재고중량', width: 68, right: true },
+];
+
 export default function StockCostHistoryModal({ lot, onClose }) {
+  const stepCols = useResizableColumns(STEP_COLUMNS);
   const [state, setState] = useState({ key: '', data: null, error: '' });
   const key = lot ? `${lot.sourcetype}:${lot.sourceno}:${lot.sourceline}` : '';
 
@@ -112,7 +130,7 @@ export default function StockCostHistoryModal({ lot, onClose }) {
                 <i className={classes.op} aria-hidden="true">=</i>
                 <div className={`${classes.metric} ${classes.metricMain}`}><span>재고금액</span><b>{won(summary.stock_cost)}<small>원</small></b><em>{kg(summary.stock_weight)} kg</em></div>
                 <div className={`${classes.metric} ${classes.metricSide}`}><span>kg당 원가</span><b>{perKg(summary.stock_cost, summary.stock_weight)}<small>원</small></b>
-                  <em className={summary.balanced ? classes.checkOk : classes.checkBad}>{summary.balanced ? '원가 검증 정상' : '원가 합계 불일치 — 확인 필요'}</em></div>
+                  {!summary.balanced && <em className={classes.checkBad}>원가 합계 불일치 — 확인 필요</em>}</div>
               </div>
             </section>
 
@@ -150,17 +168,10 @@ export default function StockCostHistoryModal({ lot, onClose }) {
                 <p>출고원가 = 직전 재고금액 × 출고중량 ÷ 직전 재고중량 (원 단위 반올림, 잔량을 모두 출고하면 남은 금액 전부) · 매출반품은 그 매출 원가를 반품 비율로 되돌립니다 (+)</p>
               </div>
               {steps.length ? <div className={classes.tableBox}>
-                <table className={classes.table}>
-                  <colgroup>
-                    <col style={{ width: 86 }} /><col style={{ width: 64 }} /><col style={{ width: 156 }} /><col style={{ width: 92 }} />
-                    <col style={{ width: 64 }} /><col /><col style={{ width: 86 }} /><col style={{ width: 80 }} /><col style={{ width: 76 }} />
-                    <col style={{ width: 56 }} /><col style={{ width: 80 }} /><col style={{ width: 64 }} />
-                  </colgroup>
-                  <thead><tr>
-                    <th>일자</th><th>구분</th><th>전표번호</th><th>거래처</th><th className={classes.r}>출고중량</th><th>산식</th>
-                    <th className={classes.r}>출고원가</th><th className={classes.r}>매입가액</th><th className={classes.r}>매입부대비</th>
-                    <th className={classes.r}>가공비</th><th className={classes.r}>재고금액</th><th className={classes.r}>재고중량</th>
-                  </tr></thead>
+                <table className={classes.table} style={{ width: `max(100%, ${stepCols.tableWidth}px)` }}>
+                  <colgroup>{STEP_COLUMNS.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: column.fill && stepCols.widthOf(column) === column.width ? undefined : stepCols.widthOf(column) }} />)}</colgroup>
+                  <thead><tr>{STEP_COLUMNS.map((column) => <th key={column.key} className={`${column.right ? classes.r : ''} ${pickerClasses.resizableHead}`}>
+                    {column.label}<ColumnResizeHandle column={column} columns={stepCols} /></th>)}</tr></thead>
                   <tbody>{steps.map((step) => { const formula = stepFormula(step); return <tr key={`${step.receiptno}:${step.lineno}`}>
                     <td>{day(step.iniodate)}</td>
                     <td>{step.kindname}</td>

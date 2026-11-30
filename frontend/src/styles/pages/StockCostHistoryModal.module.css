@@ -40,8 +40,7 @@
 .metricMain { border-color: var(--ch-red-line); background: var(--ch-red-soft); }
 .metricMain b { color: var(--ch-red-ink); }
 .metricSide { margin-left: 14px; }
-.checkOk, .checkBad { align-self: flex-start; margin-top: 1px; padding: 0 7px; border-radius: 9px; font-size: 11px !important; font-weight: 700; line-height: 18px; }
-.checkOk { background: var(--ch-ok-soft); color: var(--ch-ok) !important; }
+.checkBad { align-self: flex-start; margin-top: 1px; padding: 0 7px; border-radius: 9px; font-size: 11px !important; font-weight: 700; line-height: 18px; }
 .checkBad { background: var(--ch-red-soft); color: var(--ch-red-ink) !important; }
 
 /* ── 섹션 ── */
@@ -76,9 +75,9 @@
 
 /* 출고 내역 표 */
 .tableBox { overflow-x: auto; border-top: 1px solid var(--ch-line); }
-.table { width: 100%; min-width: 1100px; border-collapse: collapse; table-layout: fixed; font-size: 12.5px; }
+.table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12.5px; }
 .table th { height: 36px; padding: 0 8px; border-bottom: 1px solid var(--ch-line); background: var(--ch-soft); color: var(--ch-sub); font-weight: 700; text-align: left; white-space: nowrap; }
-.table td { height: 38px; padding: 0 8px; border-bottom: 1px solid var(--ch-line2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.table td { height: 38px; padding: 0 8px; border-bottom: 1px solid var(--ch-line2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .table tbody tr:hover td { background: var(--ch-red-soft); }
 .r { text-align: right !important; }
 .strong { font-weight: 700; }
