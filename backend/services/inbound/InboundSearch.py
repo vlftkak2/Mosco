@@ -43,7 +43,7 @@ def _rows_sql(include_sales_cost: bool, include_process_cost: bool) -> str:
            JOIN Inbound03t AS e ON e.companyid = h.companyid AND e.receiptno = h.receiptno
            LEFT JOIN LATERAL (SELECT d.warehousecode, d.warehousecodename FROM Inbound02t d
                               WHERE d.companyid = h.companyid AND d.receiptno = h.receiptno ORDER BY d.lineno LIMIT 1) w ON TRUE""",
-        # 매입반품: 같은 목록에 마이너스 줄 (합계가 거래처원장 · 대시보드와 같게). 비고가 없으면 원전표 번호
+        # 매입반품: 같은 목록에 마이너스 줄 (합계가 거래처원장 · 대시보드와 같게). 비고는 입력한 것만
         """SELECT 'RETURN', 1, h.companyid, h.receptdate, h.receiptno, d.lineno,
                   h.customcode, h.customname, d.warehousecode, d.warehousecodename, d.productname,
                   d.itemcode, d.itemname, d.materialname, d.surfacename, d.myrtle,

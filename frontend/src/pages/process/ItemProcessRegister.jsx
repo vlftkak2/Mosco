@@ -1,7 +1,8 @@
 import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, forwardRef } from 'react';
 import axios from 'axios';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { usePageActivation } from '../../components/common/usePageReactivated';
+import usePageReactivated, { usePageActivation } from '../../components/common/usePageReactivated';
+import DeleteLockBadge, { BlockingDocList } from '../../components/common/DeleteLockBadge';
 import { LinkedOrderBadge, linkedReason } from '../../components/common/LinkedOrderNotice';
 import { loadXLSXOrNotify } from '../../utils/excelSafe';
 import {
@@ -30,6 +31,8 @@ import { loadMaster, peekMaster } from '../../utils/masterCache';
 import useExcelGrid from '../ai/useExcelGrid';
 
 
+// 서버 get_document 머리의 delete_lock_* → 배지 · 삭제 창 값
+const lockOf = (header) => ({ label: header?.delete_lock_label || '', message: header?.delete_lock || '', docs: header?.delete_lock_docs || [] });
 const authConfig = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } });
 const today = () => {
   const d = kstDate();
@@ -663,6 +666,8 @@ export default function ItemProcessRegister() {
   };
   const [selectedProcessno, setSelectedProcessno] = useState('');
   const selectedProcessnoRef = useRef('');
+  // 저장된 가공전표의 삭제를 막는 사유 (월마감 · 가공품 사용 · 계획/주문 연결) — 배지 · 삭제 창에 쓴다 (매입등록과 같은 모양)
+  const [deleteLock, setDeleteLock] = useState({ label: '', message: '', docs: [] });
   // 저장된 가공전표는 다른 등록 화면(매입·매출·재고이동)처럼 읽기 전용. 바꾸려면 삭제 후 다시 등록한다
   const readOnly = Boolean(selectedProcessno);
   useUnsavedChanges(!readOnly && sources.length > 0);   // 새 가공전표에 재고를 담았으면 탭 닫기 전에 확인
@@ -699,13 +704,25 @@ export default function ItemProcessRegister() {
     selectedProcessnoRef.current = '';
     setSelectedProcessno('');
     setPlanLink(null);
+    setDeleteLock({ label: '', message: '', docs: [] });
   }, []);
 
+  // 열린 전표의 배지만 서버에서 다시 읽는다 (조회 · 탭 복귀 때). 받아 둔 전표 캐시도 비운다
+  // (다른 탭에서 매출 · 가공 · 이동 · 월마감을 했을 수 있다)
+  const refreshLock = useCallback(() => {
+    documentCacheRef.current.clear();
+    documentDataRef.current.clear();
+    const processno = selectedProcessnoRef.current;
+    if (!processno) return;
+    axios.get(`/api/item-process-register/documents/${encodeURIComponent(processno)}`, authConfig())
+      .then(({ data }) => { if (selectedProcessnoRef.current === processno) setDeleteLock(lockOf(data?.header)); })
+      .catch(() => {});
+  }, []);
+  usePageReactivated(refreshLock);
   const loadDocuments = useCallback(async (nextPage = 1, focusProcessno = '') => {
     const requestId = ++documentListRequestIdRef.current;
     setLoading(true);
-    documentCacheRef.current.clear();
-    documentDataRef.current.clear();
+    refreshLock();   // [조회]: 캐시를 비우고 열린 전표의 삭제 불가 배지도 바로 다시 읽는다
     try {
       const params = { ...Object.fromEntries(Object.entries(filters).filter(([, v]) => v)), page: nextPage, page_size: documentPageSize, ...(focusProcessno ? { focus_processno: focusProcessno } : {}) };
       const { data } = await axios.get('/api/item-process-register/documents', { ...authConfig(), params });
@@ -724,7 +741,7 @@ export default function ItemProcessRegister() {
     } finally {
       if (requestId === documentListRequestIdRef.current) setLoading(false);
     }
-  }, [filters, reset, documentPageSize]);
+  }, [filters, reset, documentPageSize, refreshLock]);
 
   useEffect(() => { void loadDocuments(); }, [loadDocuments]);
   useEffect(() => {
@@ -758,6 +775,7 @@ export default function ItemProcessRegister() {
     setSelectedDetailIds([]);
     selectionAnchorRef.current = '';
     setPlanLink(data.header.planno ? { planno: data.header.planno } : null);
+    setDeleteLock(lockOf(data.header));
     setHeader({
       processdate: String(data.header.processdate || '').slice(0, 10), customcode: data.header.customcode || '',
       customname: data.header.customname || '', warehousecode: data.header.warehousecode || '',
@@ -1025,6 +1043,7 @@ export default function ItemProcessRegister() {
     if (detailLoading) return;
     if (selectedProcessno) {
       setDeleteDocumentNos([selectedProcessno]);
+      setDeleteBlocked(deleteLock.message ? (deleteLock.docs.length ? <>{deleteLock.message}<BlockingDocList docs={deleteLock.docs} /></> : deleteLock.message) : '');
       setDeleteDocumentsOpen(true);
       return;
     }
@@ -1033,7 +1052,7 @@ export default function ItemProcessRegister() {
       return;
     }
     notifications.show({ title: '삭제할 항목 없음', message: '가공목록의 전표 또는 상세 행을 선택해 주세요.', color: 'orange' });
-  }, [detailLoading, selectedProcessno, selectedDetailIds.length, deleteSelectedDetails]);
+  }, [detailLoading, selectedProcessno, selectedDetailIds.length, deleteSelectedDetails, deleteLock]);
   const [deleteBlocked, setDeleteBlocked] = useState('');   // 서버가 삭제를 거절한 사유
   const confirmDeleteDocuments = useCallback(async () => {
     if (!deleteDocumentNos.length || saving) return;
@@ -1523,7 +1542,7 @@ export default function ItemProcessRegister() {
         {documentListPanel}
 
         <Paper withBorder className={`${sharedClasses.panel} ${classes.detailPanel}`}>
-          <Group className={classes.sectionHeader} justify="space-between"><Group gap={8}><Text className={inboundClasses.sectionTitle} fw={700}>가공 상세</Text><Badge color="gray" variant="light" className={classes.count}>{selectedProcessno || '신규'} · {sources.length}개 원소재</Badge>{planLink && <Badge color="red" variant="light" className={classes.count} title="가공 최적화 확정 계획에서 불러온 전표입니다. 저장하면 계획이 가공완료됩니다.">가공계획 {planLink.planno}</Badge>}</Group><Group gap="sm"><Text size="xs" c={Math.abs(totalSourceWeight - totalLeafWeight) <= 0.001 ? 'teal' : 'red'}>투입 {numberText(totalSourceWeight)} KG · 최종제품 {numberText(totalLeafWeight)} KG</Text></Group></Group>
+          <Group className={classes.sectionHeader} justify="space-between"><Group gap={8}><Text className={inboundClasses.sectionTitle} fw={700}>가공 상세</Text><Badge color="gray" variant="light" className={classes.count}>{selectedProcessno || '신규'} · {sources.length}개 원소재</Badge>{planLink && <Badge color="red" variant="light" className={classes.count} title="가공 최적화 확정 계획에서 불러온 전표입니다. 저장하면 계획이 가공완료됩니다.">가공계획 {planLink.planno}</Badge>}</Group><Group gap="sm"><Text size="xs" c={Math.abs(totalSourceWeight - totalLeafWeight) <= 0.001 ? 'teal' : 'red'}>투입 {numberText(totalSourceWeight)} KG · 최종제품 {numberText(totalLeafWeight)} KG</Text>{selectedProcessno && !detailLoading && <DeleteLockBadge label={deleteLock.label} message={deleteLock.message} docs={deleteLock.docs} savedLabel="저장됨 · 수정 불가" />}</Group></Group>
           {headerFields}
           <Box ref={detailViewportRef} className={classes.detailViewport} {...detailGridProps}>
             <table className={`${classes.detailTable} ${outboundClasses.boxInputs}`} style={{ width: `${detailTableWidth}px`, minWidth: `${detailTableWidth}px` }}><colgroup>{DETAIL_COLUMNS.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: `${detailColumnWidths[column.key] ?? column.width}px` }} />)}</colgroup><thead><tr>{DETAIL_COLUMNS.map((column) => <th key={column.key} className={classes.resizableHeader} style={{ width: `${detailColumnWidths[column.key] ?? column.width}px` }}>{column.key === 'select' ? detailRowIds.length > 0 && <input type="checkbox" aria-label="상세 전체 선택" checked={allDetailsSelected} disabled={structureLocked} onChange={(event) => { setSelectedDetailIds(event.currentTarget.checked ? detailRowIds : []); selectionAnchorRef.current = ''; }} /> : <>{column.label}{column.required && <span style={{ color: '#e03131' }}> *</span>}</>}<span className={classes.columnResizeHandle} data-column-key={column.key} onPointerDown={(event) => startTableColumnResize(event, DETAIL_COLUMNS, detailColumnWidths, setDetailColumnWidths, 1320)} role="separator" aria-label={`${column.label || '선택'} 열 너비 조절`} /></th>)}</tr></thead>

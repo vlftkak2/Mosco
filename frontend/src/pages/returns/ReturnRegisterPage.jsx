@@ -176,14 +176,17 @@ export default function ReturnRegisterPage({ kind }) {
   }, [config]);
 
   useEffect(() => { void loadList(page, filters, pageSize); }, [loadList, page, filters, pageSize]);
-  usePageReactivated(() => {
-    void loadList(page, filters, pageSize);
-    // 열려 있는 저장된 반품의 삭제 불가 배지(월마감 · 승인 대기)만 다시 읽는다
+  // 열려 있는 저장된 반품의 삭제 불가 배지(월마감 · 삭제 승인 대기 · 재고 재사용)만 다시 읽는다 ([조회] · 탭 복귀 때)
+  const refreshLock = () => {
     const receiptno = mode === 'saved' ? saved?.receiptno : '';
     if (!receiptno) return;
     axios.get(`${config.api}/receipts/${encodeURIComponent(receiptno)}`, authConfig())
       .then(({ data }) => setSaved((current) => (current?.receiptno === receiptno && data?.receipt ? { ...current, edit_lock: data.receipt.edit_lock, edit_lock_label: data.receipt.edit_lock_label } : current)))
       .catch(() => {});
+  };
+  usePageReactivated(() => {
+    void loadList(page, filters, pageSize);
+    refreshLock();
   });
 
   const runSearch = useCallback(() => {
@@ -193,7 +196,9 @@ export default function ReturnRegisterPage({ kind }) {
     }
     setFilters({ ...filterInputs, q: filterInputs.q.trim() });
     setPage(1);
-  }, [filterInputs]);
+    refreshLock();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- refreshLock 은 지금 열린 반품만 읽는 일회성 호출
+  }, [filterInputs, mode, saved?.receiptno]);
 
   // ── 상세 ────────────────────────────────────────────────────────
   const resetEditor = useCallback(() => {

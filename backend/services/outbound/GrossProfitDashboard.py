@@ -50,7 +50,7 @@ def _finish(entry: dict) -> dict:
     out = {key: (float(value) if hasattr(value, "is_finite") else value) for key, value in entry.items()}
     sales = out.get("sales") or 0
     out["cost"] = (out.get("cost_of_goods") or 0) + (out.get("selling_cost") or 0)
-    out["margin_rate"] = round(out["profit"] / sales * 100, 2) if sales else None
+    out["margin_rate"] = round(out["profit"] / sales * 100, 2) if sales > 0 else None   # 매출 0 이하(반품만)는 마진율 없음
     weight = out.get("weight") or 0
     out["sales_per_ton"] = round(sales / weight * 1000) if weight > 0 else None
     out["profit_per_ton"] = round((out.get("profit") or 0) / weight * 1000) if weight > 0 else None

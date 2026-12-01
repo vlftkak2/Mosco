@@ -2,6 +2,7 @@ import { isApprovalPending, notifyApprovalPending } from '../../utils/approval';
 import { createContext, memo, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import usePageReactivated, { usePageActivation } from '../../components/common/usePageReactivated';
+import { BlockingDocList } from '../../components/common/DeleteLockBadge';
 import ErpDateInput from '../../components/common/ErpDateInput';
 import { SelectPickerModal } from '../../components/common/PickerModal';
 import { ActionIcon, Badge, Box, Button, Group, Loader, Pagination, Paper, Popover, Select, Stack, Table, Text, TextInput } from '@mantine/core';
@@ -1337,18 +1338,6 @@ const DetailCells = memo(function DetailCells({ row, index, selected, disabled, 
   </>;
 });
 
-// 삭제를 막는 전표 목록: 종류별 한 줄 (매출 5건 · OUT… , OUT… 외 n건). 배지 팝업 · 삭제 창 공용
-const BlockingDocList = ({ docs }) => (
-  <span className={classes.blockingDocs}>
-    {docs.map((group) => (
-      <span key={group.kind} className={classes.blockingDocRow}>
-        <span className={classes.blockingDocKind}>{group.kind} {group.count}건</span>
-        <span className={classes.blockingDocNos}>{group.nos.join(', ')}{group.count > group.nos.length ? ` 외 ${group.count - group.nos.length}건` : ''}</span>
-      </span>
-    ))}
-  </span>
-);
-
 // 수량 합계를 수량단위별로 묶어 '10EA, 2BOX' 처럼 (소계 줄 · 하단 합계 줄 공용)
 const quantityByUnit = (rows, unitOptions) => {
   const byUnit = new Map();
@@ -1500,7 +1489,8 @@ export default function InboundRegisterPage() {
   useEffect(() => { selectedReceiptnoRef.current = selectedReceiptno; }, [selectedReceiptno]);
   // 다른 탭에서 매출 · 가공 · 재고이전 · 반품 · 월마감을 한 뒤 돌아오면, 열려 있는 전표의 수불 확정 · 삭제 불가 배지만 다시 읽는다
   // (입력 중인 내용 · 선택 · 스크롤은 그대로 둔다)
-  usePageReactivated(() => {
+  // 열린 전표의 수불 확정 · 삭제 불가 배지만 다시 읽는다 ([조회] · 탭 복귀 때)
+  const refreshLock = useCallback(() => {
     const receiptno = selectedReceiptnoRef.current;
     if (!receiptno) return;
     axios.get(`/api/inbound-register/receipts/${encodeURIComponent(receiptno)}`, authConfig())
@@ -1513,7 +1503,8 @@ export default function InboundRegisterPage() {
         setDeleteLockDocs(receipt.delete_lock_docs || []);
       })
       .catch(() => {});
-  });
+  }, []);
+  usePageReactivated(refreshLock);
   const [subulyn, setSubulyn] = useState('N');
   const [deleteLock, setDeleteLock] = useState('');   // 삭제를 막는 사유 (반품 · 매출/가공/재고이전 사용 · 월마감) — 삭제 창에 띄운다
   const [deleteLockLabel, setDeleteLockLabel] = useState('');   // 같은 사유의 짧은 배지 문구
@@ -3124,7 +3115,8 @@ export default function InboundRegisterPage() {
     setFilters(nextFilters);
     setPage(1);
     loadReceipts(1, nextFilters);
-  }, [filterInputs, loadReceipts]);
+    refreshLock();
+  }, [filterInputs, loadReceipts, refreshLock]);
 
   const copySelectedDetails = useCallback(() => {
     if (saving) return;

@@ -396,7 +396,8 @@ def analyze(companyid: str, date_from: date, date_to: date, customer: str = "", 
 
     def with_margin(entry):
         sales = (entry.get("sales_amt") or 0) + (entry.get("sales_plus") or 0)  # 매출비용(+)도 매출
-        entry["margin_rate"] = round(float(entry["profit_amt"]) / float(sales) * 100, 2) if sales else None
+        # 매출이 0 이하(반품만 있는 기간 · 거래처)면 마진율은 뜻이 없다 (예: -1,493만 ÷ -1,500만 = 99.5%) → 표시하지 않는다
+        entry["margin_rate"] = round(float(entry["profit_amt"]) / float(sales) * 100, 2) if sales > 0 else None
         return entry
 
     groups = [with_margin(entry) for entry in aggregates if not entry["is_total"]]

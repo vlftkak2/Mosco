@@ -257,7 +257,62 @@ def get_transfer(companyid: str, receiptno: str):
             (companyid, receiptno),
         )
         header["items"] = [_row_dict(cursor, detail) for detail in cursor.fetchall()]
+        header["delete_lock_label"], header["delete_lock"], header["delete_lock_docs"] = _delete_lock(
+            cursor, companyid, receiptno, header.get("receptdate"), header["items"])
     return header
+
+
+def _delete_lock(cursor, companyid: str, receiptno: str, receptdate, items: list[dict]) -> tuple[str | None, str | None, list[dict]]:
+    """삭제를 막는 사유 (배지 문구, 삭제 창 문구, 막는 전표 목록) — delete_transfer 와 같은 조건 (매입등록 배지와 같은 모양).
+    이전으로 생긴 재고 = ('INBOUND', 이 전표번호, 순번 × 2). 막는 전표 목록 = [{"kind", "nos": [...최대 20건], "count"}]"""
+    through = month_close_module.closed_through(cursor, companyid)
+    day = month_close_module._to_date(receptdate)
+    if through and day and day <= through:
+        return "월마감 · 삭제 불가", (f"{through:%Y-%m}월까지 마감되어 {day:%Y-%m-%d} 일자 전표는 삭제할 수 없습니다. "
+                                    "월마감 관리에서 마감을 취소한 뒤 삭제해 주세요."), []
+    moved = [int(item["lineno"]) * 2 for item in items]
+    if not moved:
+        return None, None, []
+
+    def docs(kind: str, sql: str) -> dict | None:
+        cursor.execute(f"SELECT no, COUNT(*) OVER () FROM ({sql}) AS t ORDER BY no LIMIT 20", (companyid, receiptno, moved))
+        found = cursor.fetchall()
+        return {"kind": kind, "nos": [row[0] for row in found], "count": int(found[0][1])} if found else None
+
+    used = [found for found in (
+        docs("매출", """SELECT DISTINCT receiptno AS no FROM Outbound02t
+                         WHERE companyid = %s AND stocksourcetype = 'INBOUND' AND stocksourceno = %s AND stocksourceline = ANY(%s)"""),
+        docs("가공", """SELECT DISTINCT processno AS no FROM Process02t
+                         WHERE companyid = %s AND linetype = 'SOURCE' AND stocksourcetype = 'INBOUND' AND stocksourceno = %s AND stocksourceline = ANY(%s)"""),
+        docs("재고이전", """SELECT DISTINCT receiptno AS no FROM inoutmove02t
+                           WHERE companyid = %s AND stocksourcetype = 'INBOUND' AND stocksourceno = %s AND stocksourceline = ANY(%s)"""),
+        docs("매출반품", """SELECT DISTINCT receiptno AS no FROM outboundreturn02t
+                           WHERE companyid = %s AND stocksourcetype = 'INBOUND' AND stocksourceno = %s AND stocksourceline = ANY(%s)"""),
+    ) if found]
+    if used:
+        names = "·".join(found["kind"] for found in used)
+        return (f"{names} 사용 · 삭제 불가",
+                f"이전된 재고가 {names}에 사용된 기록이 있어 재고이전 전표를 삭제할 수 없습니다. {names} 전표를 먼저 삭제해 주세요.", used)
+    # 이전으로 생긴 재고 · 원천 재고가 주문 · 확정 가공계획에 잡혀 있으면 삭제 불가 (ensure_not_linked 와 같은 규칙)
+    keys = [("INBOUND", receiptno, line) for line in moved] + [
+        (str(item["stocksourcetype"]), str(item["stocksourceno"]), int(item["stocksourceline"])) for item in items]
+    cursor.execute(
+        f"""SELECT {linked_orders_sql('s')} FROM CurrentStock01t s
+            JOIN unnest(%s::varchar[], %s::varchar[], %s::integer[]) AS k(t, n, l)
+              ON s.sourcetype = k.t AND s.sourceno = k.n AND s.sourceline = k.l
+            WHERE s.companyid = %s""",
+        ([k[0] for k in keys], [k[1] for k in keys], [k[2] for k in keys], companyid),
+    )
+    refs = [r.strip() for row in cursor.fetchall() if row[0] for r in row[0].split(",") if r.strip()]
+    plans, orders = sorted({r for r in refs if r.startswith("PL")}), sorted({r for r in refs if not r.startswith("PL")})
+    if plans or orders:
+        linked = ([{"kind": "가공계획", "nos": plans[:20], "count": len(plans)}] if plans else []) +                  ([{"kind": "주문", "nos": orders[:20], "count": len(orders)}] if orders else [])
+        if plans:
+            return ("계획 확정 · 삭제 불가",
+                    "이전한 재고가 확정된 가공계획에 잡혀 있어 삭제할 수 없습니다. 가공 최적화에서 계획을 취소한 뒤 삭제해 주세요.", linked)
+        return ("주문 연결 · 삭제 불가",
+                "이전한 재고가 주문에 연결되어 삭제할 수 없습니다. 주문서 관리에서 연결을 해제한 뒤 삭제해 주세요.", linked)
+    return None, None, []
 
 
 def _next_receiptno(cursor, companyid: str) -> str:

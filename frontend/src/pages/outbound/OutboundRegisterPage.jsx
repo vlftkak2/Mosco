@@ -175,9 +175,9 @@ const clampAdjweight = (row, value) => {
   const stockWeight = Number(row.current_weight);
   const stockQty = Number(row.current_qty);
   const qty = Number(String(row.qty ?? '').replace(/,/g, ''));
-  // 총중량(중량 + 조정) 한도 = 매출 수량 몫의 중량 (잔량 중량 × 매출 수량 ÷ 잔량 수량, 수량 전부면 잔량 중량 전부)
-  // — 매입 · 매출반품과 같은 규칙. 서버도 같은 계산으로 막는다
-  const limit = stockQty > 0 && qty > 0 && qty < stockQty ? Math.round(stockWeight * qty / stockQty * 1000) / 1000 : stockWeight;
+  // 총중량(중량 + 조정) 한도 = 재고 잔량 중량 (실측이 더 나간 만큼 + 조정 가능).
+  // 수량을 다 팔지 않으면 중량은 최소 0.001kg 남아야 한다 (수량만 남은 재고 방지 — 서버 _ensure_not_half_empty 와 같은 규칙)
+  const limit = stockQty > 0 && qty > 0 && qty < stockQty ? Math.round((stockWeight - 0.001) * 1000) / 1000 : stockWeight;
   const weight = Number(String(row.weight ?? '').replace(/,/g, ''));
   if (!row.is_new || !row.stocksourceno || !text || text === '-' || text.endsWith('.') || !Number.isFinite(limit) || !Number.isFinite(weight)) return text;
   const adj = Number(text);
@@ -1187,7 +1187,7 @@ const DetailCells = memo(function DetailCells({ row, index, selected, disabled, 
     <Table.Td className={`${codeClasses.rowNumber} ${classes.rowNumberCell} ${saved ? classes.savedCell : ''}`}>{index + 1}</Table.Td>
     {DETAIL_FIELDS.map(({ key, label }) => (
       <Table.Td key={key} data-field={key} className={[saved && !(key === 'manager' && managerEditable) && !(key === 'unitprice' && priceEditable) && classes.savedCell, ((key === 'manager' && managerEditable) || (key === 'unitprice' && saved && priceEditable)) && inboundClasses.managerEditableCell].filter(Boolean).join(' ')}>
-        {saved && key === 'unitprice' && priceEditable ? (
+        {key === 'unitprice' && ((saved && priceEditable) || (row.is_new && !disabled)) ? (
           <SavedPriceInput key={row.id} row={row} label={label} onChange={onChange} registerCellInput={registerCellInput} onFocusCell={onFocusCell} />
         ) : saved && key !== 'manager' ? (
           <span className={`${classes.savedCellText} ${RIGHT_ALIGN_FIELDS.has(key) ? inboundClasses.savedCellNumber : ''}`} title={String(displayValue(key))}>
@@ -1329,7 +1329,8 @@ export default function OutboundRegisterPage() {
   useEffect(() => { selectedReceiptnoRef.current = selectedReceiptno; }, [selectedReceiptno]);
   // 다른 탭에서 반품 · 세금계산서 · 월마감 · 승인을 한 뒤 돌아오면, 열려 있는 전표의 수정 불가 배지만 다시 읽는다
   // (입력 중인 내용 · 선택 · 스크롤은 그대로 둔다)
-  usePageReactivated(() => {
+  // 열린 전표의 수정 불가 배지만 다시 읽는다 ([조회] · 탭 복귀 때)
+  const refreshLock = useCallback(() => {
     const receiptno = selectedReceiptnoRef.current;
     if (!receiptno) return;
     axios.get(`/api/outbound-register/receipts/${encodeURIComponent(receiptno)}`, authConfig())
@@ -1339,7 +1340,8 @@ export default function OutboundRegisterPage() {
         setHeader((current) => ({ ...current, edit_lock: receipt.edit_lock || '', edit_lock_label: receipt.edit_lock_label || '' }));
       })
       .catch(() => {});
-  });
+  }, []);
+  usePageReactivated(refreshLock);
   const [subulyn, setSubulyn] = useState('N');
   const [documentDirty, setDocumentDirty] = useState(false);
   const [selectedIds, setSelectedIds] = useState([]);
@@ -2078,9 +2080,9 @@ export default function OutboundRegisterPage() {
 
   const changeDetail = useCallback((id, key, value) => {
     if (key === 'unitprice' && selectedReceiptno) {
-      setRows((current) => current.map((row) => row.id === id && !row.is_new
-        ? { ...row, unitprice: value, price_dirty: true }
-        : row));
+      // 저장된 줄 = 단가만 고친 줄(price_dirty, 가벼운 수정), 새로 담은 줄 = 새 줄 값 (전체 저장 때 함께 저장)
+      setRows((current) => current.map((row) => (row.id !== id ? row
+        : row.is_new ? { ...row, unitprice: value } : { ...row, unitprice: value, price_dirty: true })));
       setDocumentDirty(true);
       return;
     }
@@ -2938,7 +2940,8 @@ export default function OutboundRegisterPage() {
     setFilters(nextFilters);
     setPage(1);
     loadReceipts(1, nextFilters);
-  }, [filterInputs, loadReceipts]);
+    refreshLock();
+  }, [filterInputs, loadReceipts, refreshLock]);
 
   const copySelectedDetails = useCallback(() => {
     if (readOnly || saving || selectedIds.length !== 1) return;

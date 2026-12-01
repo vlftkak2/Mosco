@@ -153,7 +153,7 @@ const GroupBlock = memo(function GroupBlock({ group, rows, startIndex, collapsed
         <span className={pageClasses.groupTitle}>
           {collapsed ? <IconChevronRight size={14} /> : <IconChevronDown size={14} />}
           매출처 : <b>{group.customname || '(거래처 없음)'}</b>
-          <span className={pageClasses.groupMeta}>{Number(group.line_count).toLocaleString()}건 · 이익 {money(group.profit_amt)}원 · 마진 {marginText(group.margin_rate)}%</span>
+          <span className={pageClasses.groupMeta}>{Number(group.line_count).toLocaleString()}건 · 이익 {money(group.profit_amt)}원 · 마진 {group.margin_rate === null || group.margin_rate === undefined ? '–' : `${marginText(group.margin_rate)}%`}</span>
         </span>
       </td>
     </tr>

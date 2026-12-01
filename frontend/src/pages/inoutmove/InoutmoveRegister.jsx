@@ -1,6 +1,7 @@
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import usePageReactivated from '../../components/common/usePageReactivated';
+import DeleteLockBadge, { BlockingDocList } from '../../components/common/DeleteLockBadge';
 import { LinkedOrderBadge, linkedReason } from '../../components/common/LinkedOrderNotice';
 import ErpDateInput from '../../components/common/ErpDateInput';
 import PickerModal, { PickerEmpty, pickerClasses } from '../../components/common/PickerModal';
@@ -23,6 +24,8 @@ import { apiErrorMessage } from '../../utils/apiError';
 import { useRequestKey } from '../../utils/requestKey';
 import { loadMaster, peekMaster } from '../../utils/masterCache';
 
+// 서버 get_transfer 의 delete_lock_* → 배지 · 삭제 창 값
+const lockOf = (doc) => ({ label: doc?.delete_lock_label || '', message: doc?.delete_lock || '', docs: doc?.delete_lock_docs || [] });
 const auth = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } });
 // Same Excel date-time text as 입고/출고등록: "YYYY-MM-DD HH:mm:ss" (KST).
 const formatExcelDateTime = (value) => {
@@ -312,6 +315,18 @@ export default function InoutmoveRegister() {
   const [header, setHeader] = useState({ receptdate: today(), fromwarehousecode: '', towarehousecode: '', manager: '', description: '' });
   const [items, setItems] = useState([]);
   const [selectedReceiptno, setSelectedReceiptno] = useState('');
+  const selectedReceiptnoRef = useRef('');
+  useEffect(() => { selectedReceiptnoRef.current = selectedReceiptno; }, [selectedReceiptno]);
+  // 저장된 재고이전 전표의 삭제를 막는 사유 (월마감 · 이전 재고 사용 · 계획/주문 연결) — 배지 · 삭제 창 (매입등록과 같은 모양)
+  const [deleteLock, setDeleteLock] = useState({ label: '', message: '', docs: [] });
+  // 열린 전표의 배지만 서버에서 다시 읽는다 (조회 · 탭 복귀 때) — 입력 · 선택은 그대로
+  const refreshLock = useCallback(() => {
+    const receiptno = selectedReceiptnoRef.current;
+    if (!receiptno) return;
+    axios.get(`/api/inoutmove-register/documents/${encodeURIComponent(receiptno)}`, auth())
+      .then(({ data }) => { if (selectedReceiptnoRef.current === receiptno) setDeleteLock(lockOf(data?.document)); })
+      .catch(() => {});
+  }, []);
   // Document being fetched after a list click: highlighted immediately for instant feedback;
   // only the latest click's response is applied (see selectDocument).
   const [openingReceiptno, setOpeningReceiptno] = useState('');
@@ -627,6 +642,7 @@ export default function InoutmoveRegister() {
 
   const resetDraft = useCallback(() => {
     setSelectedReceiptno(''); setItems([]); setSelectedIds([]);
+    setDeleteLock({ label: '', message: '', docs: [] });
     setHeader({ receptdate: today(), fromwarehousecode: '', towarehousecode: '', manager: '', description: '' });
   }, []);
 
@@ -643,7 +659,7 @@ export default function InoutmoveRegister() {
     } finally { setLoading(false); }
   }, [filters, selectedReceiptno, resetDraft, pageSize]);
   // 탭에 돌아오면 지금 조건 그대로 다시 불러온다 (다른 탭에서 데이터가 바뀌었을 수 있음)
-  usePageReactivated(() => { void loadWarehouses(); });
+  usePageReactivated(() => { void loadWarehouses(); refreshLock(); });
   useEffect(() => {
     void loadWarehouses();
     void loadDocuments(1, emptyFilters());
@@ -657,7 +673,8 @@ export default function InoutmoveRegister() {
     }
     const next = Object.fromEntries(Object.entries(filterInputs).map(([key, value]) => [key, String(value || '').trim()]));
     setFilters(next); void loadDocuments(1, next);
-  }, [filterInputs, loadDocuments]);
+    refreshLock();   // [조회]: 열린 전표의 삭제 불가 배지도 바로 다시 읽는다
+  }, [filterInputs, loadDocuments, refreshLock]);
 
   // 추가 (리본): 언제 누르든 새 전표로 초기화하고 입고 창고에 포커스. 재고조회 창은 바로 띄우지 않고,
   // 이전일자 / 입고 창고를 먼저 채운 뒤 [현재고 조회]로 재고를 담는다 (출고 창고는 담은 재고의 창고로 자동 지정).
@@ -715,6 +732,7 @@ export default function InoutmoveRegister() {
       setSelectedReceiptno(document.receiptno);
       setHeader({ receptdate: String(document.receptdate).slice(0, 10), fromwarehousecode: document.fromwarehousecode, towarehousecode: document.towarehousecode, fromwarehousename: document.fromwarehousename || '', towarehousename: document.towarehousename || '', manager: document.manager || '', description: document.description || '' });
       setItems(document.items || []); setSelectedIds([]);
+      setDeleteLock(lockOf(document));
     } catch (error) {
       if (isLatest()) notifications.show({ title: '재고이전 상세 조회 실패', message: apiErrorMessage(error, '전표 상세를 불러오지 못했습니다.'), color: 'red' });
     } finally {
@@ -812,8 +830,10 @@ export default function InoutmoveRegister() {
       notifications.show({ title: '선택 삭제 완료', message: `선택한 ${deleteCount}개 재고 행을 삭제했습니다.`, color: 'teal' });
       return;
     }
+    // 막는 사유가 있으면 확인 대신 바로 사유와 막는 전표 (서버도 같은 조건으로 막는다)
+    setDeleteBlocked(deleteLock.message ? (deleteLock.docs.length ? <>{deleteLock.message}<BlockingDocList docs={deleteLock.docs} /></> : deleteLock.message) : '');
     setDeleteOpen(true);
-  }, [selectedReceiptno, selectedIds, selectedSet, items]);
+  }, [selectedReceiptno, selectedIds, selectedSet, items, deleteLock]);
 
   const exportDocument = useCallback(async () => {
     const exportRows = items.map((row, index) => ({
@@ -965,7 +985,8 @@ export default function InoutmoveRegister() {
           <Paper className={`${sharedClasses.panel} ${codeClasses.codePanel} ${classes.editorPanel}`} withBorder>
             <Group className={codeClasses.codeHeader} justify="space-between" align="center" wrap="wrap" gap="sm">
               <Group gap={9} align="center"><Text className={inboundClasses.sectionTitle} fw={700}>재고이전 상세</Text><span className={classes.count}>{selectedReceiptno || `신규 · ${items.length}건`}</span></Group>
-              <Group gap={8} align="center"><Text size="xs" fw={700} c="dimmed">총 수량 {number(totals.qty)} · 총 중량 {number(totals.weight)} KG</Text></Group>
+              <Group gap={8} align="center"><Text size="xs" fw={700} c="dimmed">총 수량 {number(totals.qty)} · 총 중량 {number(totals.weight)} KG</Text>
+                {selectedReceiptno && <DeleteLockBadge label={deleteLock.label} message={deleteLock.message} docs={deleteLock.docs} savedLabel="저장됨 · 수정 불가" />}</Group>
             </Group>
             <Box className={inboundClasses.sharedReceiptFields}>
               <Box className={`${inboundClasses.sharedReceiptField} ${inboundClasses.pointerField}`}><Text size="xs" fw={700} mb={4}>이전일자 *</Text><ErpDateInput type="date" value={header.receptdate} disabled={readOnly} onChange={(event) => updateHeader('receptdate', event.currentTarget.value)} /></Box>

@@ -503,21 +503,6 @@ def _next_receiptno(cursor, companyid: str) -> str:
     return f"{prefix}{next_sequence:05d}"
 
 
-def _ensure_weight_within_share(source_key, demand: dict, stock: dict) -> None:
-    """매출 총중량(중량 + 조정)은 매출 수량 몫의 중량을 넘을 수 없다 (매입 · 매출반품과 같은 규칙, 적게는 된다).
-    몫 = 잔량 중량 × (매출 수량 ÷ 잔량 수량), 소수 3자리. 수량을 전부 팔면 잔량 중량 전부.
-    예) 50개 · 175kg 에서 25개 → 87.5kg 까지 (조정 + 로 몫을 넘겨 남은 25개가 가벼운 자투리가 되지 않게)."""
-    stock_qty, stock_weight = Decimal(str(stock["qty"])), Decimal(str(stock["weight"]))
-    if stock_qty <= 0 or demand["qty"] >= stock_qty:
-        return
-    cap = (stock_weight * demand["qty"] / stock_qty).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
-    if demand["weight"] > cap:
-        raise ValueError(
-            f"원천 재고 {source_key[1]}/{source_key[2]}: 매출 수량 {demand['qty']:,}에 해당하는 중량은 {cap:,}kg 까지입니다. "
-            f"조정(+)을 줄여 총중량을 {cap:,}kg 이하로 맞춰 주세요."
-        )
-
-
 def _ensure_not_half_empty(source_key, demand: dict, stock: dict) -> None:
     """판매 뒤 로트에 수량만 0 이거나 중량만 0 인 잔량이 남으면 그 재고(와 원가)는 다시 팔 수 없게 된다 → 저장 전에 막는다.
     예) 10개 · 1000kg 에서 10개 · 990kg 판매 → 수량 0 · 중량 10kg 이 남음 → 조정중량으로 1000kg 을 맞추라고 안내."""
@@ -912,7 +897,6 @@ def _save_new_receipt_groups(companyid: str, companyname: str, payload: dict, ac
                 stock = demand["stock"]
                 if demand["qty"] > Decimal(str(stock["qty"])) or demand["weight"] > Decimal(str(stock["weight"])):
                     raise ValueError(f"원천 재고 {source_key[1]}/{source_key[2]}의 매출량이 잔량을 초과합니다.")
-                _ensure_weight_within_share(source_key, demand, stock)
                 _ensure_not_half_empty(source_key, demand, stock)
 
             # One save creates one sales receipt keyed by the header (출고일자 / 매출처).
@@ -1226,7 +1210,6 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                         f"원천 재고 {source_key[1]}/{source_key[2]} 잔량을 초과했습니다. "
                         f"수량 {stock['qty']}, 중량 {stock['weight']} 안에서 매출해 주세요."
                     )
-                _ensure_weight_within_share(source_key, demand, stock)
                 _ensure_not_half_empty(source_key, demand, stock)
 
             detail_values = []
