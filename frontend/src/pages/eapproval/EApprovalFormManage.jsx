@@ -13,6 +13,7 @@ import { notifications } from '@mantine/notifications';
 import useErpPageRibbon from '../../components/common/useErpPageRibbon';
 import usePageReactivated from '../../components/common/usePageReactivated';
 import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
+import UnsavedConfirmModal from '../../components/common/UnsavedConfirmModal';
 import { ColumnResizeHandle, pickerClasses, useResizableColumns } from '../../components/common/PickerModal';
 import { apiErrorMessage } from '../../utils/apiError';
 import { useUnsavedChanges } from '../../utils/dirtyRegistry';
@@ -537,8 +538,7 @@ export default function EApprovalFormManage() {
     </Modal>
     <ConfirmDeleteModal opened={deleteOpen} onClose={() => setDeleteOpen(false)} onConfirm={remove} loading={saving}
       title="양식을 지울까요?" target={current?.formname} message="결재선도 함께 지워지며" />
-    <ConfirmDeleteModal opened={Boolean(ask)} onClose={() => setAsk(null)}
-      onConfirm={() => { const action = ask?.action; setAsk(null); setDirty(false); action?.(); }}
-      showIcon={false} title="저장하지 않은 내용이 있습니다" message="버리고 이동하면 입력한 내용이 사라집니다." note="그래도 진행할까요?" confirmLabel="이동" />
+    <UnsavedConfirmModal opened={Boolean(ask)} onClose={() => setAsk(null)}
+      onConfirm={() => { const action = ask?.action; setAsk(null); setDirty(false); action?.(); }} />
   </Box>;
 }

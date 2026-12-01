@@ -40,7 +40,7 @@
   position: sticky;
   top: 0;
   z-index: 2;
-  height: 32px;
+  height: 34px;
   overflow: hidden;
   padding: 0 7px;
   border: 1px solid var(--dk-ln-e0e6ef, #e0e6ef);
@@ -76,6 +76,11 @@
   white-space: nowrap;
 }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
+/* 소계 첫 칸: 가운데 · 좁은 첫 열(체크 · No.)에도 '소계'가 들어가게 여백 없이 */
+.linesTable tfoot td.subtotalLabel,
+.subtotalLabel.subtotalLabel { padding: 0 !important; text-align: center !important; }
+/* 목록 소계 줄: 상세 소계 줄이 실제로 보이는 모양과 같게 (SimpleTheme 의 tfoot 색 · 글자 크기) */
+.listSubtotalCell.listSubtotalCell { padding: 0 7px; border-color: var(--dk-ln-cbd5e1, #cbd5e1); background: var(--dk-bg-f7f8fa, #f7f8fa) !important; color: var(--dk-tx-222222, #222) !important; font-size: 13px !important; font-weight: 700; font-variant-numeric: tabular-nums; }
 .center { text-align: center; }
 .muted { color: var(--dk-tx-8590a0, #8590a0) !important; }
 .inputCol { background: var(--dk-bg-fffdf5, #fffdf5); }
@@ -133,6 +138,15 @@
 :global([data-steel-theme='dark']) .cellInput.invalid { border-color: #ff6b70; background: #3a2226; }
 :global([data-steel-theme='dark']) .cellInput:focus { border-color: #e0434b; }
 
-/* 반품 목록: 가로로 넘겨 볼 수 있게 (매출등록 목록처럼 칸이 잘리지 않게) · 소계 줄은 표 아래에 고정 */
-.listScroll.listScroll { overflow-x: auto; }
 .listFoot td { position: sticky; bottom: 0; z-index: 2; }
+
+/* 저장된 반품 줄: 매입등록 저장 줄처럼 회색 (고칠 수 없음) */
+.linesTable tbody tr.savedRow > td { background: var(--dk-bg-f1f3f5, #f1f3f5); color: var(--dk-tx-8b95a3, #8b95a3); }
+.linesTable tbody tr.savedRow:hover > td { background: var(--dk-bg-eceff3, #eceff3); }
+/* 줄이 적어도 소계는 표 영역 맨 아래 (매입등록 소계와 같은 자리): 남는 높이를 빈 줄이 채운다 */
+.linesTable tbody tr.fillRow { height: 100%; }
+.linesTable tbody tr.fillRow > td,
+.linesTable tbody tr.fillRow:hover > td { height: auto; padding: 0; border: 0; background: transparent; }
+:global([data-steel-theme='dark']) .linesTable tbody tr.savedRow > td { background: #23262c; color: #8b95a3; }
+/* 목록 머리글: 열 너비 조절 손잡이가 칸 오른쪽 끝에 붙게 */
+.resizableTh { position: relative; }

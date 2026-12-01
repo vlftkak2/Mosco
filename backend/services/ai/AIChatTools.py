@@ -683,12 +683,13 @@ def _approval_status(user: dict, args: dict) -> dict:
 
     data = approval_module.summary(user)
     return {
-        "note": "통제관리 승인 현황 (헤더 알림과 같은 자료). 승인자 · 관리자는 대기 중인 요청, 그 밖에는 내 최근 요청. 금액은 원",
+        "note": "통제관리 승인 현황 (헤더 알림과 같은 자료). 결재선 결재자는 내 차례인 요청, 결재선 밖 통제관리 권한자는 대기 중인 요청 전체, 그 밖에는 내 최근 요청 (결재 진행 n/m · 지금 결재자 포함). 금액은 원",
         "control_on": data.get("active"), "can_manage": data.get("can_manage"), "is_approver": data.get("is_approver"),
         "pending": data.get("pending"), "my_pending": data.get("my_pending"), "my_rejected_7days": data.get("my_rejected"),
         "items": [{key: to_jsonable(item.get(key)) for key in ("requestno", "target_label", "action_label", "status_label", "party",
                                                                "doc_date", "summary", "amount", "requested_name", "requested_at",
-                                                               "decided_name", "reject_reason") if item.get(key) not in (None, "")}
+                                                               "decided_name", "reject_reason", "step_total", "step_done", "current_approver_name", "my_turn")
+                  if item.get(key) not in (None, "")}
                   for item in data.get("items") or []],
     }
 

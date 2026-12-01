@@ -3,6 +3,7 @@ import { AppShell, Burger, Text, Box, Modal, PasswordInput, Menu, Popover } from
 import { useDisclosure } from '@mantine/hooks';
 import { SidebarNav } from './MainLayoutLink';
 import ConfirmDeleteModal from '../common/ConfirmDeleteModal';
+import UnsavedConfirmModal from '../common/UnsavedConfirmModal';
 import '../../styles/layout/shellTheme.css';
 import classes from '../../styles/layout/MainLayout.module.css';
 import { Suspense, createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -462,14 +463,16 @@ export default function MainLayout({ children }) {
 
   // 승인 통제: 사용 여부 · 승인자 여부 · 대기 건수 (헤더 알림 · 통제관리 메뉴 표시)
   const [controlSummary, setControlSummary] = useState(null);
+  const [controlLoaded, setControlLoaded] = useState(false);
   useEffect(() => {
     const token = localStorage.getItem('access_token');
     if (!token) return undefined;
     let alive = true;
-    // 받은 요약은 통제관리 화면과 같이 쓴다 (control:summary) → 통제관리를 처음 열어도 목록이 바로 시작된다
+    // 받은 요약은 결재함 · 내 결재현황(통제 갈래)과 같이 쓴다 (control:summary) → 화면을 처음 열어도 목록이 바로 시작된다
     const loadControl = () => loadMaster('control:summary', async () => (await axios.get('/api/control/summary', { headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } })).data)
       .then((data) => { if (alive) setControlSummary(data); })
-      .catch(() => { /* 알림만 못 보여 줌 */ });
+      .catch(() => { /* 알림만 못 보여 줌 */ })
+      .finally(() => { if (alive) setControlLoaded(true); });
     void loadControl();
     const onVisible = () => { if (document.visibilityState === 'visible') void loadControl(); };
     window.addEventListener('approval-changed', loadControl);
@@ -720,10 +723,12 @@ const handlePasswordChange = async (e) => {
 const isPlatformMaster = currentCompanyId === '001' && currentAuthority === 'MASTER';
 // AI 업무비서: 지금은 모스코(001) 직원 중 메뉴권한(AI_ASSISTANT)이 있는 사람만 (서버도 같은 조건으로 막는다)
 const canUseAssistant = currentCompanyId === '001' && (isPlatformMaster || (myPermissionsLoaded && myPermissions.includes('AI_ASSISTANT')));
+// 결재함 · 내 결재현황: 전자결재 권한이 없어도 통제 승인(승인자 · 통제관리 권한자) / 통제 요청(통제를 쓰는 회사 직원)이 있으면 열린다
+const controlBoxes = { inbox: Boolean(controlSummary?.can_manage || controlSummary?.is_approver), mine: Boolean(controlSummary?.active || controlSummary?.can_manage) };
 const canSeeMenu = (link) => {
   // 모든 메뉴는 메뉴권한으로 (모스코 전용 메뉴는 모스코 직원만 받을 수 있다 — 서버가 막음). 모스코 MASTER 는 전체.
-  // 통제관리: 메뉴 권한이 없어도 통제 설정에서 승인자로 지정된 직원은 보인다
-  if (link.link === '/ControlManagement' && controlSummary?.is_approver) return true;
+  if (link.link === '/EApprovalInbox' && controlBoxes.inbox) return true;
+  if (link.link === '/EApprovalMine' && controlBoxes.mine) return true;
   // AI 업무비서: 지금은 모스코(001) 직원 중 권한이 있는 사람만 (대화창과 같은 조건)
   if (link.MenuID === 'AI_ASSISTANT') return canUseAssistant;
   if (isPlatformMaster) return true;
@@ -815,7 +820,8 @@ const menuAccessContextValue = useMemo(() => ({
   companyid: currentCompanyId,
   fallbackPath,
   visiblePaths,
-}), [currentAuthority, currentCompanyId, fallbackPath, myPermissions, myPermissionsLoaded, visiblePaths]);
+  control: { loaded: controlLoaded, inbox: controlBoxes.inbox, mine: controlBoxes.mine },
+}), [currentAuthority, currentCompanyId, fallbackPath, myPermissions, myPermissionsLoaded, visiblePaths, controlLoaded, controlBoxes.inbox, controlBoxes.mine]);
 
 //   /* 잠시 주석처리 */
 // const links = useMemo(() => {
@@ -875,7 +881,7 @@ const menuAccessContextValue = useMemo(() => ({
           <span className={classes.hsep} aria-hidden="true" />
           <ShortcutHelp opened={helpOpen} onChange={setHelpOpen} />
           {(controlSummary?.active || eapprSummary?.enabled) && <ApprovalBell summary={controlSummary?.active ? controlSummary : null} eappr={eapprSummary?.enabled ? eapprSummary : null}
-            onOpen={(item) => navigate(`/ControlManagement?tab=${controlSummary.can_manage || controlSummary.is_approver ? 'inbox' : 'mine'}`, { state: { request: item || null } })}
+            onOpen={(item) => navigate(`${controlBoxes.inbox ? '/EApprovalInbox' : '/EApprovalMine'}?kind=control`, { state: { request: item || null } })}
             onOpenEappr={(item) => navigate('/EApprovalInbox', { state: { doc: item || null } })} />}
           <Menu position="bottom-end" offset={8} width={248} shadow="md" withinPortal classNames={{ dropdown: classes.umenu }}>
             <Menu.Target>
@@ -896,7 +902,7 @@ const menuAccessContextValue = useMemo(() => ({
           </Menu>
         </div>
 
-        <ConfirmDeleteModal opened={Boolean(pendingClose)} onClose={() => setPendingClose(null)}
+        <UnsavedConfirmModal opened={Boolean(pendingClose)} onClose={() => setPendingClose(null)}
           onConfirm={() => {
             const target = pendingClose;
             setPendingClose(null);
@@ -905,22 +911,17 @@ const menuAccessContextValue = useMemo(() => ({
             else if (target?.kind === 'refresh') { if (target.path === pathname) refreshCurrentTab(true); }
             else if (target?.path) closePageTab(null, target.path, true);
           }}
-          showIcon={false}
-          title={pendingClose?.kind === 'all' || pendingClose?.kind === 'others' ? '저장하지 않은 화면이 있습니다' : '저장하지 않은 변경이 있습니다'}
-          target={pendingClose?.kind === 'one' || pendingClose?.kind === 'refresh' ? findMenuLabel(mockdata, pendingClose.path) : undefined}
-          message={pendingClose?.kind === 'refresh' ? '새로고침하면 저장하지 않은 내용이 사라집니다.' : '닫으면 저장하지 않은 내용이 사라집니다.'}
-          note={pendingClose?.kind === 'refresh' ? '그래도 새로고침할까요?' : '그래도 닫을까요?'}
-          confirmLabel={pendingClose?.kind === 'refresh' ? '새로고침' : '닫기'} />
+          target={pendingClose?.kind === 'one' || pendingClose?.kind === 'refresh' ? findMenuLabel(mockdata, pendingClose.path) : undefined} />
 
         <ConfirmDeleteModal opened={Boolean(approvalNotice)} onClose={() => setApprovalNotice(null)}
-          onConfirm={() => {   // 내 요청 탭을 열고 방금 올린 요청을 골라 둔다
+          onConfirm={() => {   // 내 결재현황 › 통제 요청을 열고 방금 올린 요청을 골라 둔다
             const requestno = approvalNotice?.requestno;
             setApprovalNotice(null);
-            navigate('/ControlManagement?tab=mine', { state: { request: requestno ? { requestno } : null } });
+            navigate('/EApprovalMine?kind=control', { state: { request: requestno ? { requestno } : null } });
           }}
           icon={<IconHourglass size={24} stroke={1.8} />} title={`${approvalNotice?.label ? `${approvalNotice.label} ` : ''}승인을 요청했습니다`}
           target={approvalNotice?.requestno} message={approvalNotice?.reason_text ? `${approvalNotice.reason_text} 승인 후 자동으로 반영됩니다.` : "승인 후 자동으로 반영됩니다."}
-          note="진행 상황은 내 요청에서 확인할 수 있습니다." cancelLabel="닫기" confirmLabel="내 요청 보기" />
+          note="진행 상황은 내 결재현황 › 통제 요청에서 확인할 수 있습니다." cancelLabel="닫기" confirmLabel="내 요청 보기" />
 
         <Modal opened={pwModalOpened} onClose={closePwModal} centered size={380} withCloseButton={false} padding={0} radius={16}
           overlayProps={{ backgroundOpacity: 0.2 }} classNames={{ content: classes.pwModal }}>
@@ -1058,7 +1059,7 @@ const menuAccessContextValue = useMemo(() => ({
 
 
 // ── 헤더 알림 (종) — 시안 '헤더 알림' 기준 ─────────────────────────
-// [결재 | 통제] 탭으로 나눈다. 결재 = 내가 결재할 전자결재 문서, 통제 = 승인자는 대기 중 요청 / 담당자는 최근 2주 내 내 요청 결과.
+// 한 목록으로 보인다: 내가 결재할 전자결재 문서 + 통제(승인자는 대기 중 요청 / 담당자는 최근 2주 내 내 요청 결과). 줄 색 · 태그로 구분.
 // 처리해야 할 줄(결재할 문서 · 승인 대기 · 반려된 내 요청)은 안 읽은 줄처럼 색 바탕 + 점. 줄을 누르면 그 화면에서 연다.
 const BELL_RESULT = { APPROVED: '승인되었습니다', REJECTED: '반려되었습니다', CANCELED: '취소되었습니다' };
 const KST_PARTS = (value) => Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
@@ -1086,11 +1087,7 @@ function ApprovalBell({ summary, eappr, onOpen, onOpenEappr }) {
   const eapprCount = eappr ? (eappr.todo || 0) : 0;
   const count = controlCount + eapprCount;
   const label = [eappr && `결재할 문서 ${eapprCount}건`, summary && (approverView ? `승인 대기 ${summary.pending}건` : `최근 반려 ${summary.my_rejected}건`)].filter(Boolean).join(' · ');
-  // 열 때: 결재할 게 있거나 통제 알림이 없으면 결재 탭, 아니면 통제 탭 (시안과 같음)
-  const defaultTab = eappr && (eapprCount || !controlCount || !summary) ? 'a' : 'c';
-  const [tab, setTab] = useState(defaultTab);
-  const currentTab = (tab === 'a' && !eappr) ? 'c' : (tab === 'c' && !summary) ? 'a' : tab;
-  const toggle = () => setOpened((value) => { if (!value) setTab(defaultTab); return !value; });
+  const toggle = () => setOpened((value) => !value);
   const open = (item) => { setOpened(false); onOpen(item); };
   const openEappr = (item) => { setOpened(false); onOpenEappr(item); };
 
@@ -1098,6 +1095,7 @@ function ApprovalBell({ summary, eappr, onOpen, onOpenEappr }) {
     key: item.docno, kind: 'a', pending: true,
     tag: item.formname,
     title: `${item.writer_name || ''}${item.title ? ` · ${item.title}` : ''}`,
+    at: item.submitted_at,
     sub: bellTime(item.submitted_at),
     onClick: () => openEappr(item),
   }));
@@ -1110,11 +1108,16 @@ function ApprovalBell({ summary, eappr, onOpen, onOpenEappr }) {
       : `${BELL_RESULT[item.status] || '승인 대기 중입니다'}${item.decided_name ? ` · ${item.decided_name}` : ''}`;
     return {
       key: item.requestno, kind: 'c', pending, tag: kindLabel, title,
+      at: item.decided_at || item.requested_at,
       sub: bellTime(item.decided_at || item.requested_at),   // 시간만
       onClick: () => open(item),
     };
   });
-  const rows = currentTab === 'a' ? eapprRows : controlRows;
+  // 한 목록: 처리할 줄이 먼저, 그다음 최근 순 (결재 문서 · 통제 요청은 줄 색과 태그로 구분)
+  const rows = [...eapprRows, ...controlRows].sort((a, b) => (Number(b.pending) - Number(a.pending))
+    || (new Date(b.at || 0).getTime() - new Date(a.at || 0).getTime()));
+  // 모두 보기: 결재할 문서가 있거나 통제 알림이 없으면 결재함(결재 문서), 아니면 통제 쪽
+  const footToDoc = Boolean(eappr) && (eapprCount > 0 || !summary || controlCount === 0);
 
   return <Popover opened={opened} onChange={setOpened} position="bottom-end" offset={6} width={360} shadow="none" withinPortal>
     <Popover.Target>
@@ -1124,11 +1127,8 @@ function ApprovalBell({ summary, eappr, onOpen, onOpenEappr }) {
       </button>
     </Popover.Target>
     <Popover.Dropdown className={classes.bellPanel}>
-      <div className={classes.bellTabs} role="tablist" aria-label="알림 구분">
-        {eappr && <button type="button" role="tab" aria-selected={currentTab === 'a'} className={currentTab === 'a' ? classes.bellTabOn : ''} onClick={() => setTab('a')}>
-          결재 <em className={classes.bellCountA}>{eapprCount}</em></button>}
-        {summary && <button type="button" role="tab" aria-selected={currentTab === 'c'} className={currentTab === 'c' ? classes.bellTabOn : ''} onClick={() => setTab('c')}>
-          통제 <em className={classes.bellCountC}>{controlCount}</em></button>}
+      <div className={classes.bellTabs}>
+        <span className={classes.bellHead}>결재 · 승인 <em>{count}</em></span>
       </div>
       {rows.length ? <div className={classes.bellList}>
         {rows.map((row) => <button key={row.key} type="button" onClick={row.onClick}
@@ -1140,8 +1140,8 @@ function ApprovalBell({ summary, eappr, onOpen, onOpenEappr }) {
           </span>
         </button>)}
       </div> : <div className={classes.bellEmpty}>알림이 없습니다</div>}
-      <button type="button" className={classes.bellFoot} onClick={() => (currentTab === 'a' ? openEappr(null) : open(null))}>
-        {currentTab === 'a' ? '결재함에서 모두 보기 ›' : '통제관리에서 모두 보기 ›'}
+      <button type="button" className={classes.bellFoot} onClick={() => (footToDoc ? openEappr(null) : open(null))}>
+        {footToDoc || approverView ? '결재함에서 모두 보기 ›' : '내 결재현황에서 모두 보기 ›'}
       </button>
     </Popover.Dropdown>
   </Popover>;

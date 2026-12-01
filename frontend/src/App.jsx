@@ -1,5 +1,5 @@
 import { lazy, useContext } from "react";
-import { BrowserRouter, Navigate, Routes, Route,Outlet } from 'react-router-dom';
+import { BrowserRouter, Navigate, Routes, Route, Outlet, useLocation } from 'react-router-dom';
 
 import MainLayout, { MenuAccessContext } from "./components/layout/MainLayout";
 import LoginPage from "./components/auth/LoginPage";
@@ -65,11 +65,26 @@ const GrossProfitDashboard = lazy(pageLoaders['/GrossProfitDashboard']);
 const ProcessMap = lazy(pageLoaders['/ProcessMap']);
 
 
-const RequireMenuAccess = ({ menuid, children }) => {
+// control: 'inbox' | 'mine' — 결재함 · 내 결재현황은 메뉴 권한이 없어도 통제 승인 · 통제 요청이 있으면 연다 (통제 요약을 받을 때까지 기다림)
+const RequireMenuAccess = ({ menuid, control, children }) => {
   const access = useContext(MenuAccessContext);
   if (!access.loaded) return null;
   if ((access.companyid === '001' && access.authority === 'MASTER') || access.menuids.includes(menuid)) return children;
+  if (control) {
+    if (!access.control?.loaded) return null;
+    if (access.control[control]) return children;
+  }
   return <Navigate to={access.fallbackPath || '/login'} replace />;
+};
+
+// 예전 주소 /ControlManagement?tab=inbox|mine (북마크 · 알림) → 결재함 › 통제 승인 / 내 결재현황 › 통제 요청
+const ControlManagementRoute = () => {
+  const location = useLocation();
+  const tab = new URLSearchParams(location.search).get('tab');
+  if (tab === 'inbox' || tab === 'mine') {
+    return <Navigate to={`${tab === 'inbox' ? '/EApprovalInbox' : '/EApprovalMine'}?kind=control`} state={location.state} replace />;
+  }
+  return menuPage('CONTROL_MANAGEMENT', <ControlManagement />);
 };
 
 // 로그인하지 않았으면(토큰 없음) 빈 화면 대신 로그인 화면으로 보낸다
@@ -138,13 +153,13 @@ function App() {
           <Route path="/Board" element={menuPage('CUSTOMER_SUPPORT', <Board />)} />
           <Route path="/Workplace" element={menuPage('WORKPLACE_MANAGEMENT', <Workplace />)} />
           <Route path="/MonthClose" element={menuPage('MONTH_CLOSING', <MonthClose />)} />
-          {/* 통제관리: 고객사에 승인 통제가 허용된 경우 (화면이 직접 확인) */}
-          <Route path="/ControlManagement" element={<ControlManagement />} />
+          {/* 통제관리 = 통제 설정 (승인 · 내 요청은 결재함 · 내 결재현황의 통제 갈래) */}
+          <Route path="/ControlManagement" element={<ControlManagementRoute />} />
           {/* 결재 문서 메뉴 4개: 같은 화면을 메뉴별로 (권한은 전자결재 하나) */}
           <Route path="/EApproval" element={menuPage('EAPPROVAL', <EApproval box="write" />)} />
           <Route path="/EApprovalDrafts" element={menuPage('EAPPROVAL', <EApproval box="drafts" />)} />
-          <Route path="/EApprovalMine" element={menuPage('EAPPROVAL', <EApproval box="mine" />)} />
-          <Route path="/EApprovalInbox" element={menuPage('EAPPROVAL', <EApproval box="inbox" />)} />
+          <Route path="/EApprovalMine" element={<RequireMenuAccess menuid="EAPPROVAL" control="mine"><EApproval box="mine" /></RequireMenuAccess>} />
+          <Route path="/EApprovalInbox" element={<RequireMenuAccess menuid="EAPPROVAL" control="inbox"><EApproval box="inbox" /></RequireMenuAccess>} />
           {/* 결재설정 / 휴가설정: 같은 화면을 탭 묶음별로 (권한은 결재양식관리 하나) */}
           <Route path="/EApprovalFormManage" element={menuPage('EAPPROVAL_FORM', <EApprovalFormManage />)} />
           <Route path="/EApprovalForm" element={menuPage('EAPPROVAL_FORM', <EApprovalForm screen="approval" />)} />

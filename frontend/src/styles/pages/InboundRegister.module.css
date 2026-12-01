@@ -581,9 +581,12 @@
 .detailSubtotalFoot { position: sticky; bottom: 0; z-index: 3; }
 /* .editorPanel tbody td { padding: 0 !important } 보다 강하게 지정해 칸 안쪽 여백이 실제로 들어가게 한다 */
 .detailFillWrap .detailSubtotalTable :global(.mantine-Table-tbody) td,
-.detailSubtotalTable td, .detailSubtotalFoot td { height: 30px; overflow: hidden; padding: 0 12px !important; border: 1px solid var(--dk-ln-dfe5ed, #dfe5ed); background: var(--dk-bg-eef2f7, #eef2f7); color: var(--dk-tx-1e2e45, #1e2e45); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; text-overflow: ellipsis; vertical-align: middle; white-space: nowrap; }
+.detailSubtotalTable td, .detailSubtotalFoot td { height: 30px; overflow: hidden; padding: 0 7px !important; border: 1px solid var(--dk-ln-cbd5e1, #cbd5e1); background: var(--dk-bg-e8edf3, #e8edf3); color: var(--dk-tx-233148, #233148); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; text-overflow: ellipsis; vertical-align: middle; white-space: nowrap; }
 .detailSubtotalCell { text-align: left; }
 .detailSubtotalNumber { text-align: right !important; }
+/* 상세 하단 금액 줄: 매입반품 상세 하단과 같은 모양 (숫자만 굵게, 오른쪽 정렬) */
+.amountFooter { display: flex; min-height: 36px; align-items: center; justify-content: flex-end; gap: 12px; padding: 6px 14px; border-top: 1px solid var(--dk-ln-e5e9ef, #e5e9ef); font-size: 12px; }
+.amountFooter strong { color: var(--dk-tx-26364e, #26364e); }
 
 /* 매입 상세 셀 범위 선택 (Shift+방향키 · Shift+클릭) */
 .rangeCell { background: var(--dk-bg-fdecec, #fdecec) !important; box-shadow: inset 0 0 0 1px #e8a3a6; }
@@ -596,3 +599,20 @@
 .pointerField :global(.mantine-Input-input):not(:disabled),
 .pointerField :global(input):not(:disabled),
 .pointerField :global(.mantine-Input-section) { cursor: pointer; }
+
+/* 매입등록 소계 줄 (목록 · 상세 · 기타비용): 매입반품 소계와 같은 모양 — 칸을 합치지 않고 첫 칸 '소계' 가운데.
+   SimpleTheme 의 tfoot 색 · 글자 크기와 같게. 위의 소계 규칙(.detailFillWrap … td 등)보다 강하게 지정한다. */
+.simpleSubtotalCell.simpleSubtotalCell.simpleSubtotalCell.simpleSubtotalCell { padding: 0 7px !important; border-color: var(--dk-ln-cbd5e1, #cbd5e1) !important; background: var(--dk-bg-f7f8fa, #f7f8fa) !important; color: var(--dk-tx-222222, #222) !important; font-size: 13px !important; font-weight: 700; font-variant-numeric: tabular-nums; }
+.simpleSubtotalLabel.simpleSubtotalLabel.simpleSubtotalLabel.simpleSubtotalLabel.simpleSubtotalLabel { padding: 0 !important; text-align: center !important; }
+/* 매입 상세 숫자 칸: 오른쪽 정렬 (열 너비를 바꿀 때 아래 소계 숫자와 같이 움직이게) */
+.numberInput.numberInput { padding-right: 9px; text-align: right; }
+/* 저장된 매입 상세의 숫자 칸도 오른쪽 정렬 (매입 기본 목록처럼) */
+.savedCellNumber { text-align: right; font-variant-numeric: tabular-nums; }
+/* 삭제를 막는 전표 목록 (배지 팝업 · 삭제 창) */
+.lockBadgeButton { border: 0; cursor: pointer; }
+.blockingDocs { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; text-align: left; }
+.blockingDocRow { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-left: 3px solid #e0434b; background: var(--dk-bg-fff5f5, #fff5f5); }
+.blockingDocKind { color: var(--dk-tx-8c1c22, #8c1c22); font-size: 12px; font-weight: 700; }
+.blockingDocNos { color: var(--dk-tx-26364e, #26364e); font-size: 12px; font-variant-numeric: tabular-nums; word-break: break-all; }
+:global([data-steel-theme='dark']) .blockingDocRow { background: #3a2226; }
+:global([data-steel-theme='dark']) .blockingDocKind { color: #ffb3b6; }

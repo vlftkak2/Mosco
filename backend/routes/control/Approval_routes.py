@@ -7,7 +7,7 @@ import security as security_module
 from services.control import Approval as approval_module
 
 
-# 통제관리 (어드민 › 통제관리): 통제 설정 · 승인함 · 내 요청 · 이력. 고객사에 통제가 허용된 경우만 쓴다.
+# 승인 통제: 통제 설정(어드민 › 통제관리) · 요청 목록 · 승인 · 반려 · 취소 (화면은 결재함 › 통제 승인, 내 결재현황 › 통제 요청).
 router = APIRouter(prefix="/api/control", tags=["control"])
 
 
@@ -24,12 +24,22 @@ class PolicyInput(BaseModel):
 
 class SettingsInput(BaseModel):
     policies: list[PolicyInput] = Field(default_factory=list, max_length=20)
-    approvers: list[str] | None = Field(default=None, max_length=500)   # 승인자 이메일 (None 이면 그대로)
+    # 결재선: {통제 대상: [1차 이메일, 2차 이메일, …]} (None 이면 그대로, 보낸 대상만 바꿈)
+    lines: dict[str, list[str]] | None = Field(default=None, max_length=20)
     credit_on: bool | None = None   # 여신 통제 켜기 (None 이면 그대로)
 
 
 class RejectInput(BaseModel):
     reason: str = Field(min_length=1, max_length=500)
+
+
+class ApproveInput(BaseModel):
+    comment: str = Field(default="", max_length=500)   # 승인 의견 (선택)
+
+
+class ChangeApproverInput(BaseModel):
+    step: int = Field(ge=1, le=10)
+    approver: str = Field(min_length=3, max_length=100)
 
 
 def _call(fn, *args, **kwargs):
@@ -56,7 +66,7 @@ def get_settings(user: dict = Depends(security_module.get_current_user)):
 
 @router.put("/settings")
 def save_settings(data: SettingsInput, user: dict = Depends(security_module.get_current_user)):
-    return _call(approval_module.save_settings, user, [p.model_dump() for p in data.policies], data.approvers, data.credit_on)
+    return _call(approval_module.save_settings, user, [p.model_dump() for p in data.policies], data.lines, data.credit_on)
 
 
 @router.get("/requests")
@@ -82,8 +92,8 @@ def get_request(requestno: str, user: dict = Depends(security_module.get_current
 
 
 @router.post("/requests/{requestno}/approve")
-def approve_request(requestno: str, user: dict = Depends(security_module.get_current_user)):
-    return _call(approval_module.approve, user, requestno)
+def approve_request(requestno: str, data: ApproveInput | None = None, user: dict = Depends(security_module.get_current_user)):
+    return _call(approval_module.approve, user, requestno, (data.comment if data else ""))
 
 
 @router.post("/requests/{requestno}/reject")
@@ -94,3 +104,14 @@ def reject_request(requestno: str, data: RejectInput, user: dict = Depends(secur
 @router.post("/requests/{requestno}/cancel")
 def cancel_request(requestno: str, user: dict = Depends(security_module.get_current_user)):
     return _call(approval_module.cancel, user, requestno)
+
+
+# 관리자(통제관리 권한): 진행 중인 요청의 결재자 변경 · 관리자 반려 — 결재자가 퇴사 · 부재일 때 막히지 않게
+@router.post("/requests/{requestno}/change-approver")
+def change_approver(requestno: str, data: ChangeApproverInput, user: dict = Depends(security_module.get_current_user)):
+    return _call(approval_module.change_step_approver, user, requestno, data.step, data.approver)
+
+
+@router.post("/requests/{requestno}/force-reject")
+def force_reject(requestno: str, data: RejectInput, user: dict = Depends(security_module.get_current_user)):
+    return _call(approval_module.force_reject, user, requestno, data.reason)

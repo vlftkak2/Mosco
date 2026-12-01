@@ -1,7 +1,7 @@
 import { isApprovalPending, notifyApprovalPending } from '../../utils/approval';
 import { createContext, memo, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
-import { usePageActivation } from '../../components/common/usePageReactivated';
+import usePageReactivated, { usePageActivation } from '../../components/common/usePageReactivated';
 import ErpDateInput from '../../components/common/ErpDateInput';
 import { SelectPickerModal } from '../../components/common/PickerModal';
 import { ActionIcon, Badge, Box, Button, Group, Loader, Pagination, Paper, Popover, Select, Stack, Table, Text, TextInput } from '@mantine/core';
@@ -1249,7 +1249,7 @@ const DetailCells = memo(function DetailCells({ row, index, selected, disabled, 
     {DETAIL_FIELDS.map(({ key, label }) => (
       <Table.Td key={key} className={saved ? classes.savedCell : ''}>
         {saved ? (
-          <span className={classes.savedCellText} title={String(displayValue(key))}>
+          <span className={`${classes.savedCellText} ${NUMERIC_FIELDS.has(key) || key === 'unitamt' ? classes.savedCellNumber : ''}`} title={String(displayValue(key))}>
             {key === 'supplyamt' || key === 'vat'
               ? formatNumericInput(amountText(row[`${key}_manual`] ? row[key] : (key === 'vat' ? vatOf({ ...row, vat_manual: false }, unitOptions.price) : amountOf({ ...row, supplyamt_manual: false }, unitOptions.price))))
               : displayValue(key)}
@@ -1316,7 +1316,7 @@ const DetailCells = memo(function DetailCells({ row, index, selected, disabled, 
         ) : (
           <input
             ref={(element) => registerCellInput(row.id, key, element)}
-            className={`${codeClasses.cellInput} ${key === 'productname' ? classes.fixedValueInput : ''} ${key === 'itemname' || key === 'warehousecodename' ? classes.autoFilledInput : ''} ${key === 'warehousecode' ? classes.itemCodePickerInput : ''}`}
+            className={`${codeClasses.cellInput} ${NUMERIC_FIELDS.has(key) || key === 'unitamt' ? classes.numberInput : ''} ${key === 'productname' ? classes.fixedValueInput : ''} ${key === 'itemname' || key === 'warehousecodename' ? classes.autoFilledInput : ''} ${key === 'warehousecode' ? classes.itemCodePickerInput : ''}`}
             aria-label={label}
             title={key === 'warehousecode' ? `${label} - 더블클릭하여 마스터에서 선택` : undefined}
             data-row-id={row.id}
@@ -1337,39 +1337,52 @@ const DetailCells = memo(function DetailCells({ row, index, selected, disabled, 
   </>;
 });
 
+// 삭제를 막는 전표 목록: 종류별 한 줄 (매출 5건 · OUT… , OUT… 외 n건). 배지 팝업 · 삭제 창 공용
+const BlockingDocList = ({ docs }) => (
+  <span className={classes.blockingDocs}>
+    {docs.map((group) => (
+      <span key={group.kind} className={classes.blockingDocRow}>
+        <span className={classes.blockingDocKind}>{group.kind} {group.count}건</span>
+        <span className={classes.blockingDocNos}>{group.nos.join(', ')}{group.count > group.nos.length ? ` 외 ${group.count - group.nos.length}건` : ''}</span>
+      </span>
+    ))}
+  </span>
+);
+
+// 수량 합계를 수량단위별로 묶어 '10EA, 2BOX' 처럼 (소계 줄 · 하단 합계 줄 공용)
+const quantityByUnit = (rows, unitOptions) => {
+  const byUnit = new Map();
+  rows.forEach((row) => {
+    const unitCode = resolveMasterCode('qtyunit', row.qtyunit, unitOptions);
+    const unit = unitOptions.quantity.find((option) => option.code === unitCode)?.name || row.qtyunit || 'EA';
+    byUnit.set(unit, (byUnit.get(unit) || 0) + (Number(cleanNumericInput(row.qty)) || 0));
+  });
+  return [...byUnit.entries()].map(([unit, amount]) => `${amount.toLocaleString(undefined, { maximumFractionDigits: 2 })}${unit}`).join(', ');
+};
+
 // Footer totals live in their own component so the deferred re-render triggered by
 // useDeferredValue only repaints this footer instead of the whole register page.
 const InboundDetailSummary = memo(function InboundDetailSummary({ rows, unitOptions }) {
   const summaryRows = useDeferredValue(rows);
   const detailSubtotals = useMemo(() => summaryRows.reduce((totals, row) => {
-    totals.qty += Number(cleanNumericInput(row.qty)) || 0;
     totals.weight += Number(cleanNumericInput(row.weight)) || 0;
     totals.amount += Number(amountOf(row, unitOptions.price)) || 0;
     totals.vat += Number(vatOf(row, unitOptions.price)) || 0;
     totals.total += Number(totalAmountOf(row, unitOptions.price)) || 0;
     return totals;
-  }, { qty: 0, weight: 0, amount: 0, vat: 0, total: 0 }), [summaryRows, unitOptions.price]);
-  const quantitySummary = useMemo(() => {
-    if (!summaryRows.length) return '0';
-    const totals = new Map();
-    const defaultUnit = unitOptions.quantity.find((option) => option.code === 'EA')?.name || 'EA';
-    summaryRows.forEach((row) => {
-      const unitCode = resolveMasterCode('qtyunit', row.qtyunit, unitOptions);
-      const unit = unitOptions.quantity.find((option) => option.code === unitCode)?.name || row.qtyunit || defaultUnit;
-      const quantity = Number(cleanNumericInput(row.qty)) || 0;
-      totals.set(unit, (totals.get(unit) || 0) + quantity);
-    });
-    return [...totals.entries()].map(([unit, quantity]) => `${quantity.toLocaleString(undefined, { maximumFractionDigits: 2 })}${unit}`).join(', ');
-  }, [summaryRows, unitOptions]);
+  }, { weight: 0, amount: 0, vat: 0, total: 0 }), [summaryRows, unitOptions.price]);
+  const quantity = useMemo(() => quantityByUnit(summaryRows, unitOptions), [summaryRows, unitOptions]);
+  // 반품 상세 하단과 같은 모양 (숫자만 굵게) · 수량은 수량단위별, 중량은 KG
   return (
-    <Group className={`${sharedClasses.footer} ${codeClasses.tableFooter}`} justify="flex-end" wrap="wrap">
-      <Text size="xs" fw={700}>
-        총 수량 {quantitySummary} · 총 중량 {detailSubtotals.weight.toLocaleString(undefined, { maximumFractionDigits: 2 })}{summaryRows.length ? 'KG' : ''}
-        {' · '}총공급가 {formatWon(detailSubtotals.amount.toFixed(2))}
-        {' · '}부가세 {formatWon(detailSubtotals.vat.toFixed(2))}
-        {' · '}합계 {formatWon(detailSubtotals.total.toFixed(2))}
-      </Text>
-    </Group>
+    <Box className={classes.amountFooter}>
+      <span>
+        수량 <strong>{quantity || '0'}</strong>
+        {' · '}중량 <strong>{detailSubtotals.weight.toLocaleString(undefined, { maximumFractionDigits: 2 })}KG</strong>
+        {' · '}공급가 <strong>{formatAmount(detailSubtotals.amount.toFixed(2))}원</strong>
+        {' · '}부가세 <strong>{formatAmount(detailSubtotals.vat.toFixed(2))}원</strong>
+        {' · '}합계 <strong>{formatAmount(detailSubtotals.total.toFixed(2))}원</strong>
+      </span>
+    </Box>
   );
 });
 
@@ -1391,15 +1404,19 @@ const ExpenseRowsContext = createContext({ expenses: [], selectedExpenseSet: new
 // 상세 표 맨 아래 고정 소계 줄. 행 입력이 끊기지 않도록 하단 합계와 같이 지연값으로 계산한다.
 const InboundDetailSubtotalRow = memo(function InboundDetailSubtotalRow({ columns, unitOptions }) {
   const summaryRows = useDeferredValue(useContext(DetailRowsContext));
-  const values = useMemo(() => detailSubtotalValues(summaryRows.reduce((totals, row) => {
-    totals.qty += Number(cleanNumericInput(row.qty)) || 0;
-    totals.weight += Number(cleanNumericInput(row.weight)) || 0;
-    totals.amount += Number(amountOf(row, unitOptions.price)) || 0;
-    totals.vat += Number(vatOf(row, unitOptions.price)) || 0;
-    totals.total += Number(totalAmountOf(row, unitOptions.price)) || 0;
-    return totals;
-  }, { qty: 0, weight: 0, amount: 0, vat: 0, total: 0 })), [summaryRows, unitOptions.price]);
-  return <DetailSubtotalRow columns={columns} values={values} />;
+  const values = useMemo(() => {
+    const base = detailSubtotalValues(summaryRows.reduce((totals, row) => {
+      totals.qty += Number(cleanNumericInput(row.qty)) || 0;
+      totals.weight += Number(cleanNumericInput(row.weight)) || 0;
+      totals.amount += Number(amountOf(row, unitOptions.price)) || 0;
+      totals.vat += Number(vatOf(row, unitOptions.price)) || 0;
+      totals.total += Number(totalAmountOf(row, unitOptions.price)) || 0;
+      return totals;
+    }, { qty: 0, weight: 0, amount: 0, vat: 0, total: 0 }));
+    // 수량은 수량단위별로 (10EA, 2BOX), 중량은 KG
+    return { ...base, qty: quantityByUnit(summaryRows, unitOptions) || base.qty, weight: `${base.weight}KG` };
+  }, [summaryRows, unitOptions]);
+  return <DetailSubtotalRow columns={columns} values={values} split />;
 });
 
 const InboundDetailTableRows = memo(function InboundDetailTableRows({ renderCells }) {
@@ -1479,8 +1496,28 @@ export default function InboundRegisterPage() {
   const [selectedExpenseIds, setSelectedExpenseIds] = useState([]);
   const [detailTab, setDetailTab] = useState('details');
   const [selectedReceiptno, setSelectedReceiptno] = useState('');
+  const selectedReceiptnoRef = useRef('');
+  useEffect(() => { selectedReceiptnoRef.current = selectedReceiptno; }, [selectedReceiptno]);
+  // 다른 탭에서 매출 · 가공 · 재고이전 · 반품 · 월마감을 한 뒤 돌아오면, 열려 있는 전표의 수불 확정 · 삭제 불가 배지만 다시 읽는다
+  // (입력 중인 내용 · 선택 · 스크롤은 그대로 둔다)
+  usePageReactivated(() => {
+    const receiptno = selectedReceiptnoRef.current;
+    if (!receiptno) return;
+    axios.get(`/api/inbound-register/receipts/${encodeURIComponent(receiptno)}`, authConfig())
+      .then(({ data }) => {
+        const receipt = data?.receipt;
+        if (!receipt || selectedReceiptnoRef.current !== receiptno) return;
+        setSubulyn(receipt.subulyn || 'N');
+        setDeleteLock(receipt.delete_lock || '');
+        setDeleteLockLabel(receipt.delete_lock_label || '');
+        setDeleteLockDocs(receipt.delete_lock_docs || []);
+      })
+      .catch(() => {});
+  });
   const [subulyn, setSubulyn] = useState('N');
-  const [deleteLock, setDeleteLock] = useState('');   // 삭제를 막는 사유 (매입반품이 붙은 전표) — 미리 보여 주고 삭제 창에도 띄운다
+  const [deleteLock, setDeleteLock] = useState('');   // 삭제를 막는 사유 (반품 · 매출/가공/재고이전 사용 · 월마감) — 삭제 창에 띄운다
+  const [deleteLockLabel, setDeleteLockLabel] = useState('');   // 같은 사유의 짧은 배지 문구
+  const [deleteLockDocs, setDeleteLockDocs] = useState([]);   // 삭제를 막는 전표 [{ kind: '매출', nos: [...], count }] — 배지를 누르면 보여 준다
   const [documentDirty, setDocumentDirty] = useState(false);
   const [selectedIds, setSelectedIds] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -1493,6 +1530,7 @@ export default function InboundRegisterPage() {
   const [exporting, setExporting] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [columnWidths, setColumnWidths] = useState({});
+  const [expenseWidths, setExpenseWidths] = useState({});   // 기타비용 표 열 너비 (끌어서 조절)
   const [receiptColumnWidths, setReceiptColumnWidths] = useState({});
   const [customerPickerOpen, setCustomerPickerOpen] = useState(false);
   const [customerPickerTarget, setCustomerPickerTarget] = useState(null);
@@ -1542,6 +1580,8 @@ export default function InboundRegisterPage() {
     const move = (pointerEvent) => {
       nextWidth = Math.max(minWidth, Math.min(1600, startWidth + pointerEvent.clientX - startX));
       if (th) th.style.width = `${nextWidth}px`;
+      // 아래 소계 표(별도 표)의 같은 열도 끌 때 함께 움직인다
+      root?.querySelectorAll(`col[data-subtotal-key="${key}"]`).forEach((col) => { col.style.width = `${nextWidth}px`; });
       root?.style.setProperty('--code-table-min-width', `${Math.max(900, tableWidth + nextWidth - startWidth)}px`);
     };
     const finish = () => {
@@ -2058,6 +2098,8 @@ export default function InboundRegisterPage() {
       setSelectedReceiptno(receipt.receiptno);
       setSubulyn(receipt.subulyn || 'N');
       setDeleteLock(receipt.delete_lock || '');
+      setDeleteLockLabel(receipt.delete_lock_label || '');
+      setDeleteLockDocs(receipt.delete_lock_docs || []);
       setDocumentDirty(false);
       setSelectedIds([]);
       setDetailTab('details');
@@ -2101,7 +2143,7 @@ export default function InboundRegisterPage() {
     expenseSelectionAnchorRef.current = '';
     setSelectedReceiptno('');
     setSubulyn('N');
-    setDeleteLock('');
+    setDeleteLock(''); setDeleteLockLabel(''); setDeleteLockDocs([]);
     setDocumentDirty(false);
     setSelectedIds([]);
     setDetailTab('details');
@@ -2967,7 +3009,7 @@ export default function InboundRegisterPage() {
         else {
           setHeader({ ...EMPTY_HEADER, receptdate: localDate() });
           setRows([]); setExpenses([]); setSelectedExpenseIds([]); expenseSelectionAnchorRef.current = '';
-          setSubulyn('N'); setDeleteLock(''); setDocumentDirty(false); setDetailTab('details');
+          setSubulyn('N'); setDeleteLock(''); setDeleteLockLabel(''); setDeleteLockDocs([]); setDocumentDirty(false); setDetailTab('details');
         }
         return true;
       }
@@ -3157,9 +3199,10 @@ export default function InboundRegisterPage() {
       notifications.show({ title: '저장되지 않은 변경사항', message: '삭제 전에 현재 변경사항을 먼저 정리해 주세요.', color: 'orange' });
       return;
     }
-    setDeleteBlocked(deleteLock);   // 매입반품이 붙은 전표: 확인 대신 바로 사유를 보여 준다 (서버도 같은 조건으로 막는다)
+    // 삭제 불가 전표: 확인 대신 바로 사유와 막는 전표를 보여 준다 (서버도 같은 조건으로 막는다)
+    setDeleteBlocked(deleteLockDocs.length ? <>{deleteLock}<BlockingDocList docs={deleteLockDocs} /></> : deleteLock);
     setDeleteOpen(true);
-  }, [detailTab, selectedExpenseIds.length, removeSelectedExpenses, selectedIds.length, readOnly, deleteSelectedDetails, selectedReceiptno, hasPendingChanges, deleteLock]);
+  }, [detailTab, selectedExpenseIds.length, removeSelectedExpenses, selectedIds.length, readOnly, deleteSelectedDetails, selectedReceiptno, hasPendingChanges, deleteLock, deleteLockDocs]);
 
   const ribbonActionsRef = useRef({});
   ribbonActionsRef.current = { runSearch, handleAddAction, copySelectedDetails, exportDocument, saveDocument, requestToolbarDelete };
@@ -3197,7 +3240,7 @@ export default function InboundRegisterPage() {
       setDeleteOpen(false);
       setHeader({ ...EMPTY_HEADER, receptdate: localDate() });
       setRows([]); setExpenses([]); setSelectedExpenseIds([]); expenseSelectionAnchorRef.current = '';
-      setSelectedReceiptno(''); setSubulyn('N'); setDeleteLock(''); setDocumentDirty(false); setDetailTab('details');
+      setSelectedReceiptno(''); setSubulyn('N'); setDeleteLock(''); setDeleteLockLabel(''); setDeleteLockDocs([]); setDocumentDirty(false); setDetailTab('details');
       await loadReceipts(page, filters);
     } catch (error) {
       setDeleteBlocked(errorMessage(error));   // 월마감 · 사용된 재고 등: 같은 창에서 사유를 보여 준다
@@ -3241,6 +3284,17 @@ export default function InboundRegisterPage() {
     }
     return totals;
   }, { line_count: 0, total_qty: 0, total_weight: 0, supply_amount: 0, vat_amount: 0, total_amount: 0, other_cost_amount: 0 }), [receipts]);
+  // 목록 소계 수량: 수량단위별로 '135.4EA, 2B/D' (상세 소계와 같은 표기). 한 전표에 단위가 섞여 있으면 나눌 수 없어 숫자만
+  const receiptQtyText = useMemo(() => {
+    if (receipts.some((receipt) => String(receipt.qtyunit || '').includes(','))) return '';
+    const byUnit = new Map();
+    receipts.forEach((receipt) => {
+      const code = String(receipt.qtyunit || '').trim() || 'EA';
+      const unit = unitOptions.quantity.find((option) => option.code === code)?.name || code;
+      byUnit.set(unit, (byUnit.get(unit) || 0) + (Number(receipt.total_qty) || 0));
+    });
+    return [...byUnit.entries()].map(([unit, qty]) => `${qty.toLocaleString(undefined, { maximumFractionDigits: 2 })}${unit}`).join(', ');
+  }, [receipts, unitOptions.quantity]);
   const syncReceiptScroll = useCallback((left) => {
     for (const element of [receiptTableRef.current, receiptSubtotalRef.current]) {
       if (element && Math.abs(element.scrollLeft - left) > 0.5) element.scrollLeft = left;
@@ -3281,19 +3335,50 @@ export default function InboundRegisterPage() {
   const masterPickerField = masterPickerTarget?.field;
   const masterPickerOptions = masterPickerField === 'qtyunit' ? unitOptions.quantity : masterPickerField === 'unit' ? unitOptions.price : masterPickerField === 'material' ? unitOptions.material : masterPickerField === 'surface' ? unitOptions.surface : unitOptions.warehouse;
   const allExpensesSelected = expenses.length > 0 && selectedExpenseIds.length === expenses.length;
-  const expenseHeader = useMemo(() => (
-    <Table.Thead><Table.Tr>
+  // 기타비용 표 열 너비 (상세 표와 같은 방식: 끄는 동안 머리글 · 아래 소계 열 · 표 너비를 함께 바꾸고, 놓을 때 저장)
+  const expenseTableWidth = Math.max(1120, INBOUND_EXPENSE_SUBTOTAL_COLUMNS.reduce((sum, column) => sum + (expenseWidths[column.key] ?? column.width ?? 250), 0));
+  const resizeExpenseColumn = useCallback((event, key, defaultWidth) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = expenseWidths[key] ?? defaultWidth;
+    const root = event.currentTarget.closest(`.${codeClasses.tableWrap}`);
+    const th = event.currentTarget.parentElement;
+    let nextWidth = startWidth;
+    const move = (pointerEvent) => {
+      nextWidth = Math.max(40, Math.min(1600, startWidth + pointerEvent.clientX - startX));
+      if (th) th.style.width = `${nextWidth}px`;
+      root?.querySelectorAll(`col[data-subtotal-key="${key}"]`).forEach((col) => { col.style.width = `${nextWidth}px`; });
+      root?.querySelectorAll('table').forEach((table) => { table.style.minWidth = `${Math.max(1120, expenseTableWidth + nextWidth - startWidth)}px`; });
+    };
+    const finish = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      setExpenseWidths((current) => ({ ...current, [key]: nextWidth }));
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+  }, [expenseWidths, expenseTableWidth]);
+  const expenseHeader = useMemo(() => {
+    const th = (key, width, label, align) => (
+      <Table.Th className={codeClasses.resizableHeader} style={{ width: expenseWidths[key] ?? width }} ta={align}>
+        {label}<span className={codeClasses.columnResizeHandle} onPointerDown={(event) => resizeExpenseColumn(event, key, width)} role="separator" aria-label={`${key} 열 너비 조절`} />
+      </Table.Th>
+    );
+    const required = <span className={codeClasses.required}> *</span>;
+    return <Table.Thead><Table.Tr>
       <Table.Th className={codeClasses.checkCol} style={{ width: 42 }} ta="center"><input type="checkbox" aria-label="기타비용 전체 선택" disabled={saving || readOnly}
         checked={allExpensesSelected} onChange={(event) => toggleAllExpenses(event.currentTarget.checked)} /></Table.Th>
-      <Table.Th style={{ width: 52 }}>No.</Table.Th>
-      <Table.Th style={{ width: 160 }}>비용 구분<span className={codeClasses.required}> *</span></Table.Th>
-      <Table.Th style={{ width: 145 }} ta="right">공급가<span className={codeClasses.required}> *</span></Table.Th>
-      <Table.Th style={{ width: 135 }} ta="right">부가세<span className={codeClasses.required}> *</span></Table.Th>
-      <Table.Th style={{ width: 145 }} ta="right">합계금액</Table.Th>
-      <Table.Th style={{ width: 190 }}>거래처<span className={codeClasses.required}> *</span></Table.Th>
+      {th('number', 52, 'No.')}
+      {th('costcode', 160, <>비용 구분{required}</>)}
+      {th('supplyamt', 145, <>공급가{required}</>, 'right')}
+      {th('vat', 135, <>부가세{required}</>, 'right')}
+      {th('total', 145, '합계금액', 'right')}
+      {th('customcode', 190, <>거래처{required}</>)}
       <Table.Th>비고</Table.Th>
-    </Table.Tr></Table.Thead>
-  ), [saving, readOnly, allExpensesSelected, toggleAllExpenses]);
+    </Table.Tr></Table.Thead>;
+  }, [saving, readOnly, allExpensesSelected, toggleAllExpenses, expenseWidths, resizeExpenseColumn]);
   const detailTable = useMemo(() => (
     <Box className={classes.detailFillWrap}>
       <Table className={`${sharedClasses.table} ${codeClasses.codeTable}`} highlightOnHover withTableBorder withColumnBorders verticalSpacing="xs" horizontalSpacing={0}
@@ -3303,7 +3388,7 @@ export default function InboundRegisterPage() {
       </Table>
       <Table className={classes.detailSubtotalTable} withTableBorder withColumnBorders horizontalSpacing={0}
         style={{ width: '100%', minWidth: 'var(--code-table-min-width)', tableLayout: 'fixed' }}>
-        <colgroup>{headerColumns.map((column) => <col key={column.key} style={{ width: columnWidths[column.key] ?? column.width }} />)}</colgroup>
+        <colgroup>{headerColumns.map((column) => <col key={column.key} data-subtotal-key={column.key} style={{ width: columnWidths[column.key] ?? column.width }} />)}</colgroup>
         <Table.Tbody><InboundDetailSubtotalRow columns={headerColumns} unitOptions={unitOptions} /></Table.Tbody>
       </Table>
     </Box>
@@ -3311,13 +3396,13 @@ export default function InboundRegisterPage() {
   const expenseRowsValue = useMemo(() => ({ expenses, selectedExpenseSet }), [expenses, selectedExpenseSet]);
   const expenseTable = useMemo(() => (
     <Table className={`${sharedClasses.table} ${codeClasses.codeTable}`} withTableBorder withColumnBorders horizontalSpacing="xs" verticalSpacing="xs"
-      style={{ width: '100%', minWidth: 1120, tableLayout: 'fixed' }}>
+      style={{ width: '100%', minWidth: expenseTableWidth, tableLayout: 'fixed' }}>
       {expenseHeader}
       <InboundExpenseTableRows disabled={saving || readOnly} options={expenseOptions} getInputRef={getExpenseCostInputRef}
         onToggle={toggleExpenseSelection} onChange={changeExpense} onOpenCustomerPicker={openCustomerPicker}
         onSetCostPicker={setExpenseCostPickerId} />
     </Table>
-  ), [expenseHeader, saving, readOnly, expenseOptions, getExpenseCostInputRef, toggleExpenseSelection, changeExpense, openCustomerPicker]);
+  ), [expenseHeader, expenseTableWidth, saving, readOnly, expenseOptions, getExpenseCostInputRef, toggleExpenseSelection, changeExpense, openCustomerPicker]);
   const highlightedReceiptno = openingReceiptno || selectedReceiptno;
   // 저장 직후처럼 선택 전표가 목록 아래쪽에 있으면 보이는 곳까지 목록만 스크롤한다
   useEffect(() => {
@@ -3346,9 +3431,10 @@ export default function InboundRegisterPage() {
             style={{ width: `${receiptTableWidth}px`, minWidth: `${receiptTableWidth}px`, tableLayout: 'fixed' }}>
             <colgroup>{RECEIPT_COLUMNS.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: `${receiptColumnWidths[column.key] ?? receiptAutoWidths[column.key] ?? column.width}px` }} />)}</colgroup>
             <Table.Tbody><Table.Tr>
-              {RECEIPT_COLUMNS.map((column, index) => <Table.Td key={column.key} className={`${classes.topReceiptSubtotalCell} ${column.align === 'right' ? classes.topReceiptSubtotalNumber : ''}`} ta={column.align}>
+              {RECEIPT_COLUMNS.map((column, index) => <Table.Td key={column.key} className={`${classes.topReceiptSubtotalCell} ${classes.simpleSubtotalCell} ${index === 0 ? classes.simpleSubtotalLabel : column.align === 'right' ? classes.topReceiptSubtotalNumber : ''}`} ta={index === 0 ? undefined : column.align}>
               {index === 0 ? '소계' : column.key === 'line_count' ? receiptSubtotals.line_count.toLocaleString()
-                : column.key === 'total_qty' || column.key === 'total_weight' ? receiptSubtotals[column.key].toLocaleString(undefined, { maximumFractionDigits: 2 })
+                : column.key === 'total_qty' ? (receiptQtyText || receiptSubtotals.total_qty.toLocaleString(undefined, { maximumFractionDigits: 2 }))
+                  : column.key === 'total_weight' ? `${receiptSubtotals.total_weight.toLocaleString(undefined, { maximumFractionDigits: 2 })}KG`
                   : ['supply_amount', 'vat_amount', 'total_amount', 'other_cost_amount'].includes(column.key) ? formatWon(String(receiptSubtotals[column.key])) : ''}
               </Table.Td>)}
             </Table.Tr></Table.Tbody>
@@ -3366,7 +3452,7 @@ export default function InboundRegisterPage() {
         <Pagination size="sm" total={Math.max(1, Math.ceil(total / pageSize))} value={page} onChange={(value) => loadReceipts(value, filters)} withEdges color="red" disabled={loading || !total} />
       </Group>
     </Paper>
-  ), [total, receiptTableWidth, receiptColumnWidths, receiptAutoWidths, renderReceiptHeader, receipts, highlightedReceiptno, handleOpenReceipt, loading, receiptSubtotals, syncReceiptScroll, pageSize, loadReceipts, filters, page]);
+  ), [total, receiptTableWidth, receiptColumnWidths, receiptAutoWidths, renderReceiptHeader, receipts, highlightedReceiptno, handleOpenReceipt, loading, receiptSubtotals, receiptQtyText, syncReceiptScroll, pageSize, loadReceipts, filters, page]);
   const receiptHeaderFields = useMemo(() => (
     <Box className={classes.sharedReceiptFields}>
       <Box className={`${classes.sharedReceiptField} ${classes.pointerField}`}>
@@ -3464,9 +3550,21 @@ export default function InboundRegisterPage() {
               {selectedReceiptno && <Badge color="gray" variant="light">{selectedReceiptno}</Badge>}
             </Group>
             <Group gap={8} align="center">
-              {selectedReceiptno && deleteLock && !locked && <Text size="xs" c="red" fw={600} title={deleteLock}>{deleteLock}</Text>}
-              {selectedReceiptno && <Badge color={locked ? 'green' : deleteLock ? 'orange' : 'gray'} variant="light">
-                {locked ? '수불 확정' : deleteLock ? '반품 등록 · 삭제 불가' : '저장됨 · 담당자 수정 가능'}
+              {selectedReceiptno && !locked && deleteLock && deleteLockDocs.length > 0 ? (
+                <Popover position="bottom-end" shadow="md" withArrow width={320}>
+                  <Popover.Target>
+                    <Badge component="button" type="button" color="orange" variant="light" className={classes.lockBadgeButton} title="눌러서 삭제를 막는 전표 보기">
+                      {deleteLockLabel || '삭제 불가'} ▾
+                    </Badge>
+                  </Popover.Target>
+                  <Popover.Dropdown>
+                    <Text size="xs" fw={700} mb={4}>삭제를 막는 전표</Text>
+                    <Text size="xs" c="dimmed" mb={6}>{deleteLock}</Text>
+                    <BlockingDocList docs={deleteLockDocs} />
+                  </Popover.Dropdown>
+                </Popover>
+              ) : selectedReceiptno && <Badge color={locked ? 'green' : deleteLock ? 'orange' : 'gray'} variant="light" title={!locked && deleteLock ? deleteLock : undefined}>
+                {locked ? '수불 확정' : deleteLock ? (deleteLockLabel || '삭제 불가') : '저장됨 · 담당자 수정 가능'}
               </Badge>}
               {selectedIds.length > 0 && <Badge color="gray" variant="light">{selectedIds.length}개 선택</Badge>}
             </Group>
@@ -3510,13 +3608,13 @@ export default function InboundRegisterPage() {
             <Box ref={expenseWrapRef} onKeyDownCapture={handleExpenseGridKeyDown} onKeyDown={handleExpenseKeyDown} onPasteCapture={handleExpensePasteCapture} className={`${codeClasses.tableWrap} ${outboundClasses.expenseTableWrap} ${expenses.length <= 100 ? classes.savedDetailScroller : ''} ${!expenses.length ? classes.emptyDetailWrap : ''}`}>
               <Box className={classes.detailFillWrap}>
                 <ExpenseRowsContext.Provider value={expenseRowsValue}>{expenseTable}</ExpenseRowsContext.Provider>
-                {expenses.length > 0 && <DetailSubtotalTable columns={INBOUND_EXPENSE_SUBTOTAL_COLUMNS} values={expenseSubtotalValues(expenseTotals)} minWidth={1120} />}
+                {expenses.length > 0 && <DetailSubtotalTable columns={INBOUND_EXPENSE_SUBTOTAL_COLUMNS} values={expenseSubtotalValues(expenseTotals)} widths={expenseWidths} minWidth={expenseTableWidth} split />}
               </Box>
               {!expenses.length && <Box className={classes.emptyDetailMessage}>등록된 기타비용이 없습니다.</Box>}
             </Box>
-            <Group className={`${sharedClasses.footer} ${codeClasses.tableFooter}`} justify="flex-end" wrap="wrap">
-              <Text size="xs" fw={700}>총공급가 {formatWon(String(expenseTotals.supply))}{' · '}부가세 {formatWon(String(expenseTotals.vat))}{' · '}합계 {formatWon(String(expenseTotals.total))}</Text>
-            </Group>
+            <Box className={classes.amountFooter}>
+              <span>공급가 <strong>{formatAmount(String(expenseTotals.supply))}원</strong>{' · '}부가세 <strong>{formatAmount(String(expenseTotals.vat))}원</strong>{' · '}합계 <strong>{formatAmount(String(expenseTotals.total))}원</strong></span>
+            </Box>
           </Box>}
         </Paper>
       </Box>

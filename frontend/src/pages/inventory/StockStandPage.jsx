@@ -4,7 +4,7 @@ import { usePageActivation } from '../../components/common/usePageReactivated';
 import ErpDateInput from '../../components/common/ErpDateInput';
 import { SelectPickerModal } from '../../components/common/PickerModal';
 import { loadXLSXOrNotify } from '../../utils/excelSafe';
-import { ActionIcon, Badge, Box, Button, Group, Loader, Notification, Pagination, Paper, Popover, Select, Stack, Table, Text, TextInput } from '@mantine/core';
+import { ActionIcon, Badge, Box, Button, Group, Loader, Pagination, Paper, Popover, Select, Stack, Table, Text, TextInput } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { IconBox, IconBuildingStore, IconListDetails, IconX } from '@tabler/icons-react';
 import { TableVirtuoso } from 'react-virtuoso';
@@ -21,6 +21,7 @@ import ErpBreadcrumb from '../../components/common/ErpBreadcrumb';
 import ExcelBulkActions from '../../components/common/ExcelBulkActions';
 import { LinkedOrderBadge, linkedReason } from '../../components/common/LinkedOrderNotice';
 import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
+import UnsavedConfirmModal from '../../components/common/UnsavedConfirmModal';
 import { cachedDateFormat, kstDate } from '../../utils/dateFormat';
 import { useUnsavedChanges } from '../../utils/dirtyRegistry';
 import { apiErrorMessage } from '../../utils/apiError';
@@ -1125,7 +1126,7 @@ export default function StockStandPage() {
   const [deleteAllOpen, setDeleteAllOpen] = useState(false);
   const [deleteBlocked, setDeleteBlocked] = useState('');   // 서버가 삭제를 거절한 사유 (삭제 창에 표시)
   const [deleteLinesOpen, setDeleteLinesOpen] = useState(false);
-  // Bottom-right "discard unsaved changes?" confirm (replaces the browser's window.confirm).
+  // 저장하지 않은 변경 확인 (다른 화면과 같은 공통 확인 창). discardMessage 는 창을 열지 정하는 값
   const [discardMessage, setDiscardMessage] = useState('');
   const discardResolveRef = useRef(null);
   const askDiscard = useCallback((action) => new Promise((resolve) => {
@@ -2509,14 +2510,6 @@ export default function StockStandPage() {
       title="기초재고를 삭제할까요?" target={`저장된 기초재고 ${selectedSavedCount.toLocaleString()}건`}
       message={`현재고와 재고수불 내역에서도 함께 삭제됩니다.${selectedNewCount > 0 ? ` 선택한 신규 입력 행 ${selectedNewCount.toLocaleString()}건도 함께 제거됩니다.` : ''}`}
       note="삭제한 데이터는 복구할 수 없습니다." />
-    {discardMessage && <Box className={classes.discardConfirm} onKeyDown={(event) => { if (event.key === 'Escape') answerDiscard(false); }}>
-      <Notification color="orange" title="저장하지 않은 변경사항" withBorder onClose={() => answerDiscard(false)}>
-        <Text size="sm">{discardMessage}</Text>
-        <Group justify="flex-end" gap={6} mt={10}>
-          <Button size="xs" variant="default" onClick={() => answerDiscard(false)}>취소</Button>
-          <Button size="xs" color="red" onClick={() => answerDiscard(true)} autoFocus>확인</Button>
-        </Group>
-      </Notification>
-    </Box>}
+    <UnsavedConfirmModal opened={Boolean(discardMessage)} onClose={() => answerDiscard(false)} onConfirm={() => answerDiscard(true)} />
   </Box>;
 }

@@ -123,12 +123,14 @@ def create_all() -> None:
                        VALUES (%s, %s, %s, 'Y', 'pytest')""",
                     (companyid, email, menuid),
                 )
-        # T03: approval control on (outbound create / inbound delete / receipt-payment create), approver = T03 master
-        cursor.execute(
-            """INSERT INTO control_approver01t (companyid, companyname, useremail, created_by)
-               VALUES ('T03', %s, 't03.approver@mosco-test.local', 'pytest')""",
-            (COMPANIES["T03"],),
-        )
+        # T03: approval control on (outbound create / inbound delete / receipt-payment create),
+        #      결재선 = 모든 대상 1단계 T03 master (본인만 있는 결재선 → master 본인 저장은 바로 저장)
+        for target in ("CUSTOMER", "INBOUND", "INBOUND_RETURN", "OUTBOUND", "OUTBOUND_RETURN", "RECEIPT_PAYMENT"):
+            cursor.execute(
+                """INSERT INTO control_line01t (companyid, companyname, target, step, approver, created_by)
+                   VALUES ('T03', %s, %s, 1, 't03.approver@mosco-test.local', 'pytest')""",
+                (COMPANIES["T03"], target),
+            )
         for target, on_create, on_delete in (("OUTBOUND", "Y", "N"), ("INBOUND", "N", "Y"), ("RECEIPT_PAYMENT", "Y", "N")):
             cursor.execute(
                 """INSERT INTO control_policy01t (companyid, companyname, target, on_create, on_update, on_delete, created_by)

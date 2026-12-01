@@ -51,7 +51,7 @@ def _rows_sql(include_sales_cost: bool, include_process_cost: bool) -> str:
                   -(CASE WHEN UPPER(BTRIM(COALESCE(d.unit, ''))) LIKE '%%TON%%' OR BTRIM(COALESCE(d.unit, '')) LIKE '%%톤%%'
                          THEN d.weight / 1000 ELSE d.weight END),
                   d.unitprice, -d.supplyamt, -d.vat, -d.unitamt, d.qtyunit, d.unit, h.manager,
-                  COALESCE(NULLIF(BTRIM(d.description), ''), NULLIF(BTRIM(h.description), ''), '원전표 ' || d.orgreceiptno),
+                  COALESCE(NULLIF(BTRIM(d.description), ''), NULLIF(BTRIM(h.description), '')),
                   d.created_at, COALESCE(d.updated_at, h.updated_at), d.created_by, COALESCE(d.updated_by, h.updated_by)
            FROM inboundreturn01t AS h
            JOIN inboundreturn02t AS d ON d.companyid = h.companyid AND d.receiptno = h.receiptno""",

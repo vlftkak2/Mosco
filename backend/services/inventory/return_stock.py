@@ -84,6 +84,22 @@ def ensure_whole_or_part(label: str, qty, weight, left_qty, left_weight) -> None
         raise ValueError(f"{label}: 중량을 모두 반품하면 수량 {left_qty:,}이(가) 남습니다. 수량도 남은 양 전부로 맞춰 주세요.")
 
 
+def weight_share(qty, left_qty, left_weight) -> Decimal:
+    """반품 수량에 해당하는 중량 한도 = 남은 중량 × (반품 수량 ÷ 남은 수량), 소수 3자리. 수량을 전부 반품하면 남은 중량 전부."""
+    qty, left_qty, left_weight = dec(qty), dec(left_qty), dec(left_weight)
+    if left_qty <= 0 or qty >= left_qty:
+        return left_weight
+    return (left_weight * qty / left_qty).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+
+
+def ensure_weight_within_share(label: str, qty, weight, left_qty, left_weight) -> None:
+    """반품 중량은 반품 수량 몫의 중량을 넘을 수 없다 (적게는 넣을 수 있다).
+    예) 50개 · 175kg 에서 25개 반품 → 중량은 87.5kg 까지. 남은 25개가 몫보다 가벼운 자투리가 되지 않게."""
+    cap = weight_share(qty, left_qty, left_weight)
+    if dec(weight) > cap:
+        raise ValueError(f"{label}: 반품 수량 {dec(qty):,}에 해당하는 중량은 {cap:,}kg 까지입니다. 중량을 그 이하로 넣어 주세요.")
+
+
 def next_receiptno(cursor, companyid: str, table: str, letters: str) -> str:
     """RI(매입반품) / RO(매출반품) + 오늘(KST) + 5자리. (PR 은 가공 · RP 는 수금지급 번호라 피한다) 같은 날 번호는 회사별 잠금 후 MAX + 1 (매입 · 매출 번호와 같은 방식)."""
     today = datetime.now(ZoneInfo("Asia/Seoul")).date()

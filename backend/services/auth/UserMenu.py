@@ -136,9 +136,13 @@ def save_user_menu_permissions(data: UserMenuPermissionInput, manager_email: str
                                actor: dict | None = None):
     actor = actor or {}
     actor_is_platform_admin = actor.get("companyid") == "001" and str(actor.get("authority") or "").upper() == "MASTER"
-    # 권한 상승 방지 ① 자기 메뉴 권한은 스스로 바꾸지 못한다
-    if (str(actor.get("companyid") or "") == data.companyid
-            and str(actor.get("email") or manager_email).strip().lower() == data.useremail.strip().lower()):
+    # 권한 상승 방지 ① 자기 메뉴 권한: 고객사 관리자(SUBMASTER)는 바꿀 수 있다 (어차피 회사 안 누구에게나 줄 수 있는 권한이라
+    #   막으면 플랫폼 관리자만 부여하게 된다). 일반 사용자 · 모스코 직원은 스스로 바꾸지 못한다.
+    #   메뉴권한관리를 스스로 빼서 회사에 관리자가 없어지는 것은 아래 '잠김 방지'가 막는다.
+    is_self = (str(actor.get("companyid") or "") == data.companyid
+               and str(actor.get("email") or manager_email).strip().lower() == data.useremail.strip().lower())
+    company_admin = data.companyid != "001" and str(actor.get("authority") or "").upper() == "SUBMASTER"
+    if is_self and not company_admin:
         raise PermissionError("자기 계정의 메뉴 권한은 직접 바꿀 수 없습니다. 다른 관리자에게 요청해 주세요.")
     # 권한 상승 방지 ② 모스코(001) 직원의 권한(플랫폼 메뉴 포함)은 모스코 최종관리자만 바꾼다
     if data.companyid == "001" and not actor_is_platform_admin:

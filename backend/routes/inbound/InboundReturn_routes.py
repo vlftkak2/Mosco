@@ -108,6 +108,19 @@ def save_return(data: return_module.InboundReturnSaveRequest, user: dict = Depen
         raise HTTPException(status_code=500, detail="매입반품 저장 중 오류가 발생했습니다.") from error
 
 
+@router.patch("/receipts/{receiptno}/manager")
+def update_return_manager(receiptno: str, data: return_module.ReturnManagerUpdateRequest,
+                          user: dict = Depends(security_module.get_current_user)):
+    """저장된 매입반품의 담당자만 바꾼다 (금액 · 재고와 무관해 승인통제 대상이 아니다)."""
+    try:
+        updated = return_module.update_return_manager(user["companyid"], receiptno, data.manager, actor=user.get("email"))
+        return {"success": True, "updated_count": updated}
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except Exception as error:
+        raise HTTPException(status_code=500, detail="담당자 수정 중 오류가 발생했습니다.") from error
+
+
 @router.delete("/receipts/{receiptno}")
 def delete_return(receiptno: str, user: dict = Depends(security_module.get_current_user)):
     try:

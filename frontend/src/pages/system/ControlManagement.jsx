@@ -1,13 +1,13 @@
 // 통제관리 (어드민 › 통제관리) — backend/services/control/Approval.py
 // 담당자가 거래처 · 매입 · 매출 · 수금/지급을 등록 · 수정 · 삭제하면 승인요청으로 보관되고, 승인자가 승인해야 반영된다.
-//  메뉴권한 '통제관리' = 이 화면에 들어와 설정을 바꾸는 권한, 승인 · 반려는 통제 설정에서 체크한 승인자만 (본인 요청도 승인 가능)
-//  승인함   : 대기 건을 보고 승인 / 반려(사유), 상태를 '전체'로 바꾸면 처리 기록 전체
-//  내 요청  : 모든 직원 — 내가 요청한 건의 결과, 대기 건 취소 (헤더 알림을 누르면 열림)
+//  메뉴권한 '통제관리' = 이 화면(통제 설정)에 들어와 설정을 바꾸는 권한, 승인 · 반려는 통제 설정에서 체크한 승인자만 (본인 요청도 승인 가능)
 //  통제 설정: 대상 × 등록 · 수정 · 삭제별 켜기 + 금액 조건(켜짐 AND 금액 이상), 승인자 체크, 저장은 위 리본
+//  요청 목록 · 상세(RequestsTab)는 결재 메뉴에서 쓴다 (pages/eapproval/EApproval.jsx)
+//   결재함 › 통제 승인  : 대기 건을 보고 승인 / 반려(사유), 상태를 '전체'로 바꾸면 처리 기록 전체
+//   내 결재현황 › 통제 요청: 모든 직원 — 내가 요청한 건의 결과, 대기 건 취소 (헤더 알림을 누르면 열림)
 // 표는 모두 머리글 오른쪽 끝을 끌어 칸 너비를 바꿀 수 있다.
-import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import axios from 'axios';
-import { useLocation } from 'react-router-dom';
 import { Box, Group, Loader, NumberInput, Pagination, Paper, Popover, Select, Switch, Text, TextInput, Textarea } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import ErpDateInput from '../../components/common/ErpDateInput';
@@ -18,6 +18,8 @@ import sharedClasses from '../../styles/pages/ManagementShared.module.css';
 import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import classes from '../../styles/pages/InboundRegister.module.css';
 import own from '../../styles/pages/ControlManagement.module.css';
+import ea from '../../styles/pages/EApproval.module.css';
+import StampGrid from '../eapproval/StampGrid';
 import { apiErrorMessage } from '../../utils/apiError';
 import { loadMaster, peekMaster } from '../../utils/masterCache';
 
@@ -70,6 +72,7 @@ const prefetchDetail = (requestno) => { if (requestno && !DETAIL_CACHE.has(reque
 // ── 표 칸 (너비는 끌어서 바꿈) ──
 const listColumns = (personLabel) => [
   { key: 'status', label: '상태', width: 60, align: 'center' },
+  { key: 'progress', label: '결재', width: 96, align: 'center' },
   { key: 'requestno', label: '요청번호', width: 168 },
   { key: 'kind', label: '구분', width: 70 },
   { key: 'action', label: '유형', width: 56, align: 'center' },
@@ -83,12 +86,6 @@ const listColumns = (personLabel) => [
   { key: 'requested_at', label: '요청일시', width: 134 },
 ];
 const LIST_COLUMNS = { inbox: listColumns('요청자'), mine: listColumns('처리자') };
-const APPROVER_COLUMNS = [
-  { key: 'check', label: '승인자', width: 90, align: 'center' },
-  { key: 'name', label: '이름', width: 130 }, { key: 'email', label: '이메일', width: 280 }, { key: 'team', label: '부서', width: 180 },
-  { key: 'position', label: '직급', width: 120 }, { key: 'action', label: '설정', width: 100, align: 'center' },
-];
-
 const alignClass = (column) => (column.align === 'right' ? own.num : column.align === 'center' ? own.center : '');
 
 // 칸 너비를 끌어서 바꾸는 표 (머리글 오른쪽 끝 손잡이)
@@ -263,8 +260,11 @@ function RequestDetail({ preview }) {
   const requestno = preview?.requestno;
   const [item, setItem] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [rejecting, setRejecting] = useState(false);
+  const [rejecting, setRejecting] = useState(false);   // true = 결재자 반려, 'admin' = 관리자 반려
   const [reason, setReason] = useState('');
+  const [comment, setComment] = useState('');          // 승인 의견 (선택)
+  const [changing, setChanging] = useState(null);      // 관리자 결재자 변경: { step, approver }
+  const [people, setPeople] = useState(null);          // 결재자로 고를 직원 (관리자만, 처음 열 때 받음)
 
   const currentNo = useRef(requestno);
   currentNo.current = requestno;
@@ -282,18 +282,37 @@ function RequestDetail({ preview }) {
     }
   }, [requestno]);
   const runLoad = useEffectEvent((force) => { void load(force); });
-  useEffect(() => { setRejecting(false); setReason(''); runLoad(preview?.status === 'PENDING'); }, [requestno, preview?.status]);
+  useEffect(() => { setRejecting(false); setReason(''); setComment(''); setChanging(null); runLoad(preview?.status === 'PENDING'); }, [requestno, preview?.status]);
 
+  const openChange = async () => {
+    const waiting = (item?.steps || []).filter((s) => s.status === 'WAIT' && s.step >= (item?.current_step || 0));
+    setChanging({ step: String((waiting.find((s) => s.problem) || waiting[0])?.step || ''), approver: '' });
+    if (!people) {
+      try {
+        const { data } = await axios.get('/api/control/settings', authConfig());
+        setPeople(data.users || []);
+      } catch (error) {
+        notifications.show({ title: '직원 목록 조회 실패', message: errorText(error), color: 'red' });
+      }
+    }
+  };
+
+  // kind: approve · reject · cancel · force-reject (관리자 반려) · change-approver (관리자 결재자 변경)
   const act = async (kind) => {
     setBusy(true);
     try {
-      const { data } = await axios.post(`/api/control/requests/${encodeURIComponent(requestno)}/${kind}`, kind === 'reject' ? { reason } : {}, authConfig());
+      const body = kind === 'reject' || kind === 'force-reject' ? { reason }
+        : kind === 'approve' ? { comment }
+          : kind === 'change-approver' ? { step: Number(changing?.step), approver: changing?.approver } : {};
+      const { data } = await axios.post(`/api/control/requests/${encodeURIComponent(requestno)}/${kind}`, body, authConfig());
+      const nextName = data.next_step ? (item?.steps || []).find((s) => s.step === data.next_step)?.name : '';
       const text = kind === 'approve'
-        ? `승인했습니다.${data.result_no ? ` (${data.result_no})` : ''}`
-        : kind === 'reject' ? '반려했습니다.' : '요청을 취소했습니다.';
+        ? (data.status === 'PENDING' ? `승인했습니다. 다음 결재: ${data.next_step}차 ${nextName || ''}`.trim() : `최종 승인했습니다.${data.result_no ? ` (${data.result_no})` : ''}`)
+        : kind === 'reject' ? '반려했습니다.' : kind === 'force-reject' ? '관리자 반려했습니다.'
+          : kind === 'change-approver' ? '결재자를 바꿨습니다.' : '요청을 취소했습니다.';
       notifications.show({ title: '처리 완료', message: text, color: 'teal' });
       DETAIL_CACHE.delete(requestno);
-      setRejecting(false); setReason('');
+      setRejecting(false); setReason(''); setComment(''); setChanging(null);
       await load(true);
       window.dispatchEvent(new Event('approval-changed'));   // 목록 · 헤더 알림 새로고침
     } catch (error) {
@@ -334,6 +353,7 @@ function RequestDetail({ preview }) {
     head.action === 'DELETE' && { tone: 'danger', label: '삭제 요청', text: `승인하면 ${isCustomer ? '거래처' : '전표'}가 삭제됩니다.` },
     creditOver && { tone: 'danger', label: '여신 초과', text: `한도를 ${won(head.credit.over)} 넘습니다.` },
     head.status === 'PENDING' && head.last_error && { tone: 'danger', label: '승인 실패', text: head.last_error },
+    head.status === 'PENDING' && head.stalled && { tone: 'danger', label: '결재 멈춤', text: '대기 중인 단계의 결재자가 사용중지 상태입니다. 통제관리 권한자가 결재자를 바꿔야 진행됩니다.' },
     head.reject_reason && { tone: 'muted', label: '반려 사유', text: head.reject_reason },
     (head.reservations || []).length > 0 && { tone: 'warn', label: '재고 예약', text: '승인 전까지 이 품목들의 재고를 잡아 두고 있습니다.' },
     head.action === 'UPDATE' && head.op !== 'delete' && !(head.changes || []).length && { tone: 'muted', label: '변경 내용', text: '바뀐 내용이 없거나, 변경 내용 기록 전에 요청된 건입니다.' },
@@ -353,6 +373,9 @@ function RequestDetail({ preview }) {
       {head.decided_at && <span><b>{head.decided_name}</b> {head.self_approved ? '본인 승인' : head.status_label} · {kst(head.decided_at)}</span>}
       {head.result_no && <span>반영 번호 <b>{head.result_no}</b></span>}
     </div>
+    {/* ②-1 결재선: 요청 → 1차 → 2차 … (요청 때 정해진 결재선, 지금 단계 강조) */}
+    {(head.steps || []).length > 0 && <StampGrid writer={{ name: head.requested_name }} steps={head.steps} currentStep={head.current_step}
+      status={head.status} submittedAt={head.requested_at} writerLabel="요청" />}
     {/* ③ 확인할 것 */}
     {alerts.length > 0 && <div className={own.alerts}>
       {alerts.map((a) => <div key={a.label} className={`${own.alert} ${own[`alert_${a.tone}`] || ''}`}><b>{a.label}</b><span>{a.text}</span></div>)}
@@ -401,21 +424,61 @@ function RequestDetail({ preview }) {
     {/* ⑦ 내역 */}
     <RequestLines item={shown} />
     {/* ⑧ 승인 · 반려: 창 아래에 붙어 있다 */}
-    {view && (view.can_approve || view.can_reject || view.can_cancel) && <div className={own.actions}>
+    {view && (view.can_approve || view.can_reject || view.can_cancel || view.can_admin) && <div className={own.actions}>
       {rejecting ? <>
-        <Textarea className={own.reasonInput} placeholder="반려 사유" autosize minRows={2} maxLength={500} data-autofocus
+        <Textarea className={own.reasonInput} placeholder={rejecting === 'admin' ? '관리자 반려 사유' : '반려 사유'} autosize minRows={2} maxLength={500} data-autofocus
           value={reason} onChange={(event) => setReason(event.currentTarget.value)} />
         <Group gap={6} justify="flex-end">
           <button type="button" className={`${own.btn} ${own.gray}`} disabled={busy} onClick={() => setRejecting(false)}>닫기</button>
-          <button type="button" className={`${own.btn} ${own.navy}`} disabled={busy || !reason.trim()} onClick={() => act('reject')}>반려</button>
+          <button type="button" className={`${own.btn} ${own.navy}`} disabled={busy || !reason.trim()}
+            onClick={() => act(rejecting === 'admin' ? 'force-reject' : 'reject')}>{rejecting === 'admin' ? '관리자 반려' : '반려'}</button>
         </Group>
-      </> : <Group gap={6} justify="flex-end">
-        {view.can_cancel && <button type="button" className={`${own.btn} ${own.gray}`} disabled={busy} onClick={() => act('cancel')}>요청 취소</button>}
-        {view.can_reject && <button type="button" className={`${own.btn} ${own.navy}`} disabled={busy} onClick={() => setRejecting(true)}>반려</button>}
-        {view.can_approve && <button type="button" className={`${own.btn} ${own.red}`} disabled={busy} onClick={() => act('approve')}>승인</button>}
-      </Group>}
+      </> : changing ? <>
+        {/* 관리자: 아직 결재하지 않은 단계의 결재자 변경 (퇴사 · 부재 대비) */}
+        <Group gap={6} wrap="nowrap">
+          <Select size="xs" w={120} aria-label="단계" value={changing.step || null} allowDeselect={false}
+            data={(view.steps || []).filter((s) => s.status === 'WAIT' && s.step >= (view.current_step || 0))
+              .map((s) => ({ value: String(s.step), label: `${s.step}차 ${s.name}` }))}
+            onChange={(value) => setChanging((current) => ({ ...current, step: value || '' }))} />
+          <Select size="xs" style={{ flex: 1 }} aria-label="새 결재자" placeholder={people ? '새 결재자' : '불러오는 중'} searchable value={changing.approver || null}
+            data={(people || []).filter((u) => u.email !== view.requester_email)
+              .map((u) => ({ value: u.email, label: [u.username, u.team, u.position].filter(Boolean).join(' · ') }))}
+            onChange={(value) => setChanging((current) => ({ ...current, approver: value || '' }))} />
+        </Group>
+        <Group gap={6} justify="flex-end">
+          <button type="button" className={`${own.btn} ${own.gray}`} disabled={busy} onClick={() => setChanging(null)}>닫기</button>
+          <button type="button" className={`${own.btn} ${own.navy}`} disabled={busy || !changing.step || !changing.approver} onClick={() => act('change-approver')}>결재자 변경</button>
+        </Group>
+      </> : <>
+        {view.can_approve && <TextInput className={own.reasonInput} placeholder="승인 의견 (선택)" maxLength={500} value={comment}
+          onChange={(event) => setComment(event.currentTarget.value)} />}
+        <Group gap={6} justify="flex-end">
+          {view.can_admin && <button type="button" className={`${own.btn} ${own.gray}`} disabled={busy} onClick={openChange}
+            title="통제관리 권한: 아직 결재하지 않은 단계의 결재자를 바꿉니다">결재자 변경</button>}
+          {view.can_admin && !view.can_reject && <button type="button" className={`${own.btn} ${own.gray}`} disabled={busy}
+            onClick={() => setRejecting('admin')} title="통제관리 권한: 진행 중인 요청을 끝냅니다">관리자 반려</button>}
+          {view.can_cancel && <button type="button" className={`${own.btn} ${own.gray}`} disabled={busy} onClick={() => act('cancel')}>요청 취소</button>}
+          {view.can_reject && <button type="button" className={`${own.btn} ${own.navy}`} disabled={busy} onClick={() => setRejecting(true)}>반려</button>}
+          {view.can_approve && <button type="button" className={`${own.btn} ${own.red}`} disabled={busy} onClick={() => act('approve')}>
+            {view.step_total > 1 && view.current_step < view.step_total ? `${view.current_step}차 승인` : '승인'}</button>}
+        </Group>
+      </>}
     </div>}
   </div>;
+}
+
+// 결재 진행 칸: 승인함 = 내 차례 / n차 대기, 그 밖 = 진행 n/m (대기 중이면 지금 결재자)
+const stepTitle = (row) => (row.steps || []).map((s) => `${s.step}차 ${s.name} ${s.problem ? `결재 멈춤(${s.problem})` : s.status_label}`).join(' › ');
+function stepCell(row, scope) {
+  const total = row.step_total || 0;
+  if (!total) return '';
+  if (row.status === 'PENDING') {
+    if (row.stalled) return <span className={`${own.pill} ${own.no}`}>결재 멈춤</span>;
+    if (row.my_turn) return <span className={`${own.pill} ${own.no}`}>내 차례</span>;
+    if (scope === 'inbox' && row.my_step) return <span className={`${own.pill} ${own.muted}`}>{row.my_step}차 대기</span>;
+    return `${row.step_done}/${total} ${row.current_approver_name || ''}`.trim();
+  }
+  return `${row.step_done}/${total}`;
 }
 
 const RequestRow = memo(function RequestRow({ row, scope, selected, onSelect }) {
@@ -427,6 +490,7 @@ const RequestRow = memo(function RequestRow({ row, scope, selected, onSelect }) 
     onMouseEnter={() => prefetchDetail(row.requestno)}
     onKeyDown={(event) => { if (event.key === 'Enter') onSelect(row); }}>
     <td className={own.center}><StatusPill status={row.status} label={row.status_label} /></td>
+    <td className={`${own.center} ${own.ellipsis}`} title={stepTitle(row)}>{stepCell(row, scope)}</td>
     <td className={own.mono} title={row.requestno}>{row.requestno}</td>
     <td>{row.target_label}</td>
     <td className={`${own.center} ${own[`act_${row.action}`] || ''}`}>{row.action_label}</td>
@@ -578,10 +642,17 @@ function SettingsTab({ reloadKey, saveRef }) {
 
   const save = useCallback(async () => {
     if (!settings || saving) return;
-    // 승인 대상(또는 여신 통제)을 켰는데 승인자가 없으면 아무도 승인할 수 없다 → 저장 전에 알려 준다 (서버도 같은 규칙)
-    const anyOn = Boolean(settings.credit?.on) || settings.policies.some((policy) => policy.on_create || policy.on_update || policy.on_delete);
-    if (anyOn && !settings.users.some((user) => user.approver)) {
-      notifications.show({ title: '승인자 미지정', message: '승인자 1명 이상 지정 필요', color: 'red' });
+    // 켠 대상은 결재선(사용 중인 결재자 1명 이상)이 있어야 한다. 여신 통제는 매출등록 결재선 → 저장 전에 알려 준다 (서버도 같은 규칙)
+    const activeLine = (policy) => (policy?.line || []).some((member) => member.active !== false);
+    const missing = settings.policies.filter((policy) => (policy.on_create || policy.on_update || policy.on_delete) && !activeLine(policy)).map((policy) => policy.label);
+    if (settings.credit?.on && !activeLine(settings.policies.find((policy) => policy.target === 'OUTBOUND'))) missing.push('여신 통제(매출등록 결재선)');
+    if (missing.length) {
+      notifications.show({ title: '결재선 미지정', message: `결재선 지정 필요: ${missing.join(', ')}`, color: 'red' });
+      return;
+    }
+    const inactive = settings.policies.flatMap((policy) => (policy.line || []).filter((member) => member.active === false).map((member) => `${policy.label} ${member.name}`));
+    if (inactive.length) {
+      notifications.show({ title: '사용중지 직원', message: `결재선에서 빼 주세요: ${inactive.join(', ')}`, color: 'red' });
       return;
     }
     setSaving(true);
@@ -593,7 +664,7 @@ function SettingsTab({ reloadKey, saveRef }) {
           on_update: policy.on_update, update_min: policy.update_min || null,
           on_delete: policy.on_delete, delete_min: policy.delete_min || null,
         })),
-        approvers: settings.users.filter((user) => user.approver).map((user) => user.email),
+        lines: Object.fromEntries(settings.policies.map((policy) => [policy.target, (policy.line || []).map((member) => member.email)])),
         credit_on: Boolean(settings.credit?.on),
       }, authConfig());
       setSettings(data);
@@ -610,17 +681,22 @@ function SettingsTab({ reloadKey, saveRef }) {
   const setPolicy = (target, key, value) => setSettings((current) => ({
     ...current, policies: current.policies.map((policy) => (policy.target === target ? { ...policy, [key]: value } : policy)),
   }));
-  const setApprover = (email, value) => setSettings((current) => ({
-    ...current, users: current.users.map((user) => (user.email === email ? { ...user, approver: value } : user)),
-  }));
+  // 결재선: 대상별 1차 → 2차 … (칩 × 로 빼고, 아래 고르기로 다음 단계 추가)
+  const setLine = (target, line) => setPolicy(target, 'line', line);
+  const userOptions = (line) => settings.users.filter((user) => !line.some((member) => member.email === user.email))
+    .map((user) => ({ value: user.email, label: [user.username, user.team, user.position].filter(Boolean).join(' · ') }));
+  const addToLine = (policy, email) => {
+    const user = settings.users.find((u) => u.email === email);
+    if (user) setLine(policy.target, [...(policy.line || []), { email: user.email, name: user.username, team: user.team, position: user.position, active: true }]);
+  };
 
   return <Paper className={`${sharedClasses.panel} ${own.sheet}`} withBorder>
     <section className={own.block}>
       <div className={own.blockHead}><h3>승인 대상</h3></div>
       {/* 한 장의 표: 대상 × 등록 · 수정 · 삭제 + 여신 통제 (켜진 칸만 빨간 스위치, 금액 조건은 글자를 눌러 바꿈) */}
       <table className={own.ruleTable}>
-        <colgroup><col style={{ width: 150 }} /><col /><col /><col /></colgroup>
-        <thead><tr><th>대상</th>{ACTIONS.map(([action, label]) => <th key={action}>{label}</th>)}</tr></thead>
+        <colgroup><col style={{ width: 130 }} /><col style={{ width: 160 }} /><col style={{ width: 160 }} /><col style={{ width: 160 }} /><col /></colgroup>
+        <thead><tr><th>대상</th>{ACTIONS.map(([action, label]) => <th key={action}>{label}</th>)}<th>결재선 (순서대로 결재)</th></tr></thead>
         <tbody>
           {settings.policies.map((policy) => <tr key={policy.target}>
             <th scope="row">{policy.label}</th>
@@ -630,6 +706,22 @@ function SettingsTab({ reloadKey, saveRef }) {
                 ? <span className={own.cellNone}>—</span>
                 : <RuleCell policy={policy} action={action} label={label} onChange={(key, value) => setPolicy(policy.target, key, value)} />}
             </td>)}
+            <td>
+              <div className={ea.lineEditor}>
+                {(policy.line || []).map((member, index) => <span key={member.email} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  {index > 0 && <span className={ea.lineArrow}>→</span>}
+                  <span className={ea.lineChip} title={[member.name, member.team, member.position, member.active === false ? '사용중지 — 빼 주세요' : ''].filter(Boolean).join(' · ')}
+                    style={member.active === false ? { borderColor: '#e0434b', color: '#e0434b' } : undefined}>
+                    <em>{index + 1}차</em>{member.name}
+                    <button type="button" aria-label={`${policy.label} ${index + 1}차 ${member.name} 빼기`}
+                      onClick={() => setLine(policy.target, policy.line.filter((m) => m.email !== member.email))}>×</button>
+                  </span>
+                </span>)}
+                {(policy.line || []).length < (settings.max_steps || 10) && <Select className={ea.addSelect} size="xs" searchable value={null}
+                  placeholder={(policy.line || []).length ? '+ 다음 결재자' : '+ 1차 결재자'} aria-label={`${policy.label} 결재자 추가`}
+                  data={userOptions(policy.line || [])} onChange={(value) => { if (value) addToLine(policy, value); }} />}
+              </div>
+            </td>
           </tr>)}
           <tr className={own.creditRow}>
             <th scope="row">여신 통제</th>
@@ -642,74 +734,30 @@ function SettingsTab({ reloadKey, saveRef }) {
                 <span className={own.creditHint}>여신한도를 넘는 매출은 승인 후 등록</span>
               </div>
             </td>
+            <td><span className={own.creditHint}>매출등록 결재선을 따릅니다</span></td>
           </tr>
         </tbody>
       </table>
     </section>
 
-    <section className={own.block}>
-      <div className={own.blockHead}><h3>승인자</h3>
-      </div>
-      {/* 현재 승인자: 이름 칩 (× 로 바로 해제) */}
-      <div className={own.approverBar}>
-        <span className={own.approverBarLabel}>현재 승인자</span>
-        {settings.users.filter((user) => user.approver).map((user) => <span key={user.email} className={own.approverChip}>
-          {user.username}
-          <button type="button" aria-label={`${user.username} 승인자 해제`} onClick={() => setApprover(user.email, false)}>×</button>
-        </span>)}
-        {!settings.users.some((user) => user.approver) && <span className={own.approverNone}>지정된 승인자가 없습니다</span>}
-      </div>
-      <div className={`${own.tableWrap} ${own.userTableWrap}`}><GridTable columns={APPROVER_COLUMNS} empty={settings.users.length ? null : '사용 중인 직원이 없습니다'}>
-        {settings.users.map((user) => <tr key={user.email} className={user.approver ? own.selected : ''}>
-          <td className={own.center}>{user.approver ? <span className={own.approverBadge}>승인자</span> : <span className={own.approverDash}>-</span>}</td>
-          <td><b>{user.username}</b></td><td className={own.ellipsis}>{user.email}</td><td>{user.team}</td><td>{user.position}</td>
-          <td className={own.center}>
-            <button type="button" className={`${own.approverBtn} ${user.approver ? own.approverBtnOff : ''}`} onClick={() => setApprover(user.email, !user.approver)}>
-              {user.approver ? '해제' : '지정'}
-            </button>
-          </td>
-        </tr>)}
-      </GridTable></div>
-    </section>
   </Paper>;
 }
 
-export default function ControlManagement() {
-  // 탭 구성(승인함 · 내 요청 · 통제 설정)은 지난번 요약으로 바로 그려 목록을 곧바로 부른다 (요약 응답을 기다리지 않음).
-  // 서버 요약이 오면 그 값으로 바뀌고, 권한은 목록 · 설정 API 가 다시 확인한다.
-  const [summary, setSummary] = useState(() => peekMaster(CONTROL_SUMMARY_KEY) || null);
-  const location = useLocation();
-  const [tab, setTab] = useState(() => new URLSearchParams(location.search).get('tab') || '');   // 승인요청 안내 창 → ?tab=mine
-  const [reloadKey, setReloadKey] = useState(0);
-  const loadSummary = useCallback(async () => {
-    try {
-      setSummary(await loadMaster(CONTROL_SUMMARY_KEY, async () => (await axios.get('/api/control/summary', authConfig())).data));
-    } catch {
-      setSummary({ active: false, can_manage: false, pending: 0, my_pending: 0, my_rejected: 0 });
-    }
-  }, []);
-  const runSummary = useEffectEvent(() => { void loadSummary(); });
-  useEffect(() => { runSummary(); }, []);
-  usePageReactivated(() => { void loadSummary(); });
-  useEffect(() => {
-    const onChanged = () => runSummary();
-    window.addEventListener('approval-changed', onChanged);
-    return () => window.removeEventListener('approval-changed', onChanged);
-  }, []);
+// 통제 요청 목록 · 상세는 결재 메뉴에서 쓴다: 결재함 › 통제 승인 (scope="inbox"), 내 결재현황 › 통제 요청 (scope="mine")
+export { RequestsTab as ControlRequestsTab };
 
-  const tabs = useMemo(() => {
-    if (!summary) return [];
-    return [
-      (summary.can_manage || summary.is_approver) && { key: 'inbox', label: '승인함' },
-      { key: 'mine', label: '내 요청' },
-      summary.can_manage && { key: 'settings', label: '통제 설정' },
-    ].filter(Boolean);
-  }, [summary]);
-  const activeTab = tabs.some((item) => item.key === tab) ? tab : tabs[0]?.key;
+// 통제 요약 (통제 사용 여부 · 승인자 · 관리 권한 · 대기 건수): 헤더 알림 · 결재함 · 내 결재현황이 같은 값을 나눠 쓴다
+export const CONTROL_SUMMARY_CACHE_KEY = CONTROL_SUMMARY_KEY;
+export const loadControlSummary = () => loadMaster(CONTROL_SUMMARY_KEY, async () => (await axios.get('/api/control/summary', authConfig())).data);
+export const peekControlSummary = () => peekMaster(CONTROL_SUMMARY_KEY) || null;
+
+// 통제관리 화면 = 통제 설정 (메뉴권한 '통제관리'). 승인 · 반려는 결재함, 내가 올린 요청은 내 결재현황에서 본다.
+export default function ControlManagement() {
+  const [reloadKey, setReloadKey] = useState(0);
   const saveRef = useRef(null);
   useErpPageRibbon({
-    onSearch: () => { setReloadKey((value) => value + 1); void loadSummary(); },
-    onSave: activeTab === 'settings' ? () => saveRef.current?.() : undefined,   // 통제 설정 탭에서만 [저장]
+    onSearch: () => setReloadKey((value) => value + 1),
+    onSave: () => saveRef.current?.(),
   });
 
   return (
@@ -721,19 +769,9 @@ export default function ControlManagement() {
           <Text component="span" className={classes.breadcrumbCurrent}>통제관리</Text>
         </Group>
       </Box>
-      {!summary ? <div className={own.empty}><Loader size="sm" color="red" /></div> : <>
-        <div className={own.tabs} role="tablist">
-          {tabs.map((item) => <button key={item.key} type="button" role="tab" aria-selected={activeTab === item.key}
-            className={`${own.tab} ${activeTab === item.key ? own.tabOn : ''}`} onClick={() => setTab(item.key)}>
-            {item.label}
-          </button>)}
-        </div>
-        <div className={own.body}>
-          {activeTab === 'inbox' && <RequestsTab key="inbox" scope="inbox" reloadKey={reloadKey} initialRequest={location.state?.request || null} />}
-          {activeTab === 'mine' && <RequestsTab key="mine" scope="mine" reloadKey={reloadKey} initialRequest={location.state?.request || null} />}
-          {activeTab === 'settings' && <SettingsTab reloadKey={reloadKey} saveRef={saveRef} />}
-        </div>
-      </>}
+      <div className={own.body}>
+        <SettingsTab reloadKey={reloadKey} saveRef={saveRef} />
+      </div>
     </Box>
   );
 }

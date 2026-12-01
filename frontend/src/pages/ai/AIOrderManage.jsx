@@ -20,6 +20,7 @@ import classes from '../../styles/pages/AIOrderRegistry.module.css';
 import { CodePickerModal, CodeSuggestInput, ItemNameAutocomplete, ItemNameSuggestInput, ItemPickerModal, findMasterItemName, loadCodeOptions } from './AIItemNameLookup';
 import manageClasses from '../../styles/pages/AIOrderManage.module.css';
 import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
+import UnsavedConfirmModal from '../../components/common/UnsavedConfirmModal';
 import confirmClasses from '../../styles/components/ConfirmDeleteModal.module.css';
 import ConfirmActionModal from '../../components/common/ConfirmActionModal';
 import { apiErrorMessage } from '../../utils/apiError';
@@ -1702,10 +1703,8 @@ export default function AIOrderManage() {
       </Box>
     {renderModal()}
     {/* 저장하지 않은 상세 변경 확인 (다른 화면과 같은 공통 확인 창) */}
-    <ConfirmDeleteModal opened={Boolean(discardAsk)} onClose={() => setDiscardAsk(null)}
-      onConfirm={() => { const action = discardAsk?.action; setDiscardAsk(null); action?.(); }}
-      showIcon={false} title="저장하지 않은 변경이 있습니다" target={selectedOrder?.orderid}
-      message={discardAsk?.message} note="그래도 이동할까요?" confirmLabel="이동" />
+    <UnsavedConfirmModal opened={Boolean(discardAsk)} onClose={() => setDiscardAsk(null)}
+      onConfirm={() => { const action = discardAsk?.action; setDiscardAsk(null); action?.(); }} target={selectedOrder?.orderid} />
     {guideOpen && <ProgressGuideModal onClose={() => setGuideOpen(false)} />}
     {codePicker && <CodePickerModal opened onClose={() => setCodePicker(null)} title={CODE_FIELDS[codePicker.field].title}
       options={codeOptions[codePicker.field]}

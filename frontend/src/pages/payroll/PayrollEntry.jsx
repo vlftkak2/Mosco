@@ -13,6 +13,7 @@ import { notifications } from '@mantine/notifications';
 import useErpPageRibbon from '../../components/common/useErpPageRibbon';
 import usePageReactivated from '../../components/common/usePageReactivated';
 import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
+import UnsavedConfirmModal from '../../components/common/UnsavedConfirmModal';
 import ErpDateInput from '../../components/common/ErpDateInput';
 import { ColumnResizeHandle, pickerClasses, useResizableColumns } from '../../components/common/PickerModal';
 import { apiErrorMessage } from '../../utils/apiError';
@@ -159,7 +160,7 @@ export default function PayrollEntry() {
   // 저장하지 않은 내용이 있으면 묻고, [이동]을 누르면 action 실행
   const withLeave = (action) => {
     if (!anyDirty) { action(); return; }
-    setAsk({ title: '저장하지 않은 내용이 있습니다', message: '버리고 이동하면 입력한 내용이 사라집니다.', confirmLabel: '이동', action });
+    setAsk({ unsaved: true, action });
   };
   useUnsavedChanges(anyDirty);   // 탭 닫기 · 브라우저 닫기 전에 확인
 
@@ -606,7 +607,8 @@ export default function PayrollEntry() {
 
     <ConfirmDeleteModal opened={deleteOpen} onClose={() => setDeleteOpen(false)} onConfirm={remove} loading={busy}
       title="급여를 삭제할까요?" target={`${ymLabel(payym)} · ${current?.username || ''}`} message="이 직원의 이 달 급여가 삭제되며" />
-    <ConfirmDeleteModal opened={Boolean(ask)} onClose={() => setAsk(null)}
+    <UnsavedConfirmModal opened={Boolean(ask?.unsaved)} onClose={() => setAsk(null)} onConfirm={() => { const action = ask?.action; setAsk(null); action?.(); }} />
+    <ConfirmDeleteModal opened={Boolean(ask) && !ask.unsaved} onClose={() => setAsk(null)}
       onConfirm={() => { const action = ask?.action; setAsk(null); action?.(); }}
       showIcon={false} title={ask?.title} target={ask?.target} message={ask?.message} note="그래도 진행할까요?" confirmLabel={ask?.confirmLabel || '확인'} />
   </Box>;

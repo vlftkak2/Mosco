@@ -196,8 +196,8 @@ export const PROCESS_FLOWS = [
     nodes: [
       ['/EApprovalForm', 0, 0, '양식별 사용 여부 · 결재선'], ['/EApprovalFormManage', 0, 1, '양식 추가 · 입력칸'],
       ['/EApproval', 1, 0, '문서 작성 · 신청'], ['/EApprovalDrafts', 1, 1, '작성 중인 문서'],
-      ['/EApprovalInbox', 2, 0, '결재선 순서대로 승인 · 반려'],
-      ['/EApprovalMine', 3, 0, '신청한 문서 진행 상태'],
+      ['/EApprovalInbox', 2, 0, '결재선 순서대로 승인 · 반려 · 통제 승인'],
+      ['/EApprovalMine', 3, 0, '신청한 문서 · 통제 요청 진행 상태'],
     ],
     edges: [
       ['/EApprovalFormManage', '/EApprovalForm', '새 양식'], ['/EApprovalForm', '/EApproval'], ['/EApproval', '/EApprovalDrafts', '임시저장', { dashed: true }],
@@ -217,7 +217,7 @@ export const PROCESS_FLOWS = [
       ['/Workplace', 0, 0.5, '사업자 정보 · 시스템 시작일'],
       ['/CodeMasterPage', 1, 0, '창고 · 강종 · 표면 · 단위'], ['/ItemMasterPage', 1, 1, '품목코드'],
       ['/CustomerPage', 2, 0, '거래처 · 기초 미수/미지급'], ['/StockStandPage', 2, 1, '보유 재고 입력'],
-      ['/ControlManagement', 3, 0.5, '승인 · 여신 통제'],
+      ['/ControlManagement', 3, 0.5, '승인 · 여신 통제 설정'],
       ['/MonthClose', 4, 0.5, '달 단위 마감'],
     ],
     edges: [
@@ -235,9 +235,10 @@ export const PROCESS_FLOWS = [
     summary: '고객사와 계정을 만들고 직원별 메뉴 권한 · 통제를 정하며, 서비스 이용 현황을 봅니다.',
     nodes: [
       ['/Company', 0, 0, '고객사 등록 · 라이선스'], ['/User', 1, 0, '로그인 계정 · 권한 등급'],
-      ['/UserMenu', 2, 0, '직원별 볼 수 있는 메뉴'], ['/ControlManagement', 3, 0, '승인 · 여신 통제'],
+      ['/UserMenu', 2, 0, '직원별 볼 수 있는 메뉴'], ['/ControlManagement', 3, 0, '승인 · 여신 통제 설정'],
+      ['/EApprovalInbox', 4, 0, '통제 승인 · 반려'],
     ],
-    edges: [['/Company', '/User'], ['/User', '/UserMenu'], ['/UserMenu', '/ControlManagement']],
+    edges: [['/Company', '/User'], ['/User', '/UserMenu'], ['/UserMenu', '/ControlManagement'], ['/ControlManagement', '/EApprovalInbox', '승인요청']],
     views: ['/LicenseRevenue', '/SharedStock', '/AiCost'],
     notes: [],
   },

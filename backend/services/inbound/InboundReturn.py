@@ -301,7 +301,13 @@ def list_returns(companyid: str, page: int, page_size: int, q: str = "", date_fr
                     ORDER BY h.receptdate DESC, h.receiptno DESC LIMIT %s OFFSET %s)
                 SELECT p.receiptno, p.receptdate, p.customcode, p.customname, p.orgreceiptno, p.manager, p.description,
                        p.created_at, {rs_user('p.created_by')} AS created_by,
-                       d.line_count, d.first_item, d.total_qty, d.total_weight, d.supply_amount, d.vat_amount, d.total_amount
+                       d.line_count, d.first_item, d.total_qty, d.total_weight, d.supply_amount, d.vat_amount, d.total_amount,
+                       -- 수량단위별 수량 합계 (목록 소계를 '10EA, 2B/D' 로 보이려고)
+                       (SELECT COALESCE(jsonb_object_agg(u.unit, u.qty), '{{}}'::jsonb)
+                          FROM (SELECT COALESCE(qc.code_name, NULLIF(y.qtyunit, ''), 'EA') AS unit, SUM(y.qty) AS qty
+                                  FROM inboundreturn02t y
+                                  LEFT JOIN CodeMaster01t qc ON qc.companyid = y.companyid AND qc.groupcode = 'QTY' AND qc.code = y.qtyunit
+                                 WHERE y.companyid = p.companyid AND y.receiptno = p.receiptno GROUP BY 1) u) AS qty_by_unit
                 FROM page p
                 CROSS JOIN LATERAL (
                     SELECT COUNT(*)::integer AS line_count, (ARRAY_AGG(x.itemname ORDER BY x.lineno))[1] AS first_item,
@@ -353,11 +359,11 @@ def get_return(companyid: str, receiptno: str) -> dict | None:
 
 
 def _edit_state(cursor, companyid: str, receiptno: str, header: dict) -> dict:
-    """삭제 버튼을 열지: 월마감 · 승인 대기 요청."""
-    lock = None
+    """삭제 버튼을 열지: 월마감 · 승인 대기 요청. edit_lock_label = 화면 배지에 쓰는 짧은 사유."""
+    lock = label = None
     through = month_close_module.closed_through(cursor, companyid)
     if through and header.get("receptdate") and header["receptdate"] <= through:
-        lock = f"{through:%Y-%m}월까지 마감되어 삭제할 수 없습니다."
+        lock, label = f"{through:%Y-%m}월까지 마감되어 삭제할 수 없습니다.", "월마감 · 삭제 불가"
     if not lock:
         cursor.execute(
             """SELECT requestno FROM approval_request01t
@@ -367,8 +373,8 @@ def _edit_state(cursor, companyid: str, receiptno: str, header: dict) -> dict:
         )
         found = cursor.fetchone()
         if found:
-            lock = f"승인 대기 중인 요청({found[0]})이 있어 삭제할 수 없습니다."
-    return {"edit_lock": lock}
+            lock, label = f"승인 대기 중인 요청({found[0]})이 있어 삭제할 수 없습니다.", "삭제 승인 대기"
+    return {"edit_lock": lock, "edit_lock_label": label}
 
 
 def save_return(companyid: str, companyname: str, payload: dict, actor: str | None = None) -> dict:
@@ -459,6 +465,7 @@ def save_return(companyid: str, companyname: str, payload: dict, actor: str | No
                 if qty > rs.dec(lot["qty"]) or weight > rs.dec(lot["weight"]):
                     raise ValueError(f"{label}: 남은 재고(수량 {rs.dec(lot['qty']):,} · 중량 {rs.dec(lot['weight']):,}kg)보다 많이 반품할 수 없습니다.")
                 rs.ensure_whole_or_part(label, qty, weight, lot["qty"], lot["weight"])
+                rs.ensure_weight_within_share(label, qty, weight, lot["qty"], lot["weight"])
                 done_qty, done_weight, done_supply, done_vat = prior.get(n, [ZERO, ZERO, ZERO, ZERO])
                 basis = rs.price_basis(org["unit"], units.get(str(org["unit"] or "").strip(), ""))
                 left_basis = (rs.dec(org["qty"]) - done_qty) if basis == "QTY" else (rs.dec(org["weight"]) - done_weight)
@@ -507,6 +514,39 @@ def save_return(companyid: str, companyname: str, payload: dict, actor: str | No
 def current_units(cursor, companyid: str) -> dict:
     cursor.execute("SELECT code, code_name FROM CodeMaster01t WHERE companyid = %s AND groupcode = 'PRICE_UNIT'", (companyid,))
     return {str(code or "").strip(): str(name or "").strip() for code, name in cursor.fetchall()}
+
+
+class ReturnManagerUpdateRequest(BaseModel):
+    manager: str = Field(default="", max_length=100)
+
+
+def update_return_manager(companyid: str, receiptno: str, manager: str, actor: str | None = None) -> int:
+    """저장된 매입반품의 담당자만 바꾼다 (매입등록 담당자 수정과 같은 범위: 머리 · 줄 · 재고수불 행).
+    수량 · 금액 · 재고는 건드리지 않는다. 마감된 달의 반품은 바꿀 수 없다."""
+    normalized = (manager or "").strip() or None
+    with _connect() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT receptdate FROM inboundreturn01t WHERE companyid = %s AND receiptno = %s", (companyid, receiptno))
+        row = cursor.fetchone()
+        if not row:
+            raise ValueError("수정할 매입반품을 찾을 수 없습니다.")
+        month_close_module.ensure_open(cursor, companyid, [row[0]], "수정")
+        cursor.execute(
+            """UPDATE inboundreturn01t SET manager = %s, updated_at = CURRENT_TIMESTAMP, updated_by = %s
+               WHERE companyid = %s AND receiptno = %s""",
+            (normalized, actor, companyid, receiptno),
+        )
+        cursor.execute(
+            """UPDATE inboundreturn02t SET manager = %s, updated_at = CURRENT_TIMESTAMP, updated_by = %s
+               WHERE companyid = %s AND receiptno = %s""",
+            (normalized, actor, companyid, receiptno),
+        )
+        updated = cursor.rowcount
+        cursor.execute(
+            """UPDATE Iniop01t SET manager = %s, updated_at = CURRENT_TIMESTAMP, updated_by = COALESCE(%s, updated_by)
+               WHERE companyid = %s AND iniotype = 'OUT' AND iniokind = 'PUR_RET' AND receiptno = %s""",
+            (normalized, actor, companyid, receiptno),
+        )
+    return updated
 
 
 def delete_return(companyid: str, receiptno: str, actor: str | None = None) -> int:

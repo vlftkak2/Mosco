@@ -5,8 +5,14 @@
 기존 저장 로직(executors)에 그대로 넘겨 전표 · 거래처를 만든다. 재고 · 원장 · 매출이익 같은 조회는 바꾸지 않는다.
 
   - 무엇을 승인받을지: control_policy01t (대상 × 등록 · 수정 · 삭제, 금액 기준)
-  - 메뉴권한 '통제관리'(CONTROL_MANAGEMENT): 통제관리 화면에 들어와 설정을 바꾸는 권한
-  - 승인자: 통제 설정에서 체크한 직원(control_approver01t)만 승인 · 반려. 본인 요청도 승인할 수 있다.
+  - 메뉴권한 '통제관리'(CONTROL_MANAGEMENT): 통제관리 화면에 들어와 설정 · 결재선을 바꾸고, 진행 중인 요청의
+    결재자 변경 · 관리자 반려를 하는 권한 (승인은 못 함 — 결재선에 있어야 함)
+  - 결재선 (전자결재와 같은 방식): control_line01t = 대상별 1차 → 2차 … 결재자 (등록 · 수정 · 삭제 공통, 여신 초과는 매출 결재선)
+      · 요청 때 결재선을 요청(steps)에 복사한다 → 결재선을 나중에 바꿔도 진행 중인 요청은 그대로
+      · 요청자 본인 단계는 빠진다. 빼고 나서 남는 단계가 없으면(본인만 있는 결재선) 바로 저장
+      · 사용중지된 결재자는 빠진다. 사용 중인 결재자가 한 명도 없으면 통제 없이 바로 저장 (예전 '승인자 없음'과 같음)
+      · 지금 단계 결재자만 승인 · 반려. 중간 단계 승인은 다음 단계로 넘기고, 마지막 단계 승인 때 실제 저장
+      · 어느 단계든 반려하면 끝. 요청 취소는 아무도 결재하기 전에만 (전자결재 회수와 같음)
   - 매출 요청의 재고: 요청 한 건의 reservations 에 예약 → 재고 선택 창에서 다른 사람이 못 고름 (대기 중일 때만)
   - 매입 수정 · 삭제 요청: 그 매입에서 생긴 재고를 통째로 예약 (승인 전에 팔리거나 옮겨져 승인이 실패하지 않게)
   - 처리 기록: 요청 한 줄에 요청자 · 시각, 처리자 · 시각, 반려 사유, 마지막 승인 실패 사유가 남는다
@@ -16,7 +22,6 @@
       · 예약 재고: 재고 선택 창에서 못 고르고, 매출 저장은 서버에서 다시 막고, 그 밖의 재고 감소(재고이동 · 가공 · 매입
         수정/삭제 등)는 DB 트리거(fn_check_stock_reservation)가 커밋 때 막는다
       · 승인 = 요청 상태 변경 + 실제 저장을 한 트랜잭션으로 (db.shared_transaction) → 반쯤 처리된 상태가 남지 않는다
-      · 승인자가 한 명도 없으면 통제 없이 바로 저장한다 (승인자가 한 명이라도 있으면 승인요청)
   - 여신 통제 (control_policy01t target='CREDIT', on_create 칸을 켜기로 씀)
       · 매출 등록 · 수정 · 단가 수정 때, 거래처 여신한도(customer01t.creditlimit, 공급가)가 있으면
         미수 잔액(거래처원장과 같은 계산) + 대기 중인 그 거래처 매출요청 + 이번 매출 > 한도 → 승인요청
@@ -87,19 +92,60 @@ def _require_manager(user: dict, what: str = "이 작업"):
         raise PermissionError(f"{what}은(는) 통제관리 권한이 있는 직원만 할 수 있습니다.")
 
 
+MAX_STEPS = 10
+STEP_LABEL = {"WAIT": "대기", "APPROVED": "승인", "REJECTED": "반려"}
+
+
 def _is_approver(cursor, companyid: str, email: str | None) -> bool:
+    """결재선에 있거나, 진행 중인 요청의 남은 단계 결재자인 직원 (결재함 › 통제 승인을 여는 기준)."""
     cursor.execute(
-        """SELECT 1 FROM control_approver01t a
-           JOIN user01t u ON u.companyid = a.companyid AND u.email = a.useremail AND UPPER(COALESCE(u.useyn, 'N')) = 'Y'
-           WHERE a.companyid = %s AND a.useremail = %s""",
-        (companyid, email),
+        """SELECT EXISTS (SELECT 1 FROM control_line01t l
+                            JOIN user01t u ON u.companyid = l.companyid AND u.email = l.approver AND UPPER(COALESCE(u.useyn, 'N')) = 'Y'
+                           WHERE l.companyid = %s AND l.approver = %s)
+               OR EXISTS (SELECT 1 FROM approval_request01t q
+                           WHERE q.companyid = %s AND q.status = 'PENDING' AND q.steps @> %s::jsonb)""",
+        (companyid, email, companyid, json.dumps([{"approver": email, "status": "WAIT"}])),
     )
-    return cursor.fetchone() is not None
+    return bool(cursor.fetchone()[0])
 
 
-def _require_approver(cursor, user: dict, what: str):
-    if not _is_approver(cursor, user["companyid"], user.get("email")):
-        raise PermissionError(f"{what}은(는) 통제 설정에서 지정한 승인자만 할 수 있습니다.")
+def _line(cursor, companyid: str, target: str) -> list[str]:
+    cursor.execute("SELECT approver FROM control_line01t WHERE companyid = %s AND target = %s ORDER BY step", (companyid, target))
+    return [row[0] for row in cursor.fetchall()]
+
+
+def _active_users(cursor, companyid: str, emails) -> set:
+    cursor.execute("SELECT email FROM user01t WHERE companyid = %s AND UPPER(COALESCE(useyn, 'N')) = 'Y' AND email = ANY(%s)",
+                   (companyid, list(emails)))
+    return {row[0] for row in cursor.fetchall()}
+
+
+def _request_steps(cursor, companyid: str, target: str, reasons: list, requester: str | None) -> list[dict] | None:
+    """요청에 복사할 결재선. 대상 결재선(비었으면 여신 초과는 매출 결재선)에서 사용중지 · 요청자 본인을 뺀다.
+    None = 남는 단계가 없음 → 바로 저장: 결재선에 사용 중인 결재자가 없거나(통제 없이 저장), 본인만 있는 결재선."""
+    line = _line(cursor, companyid, target)
+    if not line and "CREDIT" in reasons and target != "OUTBOUND":
+        line = _line(cursor, companyid, "OUTBOUND")
+    active = _active_users(cursor, companyid, line) if line else set()
+    # 사용 중인 결재자만 · 요청자 본인 단계는 뺀다. 남는 단계가 없으면 통제 없이 바로 저장
+    line = [email for email in line if email in active and email != requester]
+    if not line:
+        return None
+    return [{"step": index, "approver": email, "status": "WAIT", "acted_at": None, "acted_by": None, "comment": None}
+            for index, email in enumerate(line, start=1)]
+
+
+def _steps_of(value) -> list[dict]:
+    steps = value if isinstance(value, list) else json.loads(value or "[]")
+    return sorted(steps, key=lambda s: int(s.get("step") or 0))
+
+
+def _current(steps: list[dict], current_step) -> dict | None:
+    return next((s for s in steps if current_step is not None and int(s.get("step") or 0) == int(current_step)), None)
+
+
+def _now_text() -> str:
+    return datetime.now(KST).isoformat()
 
 
 # ── 금액 ─────────────────────────────────────────────────────────
@@ -286,16 +332,6 @@ def _outbound_reservations(cursor, companyid: str, item: dict) -> list[dict]:
             result.append({"sourcetype": key[0], "sourceno": key[1], "sourceline": key[2],
                            "qty": str(extra_qty), "weight": str(extra_weight)})
     return result
-
-
-def _has_approver(cursor, companyid: str) -> bool:
-    cursor.execute(
-        """SELECT 1 FROM control_approver01t a
-           JOIN user01t u ON u.companyid = a.companyid AND u.email = a.useremail AND UPPER(COALESCE(u.useyn, 'N')) = 'Y'
-           WHERE a.companyid = %s LIMIT 1""",
-        (companyid,),
-    )
-    return cursor.fetchone() is not None
 
 
 def _credit_on(cursor, companyid: str) -> bool:
@@ -815,6 +851,36 @@ def _trial_run(target: str, op: str, companyid: str, companyname: str, data: dic
         return
 
 
+def _customer_codes(data: dict) -> list[str]:
+    """거래처 등록 · 엑셀 일괄 등록 요청의 거래처코드 (비우면 승인 때 자동 번호라 빼고 본다)."""
+    items = [data.get("item")] if data.get("item") else list(data.get("items") or [])
+    return sorted({str((row or {}).get("customercode") or "").strip().lower() for row in items} - {""})
+
+
+def _ensure_customer_codes_free(cursor, companyid: str, data: dict):
+    """같은 거래처코드의 등록 요청이 이미 대기 중이면 막는다 (승인 때 '이미 등록된 코드'로 실패하지 않게).
+    통제가 꺼져 있거나 결재선 본인이 바로 저장할 때도 막는다 — 대기 요청이 승인될 코드를 먼저 차지하지 않게."""
+    codes = _customer_codes(data)
+    if not codes:
+        return
+    for code in codes:   # 같은 코드의 요청 · 저장을 한 줄로 세운다
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"customer-code:{companyid}:{code}",))
+    cursor.execute(
+        """SELECT q.requestno, LOWER(BTRIM(x->>'customercode'))
+           FROM approval_request01t q
+           CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN q.op = 'bulk_create' THEN COALESCE(q.payload#>'{data,items}', '[]'::jsonb)
+                                                       ELSE jsonb_build_array(q.payload#>'{data,item}') END) x
+           WHERE q.companyid = %s AND q.target = 'CUSTOMER' AND q.op IN ('create', 'bulk_create')
+             AND q.status IN ('PENDING', 'PROCESSING') AND LOWER(BTRIM(x->>'customercode')) = ANY(%s)
+           ORDER BY q.requestno""",
+        (companyid, codes),
+    )
+    taken = cursor.fetchone()
+    if taken:
+        raise ValueError(f"거래처코드 {taken[1].upper()}은(는) 승인 대기 중인 등록 요청({taken[0]})에 이미 있습니다. "
+                         "그 요청이 처리된 뒤 다시 등록해 주세요.")
+
+
 def intercept(user: dict, target: str, action: str, op: str, data: dict, summary: str,
               ref_no: str | None = None, dates: list | None = None) -> dict | None:
     """통제가 켜져 있고 금액 기준을 넘으면 승인요청으로 보관하고 응답을 돌려준다. 아니면 None (그대로 저장)."""
@@ -825,6 +891,8 @@ def intercept(user: dict, target: str, action: str, op: str, data: dict, summary
             # 같은 전표 · 거래처에 대한 요청 만들기를 한 줄로 세운다 (동시에 두 요청이 생기지 않게)
             cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"approval-ref:{companyid}:{target}:{ref_no}",))
             ensure_no_pending(cursor, companyid, target, ref_no)
+        if target == "CUSTOMER" and action == "CREATE":
+            _ensure_customer_codes_free(cursor, companyid, data)
         on, min_amount = _policy(cursor, companyid, target, action)
         if ref_no and (on or target == "OUTBOUND"):
             _ensure_exists(cursor, companyid, target, ref_no)   # 없는 전표 · 거래처로는 요청을 만들지 않는다
@@ -833,10 +901,6 @@ def intercept(user: dict, target: str, action: str, op: str, data: dict, summary
                      and _credit_on(cursor, companyid))
         if not on and not credit_on:
             return None
-        if _is_approver(cursor, companyid, user.get("email")):
-            return None   # 승인자 본인이 저장하면 통제 없이 바로 저장
-        if not _has_approver(cursor, companyid):
-            return None   # 승인자가 한 명도 없으면 통제 없이 바로 저장
         changes = _compute_changes(cursor, companyid, target, op, action, data, ref_no)
         # 바뀐 게 없으면 승인 없이 저장: 모든 칸을 비교하는 거래처 수정 · 담당자 변경 · 매출 단가 수정만
         # (전표 수정은 비교하지 않는 칸(창고 등)이 있어 그대로 승인)
@@ -858,9 +922,14 @@ def intercept(user: dict, target: str, action: str, op: str, data: dict, summary
             reasons.append("CREDIT")
         if not reasons:
             return None   # 금액 기준 미만 · 여신 한도 안: 바로 저장
+        # 결재선: 사용중지 · 요청자 본인 단계는 빼고, 남는 단계가 없으면(결재자 없음 · 본인만 있는 결재선) 바로 저장
+        steps = _request_steps(cursor, companyid, target, reasons, user.get("email"))
+        if steps is None:
+            return None
         # 수정 · 삭제할 수 없는 건(수불 확정 · 사용된 재고 · 주문 연결 · 증권 처리 · 재고 부족 …)은 요청을 만들지 않는다:
         #  승인 때 할 저장을 시험 실행하고 되돌린다 (이 연결은 아직 잠금을 잡지 않아 시험 실행과 서로 기다리지 않는다)
-        if action in ("UPDATE", "DELETE") or target in RETURN_TARGETS:   # 반품은 등록도 (사용된 재고 · 반품 가능 양)
+        # 반품은 등록도 (사용된 재고 · 반품 가능 양), 거래처 등록도 (이미 있는 코드 · 필수값 등 저장 때 검사)
+        if action in ("UPDATE", "DELETE") or target in RETURN_TARGETS or target == "CUSTOMER":
             _trial_run(target, op, companyid, user.get("companyname") or companyid, data, user.get("email"))
         actor = user.get("email")
         # 월마감: 승인해도 반영될 수 없는 요청은 만들지 않는다
@@ -891,11 +960,12 @@ def intercept(user: dict, target: str, action: str, op: str, data: dict, summary
                    "doc_header": _stored_header(cursor, companyid, target, ref_no) if op != "save" and ref_no else None,
                    "doc_fingerprint": _doc_fingerprint(cursor, companyid, target, ref_no)}
         cursor.execute(
-            """INSERT INTO approval_request01t (companyid, companyname, requestno, target, action, op, ref_no, summary, amount, payload, reservations, created_by)
-               VALUES (%s, (SELECT companyname FROM company01t WHERE companyid = %s), %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s)""",
+            """INSERT INTO approval_request01t (companyid, companyname, requestno, target, action, op, ref_no, summary, amount, payload, reservations,
+                                               current_step, steps, created_by)
+               VALUES (%s, (SELECT companyname FROM company01t WHERE companyid = %s), %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, 1, %s::jsonb, %s)""",
             (companyid, companyid, requestno, target, action, op, ref_no or None, (summary or "")[:500],
              amount.quantize(Decimal("1"), rounding=ROUND_HALF_UP) if amount is not None else None,
-             json.dumps(payload, ensure_ascii=False, default=str), json.dumps(reservations), actor),
+             json.dumps(payload, ensure_ascii=False, default=str), json.dumps(reservations), json.dumps(steps), actor),
         )
     over_credit = "CREDIT" in reasons
     kind = TARGET_LABEL[target]
@@ -914,26 +984,42 @@ class _NotApprovable(ValueError):
     """승인할 수 없는 상태 (이미 처리됨 등) — 실패 사유로 남기지 않는다."""
 
 
-def approve(user: dict, requestno: str) -> dict:
-    """요청 잠금 → 보관한 입력으로 실제 저장 → 승인 처리를 한 트랜잭션으로. 하나라도 실패하면 전부 취소되고 요청은 대기로 남는다."""
+def _lock_request(cursor, companyid: str, requestno: str):
+    cursor.execute(
+        """SELECT target, action, op, payload, status, created_by, current_step, steps FROM approval_request01t
+           WHERE companyid = %s AND requestno = %s FOR UPDATE""",
+        (companyid, requestno),
+    )
+    row = cursor.fetchone()
+    if not row:
+        raise LookupError("승인요청을 찾을 수 없습니다.")
+    return row
+
+
+def _require_turn(steps: list[dict], current_step, email: str | None, what: str) -> dict:
+    step = _current(steps, current_step)
+    if not step or step.get("approver") != email:
+        raise PermissionError(f"지금 {what}할 차례가 아닙니다. (결재선의 지금 단계 결재자만 {what}할 수 있습니다)")
+    return step
+
+
+def approve(user: dict, requestno: str, comment: str = "") -> dict:
+    """지금 단계 결재자의 승인. 중간 단계면 다음 단계로 넘기고, 마지막 단계면
+    요청 잠금 → 보관한 입력으로 실제 저장 → 승인 처리를 한 트랜잭션으로. 하나라도 실패하면 전부 취소되고 요청은 대기로 남는다."""
     from services.control import executors  # 저장 모듈들을 늦게 불러 순환 참조를 피한다
 
     companyid, email = user["companyid"], user.get("email")
+    comment = (comment or "").strip()[:500] or None
     try:
         # 이 트랜잭션 안의 모든 저장이 같은 연결을 쓰고, 예약 검사에서 이 요청 자신의 예약은 빼고 본다
         with _db.shared_transaction({"mosco.approval_request": requestno}) as connection, connection.cursor() as cursor:
-            _require_approver(cursor, user, "승인")
-            cursor.execute(
-                """SELECT target, action, op, payload, status, created_by FROM approval_request01t
-                   WHERE companyid = %s AND requestno = %s FOR UPDATE""",
-                (companyid, requestno),
-            )
-            row = cursor.fetchone()
-            if not row:
-                raise LookupError("승인요청을 찾을 수 없습니다.")
-            target, action, op, payload, status, requester = row
+            target, action, op, payload, status, requester, current_step, steps = _lock_request(cursor, companyid, requestno)
             if status != "PENDING":
                 raise _NotApprovable(f"이미 {STATUS_LABEL.get(status, status)} 처리된 요청입니다.")
+            steps = _steps_of(steps)
+            step = _require_turn(steps, current_step, email, "승인")
+            step.update({"status": "APPROVED", "acted_at": _now_text(), "acted_by": email, "comment": comment})
+            later = [s for s in steps if s.get("status") == "WAIT" and int(s["step"]) > int(current_step)]
             payload = payload if isinstance(payload, dict) else json.loads(payload)
             # 요청 뒤에 다른 곳에서 전표 · 거래처가 바뀌었으면 승인하지 않는다 (요청 때 내용으로 덮어쓰지 않게)
             saved_print = payload.get("doc_fingerprint")
@@ -943,13 +1029,25 @@ def approve(user: dict, requestno: str) -> dict:
                 ref = cursor.fetchone()[0] or ref
                 if _doc_fingerprint(cursor, companyid, target, ref) != saved_print:
                     raise ValueError("요청 뒤에 다른 곳에서 내용이 바뀌어 승인할 수 없습니다. 반려한 뒤 다시 요청해 주세요.")
+            if later:
+                # 중간 단계: 다음 단계로 넘긴다 (저장은 마지막 단계 승인 때)
+                next_step = min(int(s["step"]) for s in later)
+                cursor.execute(
+                    """UPDATE approval_request01t SET steps = %s::jsonb, current_step = %s, last_error = NULL,
+                              updatedat = CURRENT_TIMESTAMP, updated_by = %s
+                       WHERE companyid = %s AND requestno = %s""",
+                    (json.dumps(steps), next_step, email, companyid, requestno),
+                )
+                return {"success": True, "requestno": requestno, "status": "PENDING", "next_step": next_step,
+                        "next_approver": _current(steps, next_step)["approver"], "result_no": None, "self_approved": False}
             result_no = executors.run(target, op, companyid, payload.get("companyname") or companyid, payload.get("data") or {}, requester)
             cursor.execute(
                 """UPDATE approval_request01t
                    SET status = 'APPROVED', decided_by = %s, decided_at = CURRENT_TIMESTAMP, result_no = %s, reservations = '[]'::jsonb,
+                       steps = %s::jsonb, current_step = NULL,
                        last_error = NULL, updatedat = CURRENT_TIMESTAMP, updated_by = %s
                    WHERE companyid = %s AND requestno = %s""",
-                (email, result_no[:100] or None, email, companyid, requestno),
+                (email, result_no[:100] or None, json.dumps(steps), email, companyid, requestno),
             )
     except (PermissionError, LookupError, _NotApprovable):
         raise
@@ -963,40 +1061,104 @@ def approve(user: dict, requestno: str) -> dict:
                 (message[:500], email, companyid, requestno),
             )
         raise ValueError(message) from error
-    return {"success": True, "requestno": requestno, "result_no": result_no, "self_approved": requester == email}
+    return {"success": True, "requestno": requestno, "status": "APPROVED", "result_no": result_no, "self_approved": requester == email}
+
+
+def _finish_rejected(cursor, companyid: str, requestno: str, steps: list[dict], decider: str, reason: str):
+    cursor.execute(
+        """UPDATE approval_request01t
+           SET status = 'REJECTED', decided_by = %s, decided_at = CURRENT_TIMESTAMP, reject_reason = %s, reservations = '[]'::jsonb,
+               steps = %s::jsonb, current_step = NULL, updatedat = CURRENT_TIMESTAMP, updated_by = %s
+           WHERE companyid = %s AND requestno = %s""",
+        (decider, reason[:500], json.dumps(steps), decider, companyid, requestno),
+    )
 
 
 def reject(user: dict, requestno: str, reason: str) -> dict:
+    """지금 단계 결재자의 반려 (사유 필수). 어느 단계든 반려하면 끝."""
     companyid, email = user["companyid"], user.get("email")
     reason = (reason or "").strip()
     if not reason:
         raise ValueError("반려 사유를 입력해 주세요.")
     with _db.connect() as connection, connection.cursor() as cursor:
-        _require_approver(cursor, user, "반려")
-        cursor.execute(
-            """UPDATE approval_request01t
-               SET status = 'REJECTED', decided_by = %s, decided_at = CURRENT_TIMESTAMP, reject_reason = %s, reservations = '[]'::jsonb,
-                   updatedat = CURRENT_TIMESTAMP, updated_by = %s
-               WHERE companyid = %s AND requestno = %s AND status = 'PENDING'""",
-            (email, reason[:500], email, companyid, requestno),
-        )
-        if not cursor.rowcount:
+        *_, status, _requester, current_step, steps = _lock_request(cursor, companyid, requestno)
+        if status != "PENDING":
             raise ValueError("대기 중인 요청만 반려할 수 있습니다.")
+        steps = _steps_of(steps)
+        step = _require_turn(steps, current_step, email, "반려")
+        step.update({"status": "REJECTED", "acted_at": _now_text(), "acted_by": email, "comment": reason[:500]})
+        _finish_rejected(cursor, companyid, requestno, steps, email, reason)
     return {"success": True, "requestno": requestno}
 
 
 def cancel(user: dict, requestno: str) -> dict:
+    """요청 취소: 본인 요청, 대기 중, 아직 아무도 결재하지 않았을 때만 (전자결재 회수와 같음)."""
     companyid, email = user["companyid"], user.get("email")
     with _db.connect() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT status, created_by, steps FROM approval_request01t WHERE companyid = %s AND requestno = %s FOR UPDATE",
+                       (companyid, requestno))
+        row = cursor.fetchone()
+        if not row or row[0] != "PENDING" or row[1] != email:
+            raise ValueError("본인이 요청한 대기 중인 건만 취소할 수 있습니다.")
+        if any(s.get("status") != "WAIT" for s in _steps_of(row[2])):
+            raise ValueError("이미 결재가 진행된 요청은 취소할 수 없습니다. 결재자에게 반려를 요청해 주세요.")
         cursor.execute(
             """UPDATE approval_request01t
-               SET status = 'CANCELED', decided_by = %s, decided_at = CURRENT_TIMESTAMP, reservations = '[]'::jsonb,
+               SET status = 'CANCELED', decided_by = %s, decided_at = CURRENT_TIMESTAMP, reservations = '[]'::jsonb, current_step = NULL,
                    updatedat = CURRENT_TIMESTAMP, updated_by = %s
-               WHERE companyid = %s AND requestno = %s AND status = 'PENDING' AND created_by = %s""",
-            (email, email, companyid, requestno, email),
+               WHERE companyid = %s AND requestno = %s""",
+            (email, email, companyid, requestno),
         )
-        if not cursor.rowcount:
-            raise ValueError("본인이 요청한 대기 중인 건만 취소할 수 있습니다.")
+    return {"success": True, "requestno": requestno}
+
+
+# ── 관리자: 진행 중인 요청의 결재자 변경 · 관리자 반려 (결재자가 퇴사 · 장기 부재일 때 막히지 않게) ──
+def change_step_approver(user: dict, requestno: str, step_no: int, approver: str) -> dict:
+    """아직 결재하지 않은 단계(지금 단계 포함)의 결재자를 바꾼다. 통제관리 권한자만."""
+    _require_manager(user, "결재자 변경")
+    companyid, email = user["companyid"], user.get("email")
+    approver = str(approver or "").strip()
+    with _db.connect() as connection, connection.cursor() as cursor:
+        *_, status, requester, current_step, steps = _lock_request(cursor, companyid, requestno)
+        if status != "PENDING":
+            raise ValueError("대기 중인 요청만 결재자를 바꿀 수 있습니다.")
+        steps = _steps_of(steps)
+        step = next((s for s in steps if int(s["step"]) == int(step_no)), None)
+        if not step or step.get("status") != "WAIT" or int(step_no) < int(current_step or 0):
+            raise ValueError("아직 결재하지 않은 단계만 결재자를 바꿀 수 있습니다.")
+        if approver not in _active_users(cursor, companyid, [approver]):
+            raise ValueError("사용 중인 같은 회사 직원만 결재자로 지정할 수 있습니다.")
+        if approver == requester:
+            raise ValueError("요청자 본인은 결재자로 지정할 수 없습니다.")
+        if any(s is not step and s.get("approver") == approver and s.get("status") == "WAIT" for s in steps):
+            raise ValueError("이미 이 요청의 다른 단계 결재자입니다.")
+        if step.get("approver") == approver:
+            return {"success": True, "requestno": requestno}
+        step.update({"approver": approver, "changed_by": email, "changed_at": _now_text()})
+        cursor.execute(
+            """UPDATE approval_request01t SET steps = %s::jsonb, updatedat = CURRENT_TIMESTAMP, updated_by = %s
+               WHERE companyid = %s AND requestno = %s""",
+            (json.dumps(steps), email, companyid, requestno),
+        )
+    return {"success": True, "requestno": requestno}
+
+
+def force_reject(user: dict, requestno: str, reason: str) -> dict:
+    """관리자 반려: 통제관리 권한자가 진행 중인 요청을 끝낸다 (사유 필수). 지금 단계에 '관리자 반려'로 남는다."""
+    _require_manager(user, "관리자 반려")
+    companyid, email = user["companyid"], user.get("email")
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("반려 사유를 입력해 주세요.")
+    with _db.connect() as connection, connection.cursor() as cursor:
+        *_, status, _requester, current_step, steps = _lock_request(cursor, companyid, requestno)
+        if status != "PENDING":
+            raise ValueError("대기 중인 요청만 반려할 수 있습니다.")
+        steps = _steps_of(steps)
+        step = _current(steps, current_step)
+        if step:
+            step.update({"status": "REJECTED", "acted_at": _now_text(), "acted_by": email, "comment": f"[관리자 반려] {reason}"[:500]})
+        _finish_rejected(cursor, companyid, requestno, steps, email, f"[관리자 반려] {reason}")
     return {"success": True, "requestno": requestno}
 
 
@@ -1014,11 +1176,17 @@ def summary(user: dict) -> dict:
                       EXISTS (SELECT 1 FROM approval_request01t WHERE companyid = %s AND created_by = %s)""",
             (companyid, companyid, companyid, email, companyid, email, companyid, email),
         )
-        active, pending, my_pending, my_rejected, my_total = cursor.fetchone()
+        active, pending_all, my_pending, my_rejected, my_total = cursor.fetchone()
         approver = _is_approver(cursor, companyid, email)
         manager = can_manage(user)
-        # 알림 창 목록: 승인자 · 관리자 = 대기 중인 요청, 그 밖 = 최근 2주 내 요청 (최근 순 8건)
-        if manager or approver:
+        cursor.execute(f"SELECT COUNT(*) FROM approval_request01t q WHERE q.companyid = %s AND {_MY_TURN_SQL}", (companyid, email))
+        my_turn = cursor.fetchone()[0]
+        # 알림 창 목록 (최근 순 8건): 결재자 = 내 차례인 요청, 결재자가 아닌 통제관리 권한자 = 대기 중인 요청 전체,
+        #  그 밖 = 최근 2주 내 내 요청
+        if approver:
+            cursor.execute(f"""SELECT {_REQUEST_COLUMNS} FROM {_REQUEST_FROM}
+                               WHERE q.companyid = %s AND {_MY_TURN_SQL} ORDER BY q.createdat DESC LIMIT 8""", (companyid, email))
+        elif manager:
             cursor.execute(f"""SELECT {_REQUEST_COLUMNS} FROM {_REQUEST_FROM}
                                WHERE q.companyid = %s AND q.status = 'PENDING' ORDER BY q.createdat DESC LIMIT 8""", (companyid,))
         else:
@@ -1026,11 +1194,13 @@ def summary(user: dict) -> dict:
                                WHERE q.companyid = %s AND q.created_by = %s
                                  AND COALESCE(q.decided_at, q.createdat) >= CURRENT_TIMESTAMP - INTERVAL '14 days'
                                ORDER BY COALESCE(q.decided_at, q.createdat) DESC LIMIT 8""", (companyid, email))
-        items = [_decorate(row, email) for row in _rows(cursor)] if (manager or approver or my_total) else []
+        items = _attach_steps(cursor, companyid, [_decorate(row, email) for row in _rows(cursor)], email) if (manager or approver or my_total) else []
         my_total = int(bool(my_total))
     return {
         "active": bool(active) or my_total > 0 or approver, "can_manage": manager, "is_approver": approver,
-        "pending": pending if (manager or approver) else 0, "my_pending": my_pending, "my_rejected": my_rejected,
+        # pending: 알림 숫자 = 결재자는 내 차례 건수, 결재자가 아닌 관리자는 대기 전체
+        "pending": my_turn if approver else (pending_all if manager else 0), "my_turn": my_turn, "pending_all": pending_all if manager else 0,
+        "my_pending": my_pending, "my_rejected": my_rejected,
         "items": items,
     }
 
@@ -1048,6 +1218,7 @@ _PARTY_SQL = """COALESCE(NULLIF(q.payload->>'party', ''), NULLIF(q.payload#>>'{d
     '')"""
 _ITEMS = "q.payload#>'{data,item,items}'"
 _REQUEST_COLUMNS = """q.requestno, q.target, q.action, q.op, q.ref_no, q.summary, q.amount, q.status, q.reject_reason, q.last_error,
+    q.current_step, q.steps,
     """ + _PARTY_SQL + """ AS party,
     COALESCE(NULLIF(q.payload->>'doc_date', ''), LEFT(COALESCE(q.payload#>>'{data,item,receptdate}', q.payload#>>'{data,item,receiptdate}'), 10), '') AS doc_date,
     q.payload->'amounts' AS amounts, q.payload->'credit' AS credit, q.payload->'reasons' AS reasons, q.payload->'changes' AS changes,
@@ -1063,6 +1234,9 @@ _REQUEST_COLUMNS = """q.requestno, q.target, q.action, q.op, q.ref_no, q.summary
                   THEN (SELECT SUM(NULLIF(x->>'weight', '')::numeric) FROM jsonb_array_elements(""" + _ITEMS + """) x) END) AS weight,
     q.result_no, q.createdat AS requested_at, q.created_by AS requested_email, COALESCE(ru.username, q.created_by) AS requested_name,
     q.decided_at, q.decided_by AS decided_email, COALESCE(du.username, q.decided_by) AS decided_name"""
+# 내 차례: 대기 중이고 지금 단계 결재자가 나 (q = approval_request01t, 자리표시자 하나 = 내 이메일)
+_MY_TURN_SQL = ("q.status = 'PENDING' AND q.steps @> jsonb_build_array(jsonb_build_object('step', q.current_step, "
+                "'approver', %s::text, 'status', 'WAIT'))")
 _USER_JOINS = """
     LEFT JOIN user01t ru ON ru.companyid = q.companyid AND ru.email = q.created_by
     LEFT JOIN user01t du ON du.companyid = q.companyid AND du.email = q.decided_by"""
@@ -1103,6 +1277,7 @@ def _decorate(row: dict, email: str) -> dict:
     row["action_label"] = ACTION_LABEL.get(row["action"], row["action"])
     row["status_label"] = STATUS_LABEL.get(row["status"], row["status"])
     requester = row.pop("requested_email", None)
+    row["requester_email"] = requester
     decider = row.pop("decided_email", None)
     row["mine"] = requester == email
     row["note"] = _note(row)
@@ -1119,8 +1294,12 @@ def list_requests(user: dict, scope: str = "inbox", status: str = "", target: st
         where.append("q.created_by = %s")
         params.append(email)
     elif not can_manage(user):
+        # 결재선 결재자: 내가 결재선에 있는 요청만 (지난 처리 기록 포함). 통제관리 권한자는 회사 전체
         with _db.connect() as connection, connection.cursor() as cursor:
-            _require_approver(cursor, user, "승인함 조회")
+            if not _is_approver(cursor, companyid, email):
+                raise PermissionError("통제 승인함은 결재선에 지정된 직원만 볼 수 있습니다.")
+        where.append("q.steps @> %s::jsonb")
+        params.append(json.dumps([{"approver": email}]))
     if status:
         where.append("q.status = %s")
         params.append(status.upper())
@@ -1142,37 +1321,40 @@ def list_requests(user: dict, scope: str = "inbox", status: str = "", target: st
     key_from = "approval_request01t q" + (_USER_JOINS if q.strip() else "")
     with _db.connect() as connection, connection.cursor() as cursor:
         # 1) 키만으로 조건 · 정렬 · 페이지 + 전체 건수  2) 고른 30건만 거래처명 · 이름 · 건수 등을 붙인다
+        # 정렬: 내 차례 → 대기 → 최근 요청 순
         cursor.execute(
             f"""WITH page AS (
-                    SELECT q.requestno, (q.status = 'PENDING') AS pending_first, q.createdat AS sort_at, COUNT(*) OVER () AS total_count
+                    SELECT q.requestno, ({_MY_TURN_SQL}) AS my_turn_first, (q.status = 'PENDING') AS pending_first,
+                           q.createdat AS sort_at, COUNT(*) OVER () AS total_count
                       FROM {key_from} WHERE {where_sql}
-                     ORDER BY (q.status = 'PENDING') DESC, q.createdat DESC, q.requestno DESC LIMIT %s OFFSET %s)
+                     ORDER BY 2 DESC, 3 DESC, q.createdat DESC, q.requestno DESC LIMIT %s OFFSET %s)
                 SELECT {_REQUEST_COLUMNS}, page.total_count
                   FROM page JOIN approval_request01t q ON q.companyid = %s AND q.requestno = page.requestno{_USER_JOINS}
-                 ORDER BY page.pending_first DESC, page.sort_at DESC, page.requestno DESC""",
-            (*params, page_size, (page - 1) * page_size, companyid),
+                 ORDER BY page.my_turn_first DESC, page.pending_first DESC, page.sort_at DESC, page.requestno DESC""",
+            (email, *params, page_size, (page - 1) * page_size, companyid),
         )
         rows = _rows(cursor)
         total = rows[0]["total_count"] if rows else 0
         if not rows and page > 1:
             cursor.execute(f"SELECT COUNT(*) FROM {key_from} WHERE {where_sql}", params)
             total = cursor.fetchone()[0]
-        items = [_decorate({k: v for k, v in row.items() if k != "total_count"}, email) for row in rows]
+        items = _attach_steps(cursor, companyid, [_decorate({k: v for k, v in row.items() if k != "total_count"}, email) for row in rows], email)
     return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 def get_request(user: dict, requestno: str) -> dict:
     companyid, email = user["companyid"], user.get("email")
     with _db.connect() as connection, connection.cursor() as cursor:
-        approver = _is_approver(cursor, companyid, email)
-        manager = can_manage(user) or approver
+        manager = can_manage(user)
         cursor.execute(f"SELECT {_REQUEST_COLUMNS}, q.payload, q.reservations FROM {_REQUEST_FROM} WHERE q.companyid = %s AND q.requestno = %s",
                        (companyid, requestno))
         rows = _rows(cursor)
         if not rows:
             raise LookupError("승인요청을 찾을 수 없습니다.")
-        item = _decorate(rows[0], email)
-        if not (item["mine"] or manager):
+        item = _attach_steps(cursor, companyid, [_decorate(rows[0], email)], email)[0]
+        in_line = any(s.get("approver") == email or s.get("acted_by") == email for s in item["steps"])
+        # 보기: 요청자 · 이 요청의 결재선 결재자 · 통제관리 권한자
+        if not (item["mine"] or in_line or manager):
             raise PermissionError("이 요청을 볼 권한이 없습니다.")
         payload = item.pop("payload")
         payload = payload if isinstance(payload, dict) else json.loads(payload)
@@ -1200,10 +1382,43 @@ def get_request(user: dict, requestno: str) -> dict:
         if item.get("op") != "save" and not item.get("doc_header"):   # 예전 요청: 지금 전표에서
             item["doc_header"] = _stored_header(cursor, companyid, item["target"], item.get("ref_no") or "")
         item.pop("doc_lines", None)
-    item["can_approve"] = item["status"] == "PENDING" and approver
-    item["can_reject"] = item["status"] == "PENDING" and approver
-    item["can_cancel"] = item["status"] == "PENDING" and item["mine"]
+    pending = item["status"] == "PENDING"
+    item["can_approve"] = pending and item["my_turn"]
+    item["can_reject"] = pending and item["my_turn"]
+    item["can_cancel"] = pending and item["mine"] and all(s.get("status") == "WAIT" for s in item["steps"])
+    item["can_admin"] = pending and manager   # 결재자 변경 · 관리자 반려
     return item
+
+
+def _attach_steps(cursor, companyid: str, items: list[dict], email: str | None) -> list[dict]:
+    """결재 진행: 단계별 결재자 이름 · 결과, 지금 결재자, 내 차례 여부, n/m 진행. 결재자가 사용중지면 '결재 멈춤' 표시."""
+    emails = {s.get(k) for item in items for s in _steps_of(item.get("steps")) for k in ("approver", "acted_by", "changed_by") if s.get(k)}
+    people = {}
+    if emails:
+        cursor.execute("SELECT email, username, team, position, UPPER(COALESCE(useyn, 'N')) = 'Y' FROM user01t WHERE companyid = %s AND email = ANY(%s)",
+                       (companyid, list(emails)))
+        people = {row[0]: {"name": row[1] or row[0], "team": row[2] or "", "position": row[3] or "", "active": row[4]} for row in cursor.fetchall()}
+    for item in items:
+        steps = _steps_of(item.get("steps"))
+        current_step = item.get("current_step")
+        for s in steps:
+            info = people.get(s.get("approver"), {"name": s.get("approver"), "team": "", "position": "", "active": False})
+            s.update({"name": info["name"], "team": info["team"], "position": info["position"],
+                      "status_label": STEP_LABEL.get(s.get("status"), s.get("status")),
+                      "acted_name": people.get(s.get("acted_by"), {}).get("name") if s.get("acted_by") else None,
+                      "is_current": item.get("status") == "PENDING" and current_step is not None and int(s["step"]) == int(current_step),
+                      # 대기 중인 단계의 결재자가 사용중지 → 관리자가 결재자를 바꿔야 진행된다
+                      "problem": "사용중지" if s.get("status") == "WAIT" and item.get("status") == "PENDING" and not info["active"] else None})
+        current = next((s for s in steps if s["is_current"]), None)
+        item["steps"] = steps
+        item["step_total"] = len(steps)
+        item["step_done"] = sum(1 for s in steps if s.get("status") == "APPROVED")
+        item["current_approver_name"] = current["name"] if current else ""
+        item["my_turn"] = bool(current and current.get("approver") == email)
+        mine_wait = next((s for s in steps if s.get("approver") == email and s.get("status") == "WAIT"), None) if item.get("status") == "PENDING" else None
+        item["my_step"] = mine_wait["step"] if mine_wait else None
+        item["stalled"] = any(s.get("problem") for s in steps)
+    return items
 
 
 _INSTRUMENT_NAMES = {"RECEIVABLE": "외상매출채권", "ELECTRONIC": "전자어음", "PROMISSORY": "약속어음", "CURRENT_CHECK": "당좌수표",
@@ -1354,39 +1569,62 @@ def get_settings(user: dict) -> dict:
                 "delete_min": int(row["delete_min"]) if row.get("delete_min") else None,
                 "changed_at": row.get("changed_at"), "changed_by": row.get("changed_by"),
             })
-        # 사용 중인 직원 전체 + 승인자 체크 (승인자가 위로)
+        # 결재선: 대상별 1차 → 2차 … (사용중지된 결재자는 active=false 로 보여 빼게 한다)
         cursor.execute(
-            """SELECT u.email, u.username, u.team, u.position, u.authority, (a.useremail IS NOT NULL) AS approver
-               FROM user01t u
-               LEFT JOIN control_approver01t a ON a.companyid = u.companyid AND a.useremail = u.email
-               WHERE u.companyid = %s AND UPPER(COALESCE(u.useyn, 'N')) = 'Y'
-               ORDER BY (a.useremail IS NULL), u.username, u.email""",
+            """SELECT l.target, l.approver, COALESCE(u.username, l.approver), COALESCE(u.team, ''), COALESCE(u.position, ''),
+                      UPPER(COALESCE(u.useyn, 'N')) = 'Y'
+               FROM control_line01t l LEFT JOIN user01t u ON u.companyid = l.companyid AND u.email = l.approver
+               WHERE l.companyid = %s ORDER BY l.target, l.step""",
+            (companyid,),
+        )
+        lines = defaultdict(list)
+        for target, email, name, team, position, active in cursor.fetchall():
+            lines[target].append({"email": email, "name": name, "team": team, "position": position, "active": active})
+        for policy in policies:
+            policy["line"] = lines.get(policy["target"], [])
+        # 결재자로 고를 수 있는 직원: 사용 중인 같은 회사 직원
+        cursor.execute(
+            """SELECT u.email, u.username, u.team, u.position, u.authority FROM user01t u
+               WHERE u.companyid = %s AND UPPER(COALESCE(u.useyn, 'N')) = 'Y' ORDER BY u.username, u.email""",
             (companyid,),
         )
         users = _rows(cursor)
         credit_on = _credit_on(cursor, companyid)
-    return {"policies": policies, "users": users, "credit": {"on": credit_on}}
+    return {"policies": policies, "users": users, "credit": {"on": credit_on}, "max_steps": MAX_STEPS}
 
 
-def save_settings(user: dict, policies: list[dict], approvers: list[str] | None = None, credit_on: bool | None = None) -> dict:
+def _save_lines(cursor, companyid: str, lines: dict, actor: str | None):
+    """대상별 결재선 저장 (바뀐 대상만 다시 씀). 같은 사람 두 번 · 사용중지 · 다른 회사 직원 X."""
+    for target, emails in (lines or {}).items():
+        target = str(target or "").upper()
+        if target not in TARGET_LABEL:
+            raise ValueError(f"알 수 없는 통제 대상입니다: {target}")
+        emails = [str(e or "").strip() for e in (emails or []) if str(e or "").strip()]
+        label = TARGET_LABEL[target]
+        if len(emails) > MAX_STEPS:
+            raise ValueError(f"{label} 결재선은 {MAX_STEPS}단계까지 지정할 수 있습니다.")
+        if len(set(emails)) != len(emails):
+            raise ValueError(f"{label} 결재선에 같은 직원이 두 번 들어 있습니다.")
+        inactive = [e for e in emails if e not in _active_users(cursor, companyid, emails)]
+        if inactive:
+            raise ValueError(f"{label} 결재선에 사용 중이 아닌 직원이 있습니다: {', '.join(inactive)}")
+        if _line(cursor, companyid, target) == emails:
+            continue
+        cursor.execute("DELETE FROM control_line01t WHERE companyid = %s AND target = %s", (companyid, target))
+        for step, email in enumerate(emails, start=1):
+            cursor.execute(
+                """INSERT INTO control_line01t (companyid, companyname, target, step, approver, created_by)
+                   VALUES (%s, (SELECT companyname FROM company01t WHERE companyid = %s), %s, %s, %s, %s)""",
+                (companyid, companyid, target, step, email, actor),
+            )
+
+
+def save_settings(user: dict, policies: list[dict], lines: dict | None = None, credit_on: bool | None = None) -> dict:
     _require_manager(user, "통제 설정 변경")
     companyid, actor = user["companyid"], user.get("email")
     with _db.connect() as connection, connection.cursor() as cursor:
-        if approvers is not None:
-            emails = sorted({str(e or "").strip() for e in approvers if str(e or "").strip()})
-            cursor.execute(
-                "SELECT email FROM user01t WHERE companyid = %s AND UPPER(COALESCE(useyn, 'N')) = 'Y' AND email = ANY(%s)",
-                (companyid, emails),
-            )
-            valid = [row[0] for row in cursor.fetchall()]
-            cursor.execute("DELETE FROM control_approver01t WHERE companyid = %s AND NOT (useremail = ANY(%s))", (companyid, valid))
-            for email in valid:
-                cursor.execute(
-                    """INSERT INTO control_approver01t (companyid, companyname, useremail, created_by)
-                       VALUES (%s, (SELECT companyname FROM company01t WHERE companyid = %s), %s, %s)
-                       ON CONFLICT (companyid, useremail) DO NOTHING""",
-                    (companyid, companyid, email, actor),
-                )
+        if lines is not None:
+            _save_lines(cursor, companyid, lines, actor)
         if credit_on is not None:   # 여신 통제: target 'CREDIT' 한 줄 (on_create = 켜기)
             cursor.execute(
                 """INSERT INTO control_policy01t (companyid, companyname, target, on_create, on_update, on_delete, created_by)
@@ -1420,11 +1658,18 @@ def save_settings(user: dict, policies: list[dict], approvers: list[str] | None 
                                            EXCLUDED.on_delete, EXCLUDED.delete_min)""",
                 (companyid, companyid, target, *row, actor, actor),
             )
-        # 승인 대상(또는 여신 통제)을 하나라도 켜면 승인자가 한 명은 있어야 한다 (아무도 승인할 수 없는 상태 방지)
+        # 켜진 대상은 결재선(사용 중인 결재자 1명 이상)이 있어야 한다. 여신 통제는 매출 결재선을 쓴다.
+        #  (결재선 없이 켜면 저장이 모두 막히거나 통제가 사라진다 → 설정 단계에서 막는다)
         cursor.execute(
-            """SELECT EXISTS (SELECT 1 FROM control_policy01t WHERE companyid = %s AND 'Y' IN (on_create, on_update, on_delete))""",
+            """SELECT p.target FROM control_policy01t p
+               WHERE p.companyid = %s AND 'Y' IN (p.on_create, p.on_update, p.on_delete)
+                 AND NOT EXISTS (SELECT 1 FROM control_line01t l
+                                   JOIN user01t u ON u.companyid = l.companyid AND u.email = l.approver AND UPPER(COALESCE(u.useyn, 'N')) = 'Y'
+                                  WHERE l.companyid = p.companyid AND l.target = CASE WHEN p.target = 'CREDIT' THEN 'OUTBOUND' ELSE p.target END)""",
             (companyid,),
         )
-        if cursor.fetchone()[0] and not _has_approver(cursor, companyid):
-            raise ValueError("승인자 1명 이상 지정 필요")
+        missing = [row[0] for row in cursor.fetchall()]
+        if missing:
+            names = ", ".join("여신 통제(매출등록 결재선)" if t == "CREDIT" else dict(TARGETS).get(t, t) for t in missing)
+            raise ValueError(f"결재선 지정 필요: {names}")
     return get_settings(user)

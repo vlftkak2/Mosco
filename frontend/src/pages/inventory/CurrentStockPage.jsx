@@ -18,7 +18,7 @@ import { cachedDateFormat, kstDate, todayKST } from '../../utils/dateFormat';
 import { apiErrorMessage } from '../../utils/apiError';
 import { createPageCache, pageKey } from '../../utils/pageCache';
 import { useUnsavedChanges } from '../../utils/dirtyRegistry';
-import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
+import UnsavedConfirmModal from '../../components/common/UnsavedConfirmModal';
 
 const PAGE_OPTIONS = [{ value: '15', label: '15개씩' }, { value: '50', label: '50개씩' }, { value: '100', label: '100개씩' }, { value: '200', label: '200개씩' }];
 const createDefaultFilters = () => {
@@ -278,9 +278,7 @@ export default function CurrentStockPage() {
     </Paper>
     </Box>
     <StockCostHistoryModal lot={historyLot} onClose={closeHistory} />
-    <ConfirmDeleteModal opened={Boolean(discardAction)} onClose={() => setDiscardAction(null)}
-      onConfirm={() => { const action = discardAction; setDiscardAction(null); action?.(); }}
-      showIcon={false} title="저장하지 않은 비고가 있습니다" target={remarkDirtyCount ? `${remarkDirtyCount}건` : undefined}
-      message="저장하지 않고 이동하면 고친 비고가 사라집니다." note="그래도 이동할까요?" confirmLabel="이동" />
+    <UnsavedConfirmModal opened={Boolean(discardAction)} onClose={() => setDiscardAction(null)}
+      onConfirm={() => { const action = discardAction; setDiscardAction(null); action?.(); }} target={remarkDirtyCount ? `비고 ${remarkDirtyCount}건` : undefined} />
   </Box>;
 }

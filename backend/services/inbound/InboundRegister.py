@@ -289,22 +289,43 @@ def get_receipt(companyid: str, receiptno: str):
             (companyid, receiptno),
         )
         header["expenses"] = [_row_dict(cursor, row) for row in cursor.fetchall()]
-        header["delete_lock"] = _return_lock(cursor, companyid, receiptno)
+        header["delete_lock_label"], header["delete_lock"], header["delete_lock_docs"] = _delete_lock(
+            cursor, companyid, receiptno, header.get("receptdate"))
     return header
 
 
-def _return_lock(cursor, companyid: str, receiptno: str) -> str | None:
-    """매입반품이 붙은 입고전표는 지울 수 없다 — 화면이 미리 알려 주는 문구 (삭제할 때 서버가 같은 조건으로 다시 막는다)."""
-    cursor.execute(
-        """SELECT receiptno, COUNT(*) OVER () FROM inboundreturn01t
-           WHERE companyid = %s AND orgreceiptno = %s ORDER BY receiptno LIMIT 1""",
-        (companyid, receiptno),
-    )
-    row = cursor.fetchone()
-    if not row:
-        return None
-    more = f" 외 {row[1] - 1}건" if row[1] > 1 else ""
-    return f"매입반품({row[0]}{more})이 등록된 입고전표는 삭제할 수 없습니다. 매입반품을 먼저 삭제해 주세요."
+def _delete_lock(cursor, companyid: str, receiptno: str, receptdate) -> tuple[str | None, str | None, list[dict]]:
+    """삭제를 막는 사유 (배지 문구, 삭제 창 문구, 막는 전표 목록) — delete_receipt 와 같은 조건. 수불 확정은 화면이 따로 표시한다.
+    막는 전표 목록 = [{"kind": "매출", "nos": [...최대 20건], "count": 전체 건수}, ...] (화면이 배지를 누르면 보여 준다)"""
+    through = month_close_module.closed_through(cursor, companyid)
+    day = month_close_module._to_date(receptdate)
+    if through and day and day <= through:
+        return "월마감 · 삭제 불가", (f"{through:%Y-%m}월까지 마감되어 {day:%Y-%m-%d} 일자 전표는 삭제할 수 없습니다. "
+                                    "월마감 관리에서 마감을 취소한 뒤 삭제해 주세요."), []
+
+    def docs(kind: str, sql: str) -> dict | None:
+        cursor.execute(f"SELECT no, COUNT(*) OVER () FROM ({sql}) AS t ORDER BY no LIMIT 20", (companyid, receiptno))
+        rows = cursor.fetchall()
+        return {"kind": kind, "nos": [row[0] for row in rows], "count": int(rows[0][1])} if rows else None
+
+    returned = docs("매입반품", "SELECT DISTINCT receiptno AS no FROM inboundreturn01t WHERE companyid = %s AND orgreceiptno = %s")
+    if returned:
+        more = f" 외 {returned['count'] - 1}건" if returned["count"] > 1 else ""
+        return ("반품 등록 · 삭제 불가",
+                f"매입반품({returned['nos'][0]}{more})이 등록된 입고전표는 삭제할 수 없습니다. 매입반품을 먼저 삭제해 주세요.", [returned])
+    used = [found for found in (
+        docs("매출", """SELECT DISTINCT receiptno AS no FROM Outbound02t
+                         WHERE companyid = %s AND stocksourcetype = 'INBOUND' AND stocksourceno = %s"""),
+        docs("가공", """SELECT DISTINCT processno AS no FROM Process02t
+                         WHERE companyid = %s AND linetype = 'SOURCE' AND stocksourcetype = 'INBOUND' AND stocksourceno = %s"""),
+        docs("재고이전", """SELECT DISTINCT receiptno AS no FROM inoutmove02t
+                           WHERE companyid = %s AND stocksourcetype = 'INBOUND' AND stocksourceno = %s"""),
+    ) if found]
+    if used:
+        names = "·".join(found["kind"] for found in used)
+        return (f"{names} 사용 · 삭제 불가",
+                f"입고 재고가 {names}에 사용되어 입고전표를 삭제할 수 없습니다. {names} 전표를 먼저 삭제해 주세요.", used)
+    return None, None, []
 
 
 def _next_receiptno(cursor, companyid: str) -> str:

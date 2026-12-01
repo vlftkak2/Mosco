@@ -451,13 +451,13 @@ def _edit_state(cursor, companyid: str, receiptno: str, header: dict) -> dict:
     서버의 수정 · 삭제 검사와 같은 조건: 수불 확정 / 월마감 / 승인 대기 요청. (저장할 때 서버가 다시 검사한다)
       edit_lock      : 막는 사유 (없으면 None = 수정 가능)
       min_receptdate : 바꿀 수 있는 가장 이른 매출일자 = max(마감 다음날, 품목 재고 중 가장 늦은 입고일)"""
-    lock = None
+    lock = label = None   # label = 화면 배지에 쓰는 짧은 사유
     if str(header.get("subulyn") or "N").strip().upper() in {"Y", "YES", "확정"}:
-        lock = "수불 확정된 전표입니다."
+        lock, label = "수불 확정된 전표입니다.", "수불 확정"
     through = month_close_module.closed_through(cursor, companyid)
     receptdate = header.get("receptdate")
     if not lock and through and receptdate and receptdate <= through:
-        lock = f"{through:%Y-%m}월까지 마감되어 수정할 수 없습니다."
+        lock, label = f"{through:%Y-%m}월까지 마감되어 수정할 수 없습니다.", "월마감 · 수정 불가"
     if not lock:
         cursor.execute(
             """SELECT requestno FROM approval_request01t
@@ -467,20 +467,20 @@ def _edit_state(cursor, companyid: str, receiptno: str, header: dict) -> dict:
         )
         row = cursor.fetchone()
         if row:
-            lock = f"승인 대기 중인 요청({row[0]})이 있어 수정할 수 없습니다."
+            lock, label = f"승인 대기 중인 요청({row[0]})이 있어 수정할 수 없습니다.", "승인 대기 · 수정 불가"
     if not lock:
         try:
             outbound_return_module.ensure_no_returns(cursor, companyid, receiptno, "수정 · 삭제")
         except ValueError as error:
-            lock = str(error)
+            lock, label = str(error), "반품 등록 · 수정 불가"
     if not lock:
         try:
             tax_invoice_guard.ensure_not_invoiced(cursor, companyid, receiptno, "수정 · 삭제")
         except ValueError as error:
-            lock = str(error)
+            lock, label = str(error), "세금계산서 발행 · 수정 불가"
     stock_dates = [item.get("receiptdate") for item in header.get("items") or [] if item.get("receiptdate")]
     floor = [d for d in (max(stock_dates) if stock_dates else None, (through + timedelta(days=1)) if through else None) if d]
-    return {"edit_lock": lock, "min_receptdate": max(floor).isoformat() if floor else None}
+    return {"edit_lock": lock, "edit_lock_label": label, "min_receptdate": max(floor).isoformat() if floor else None}
 
 
 def _next_receiptno(cursor, companyid: str) -> str:
@@ -501,6 +501,21 @@ def _next_receiptno(cursor, companyid: str) -> str:
     )
     next_sequence = cursor.fetchone()[0] + 1
     return f"{prefix}{next_sequence:05d}"
+
+
+def _ensure_weight_within_share(source_key, demand: dict, stock: dict) -> None:
+    """매출 총중량(중량 + 조정)은 매출 수량 몫의 중량을 넘을 수 없다 (매입 · 매출반품과 같은 규칙, 적게는 된다).
+    몫 = 잔량 중량 × (매출 수량 ÷ 잔량 수량), 소수 3자리. 수량을 전부 팔면 잔량 중량 전부.
+    예) 50개 · 175kg 에서 25개 → 87.5kg 까지 (조정 + 로 몫을 넘겨 남은 25개가 가벼운 자투리가 되지 않게)."""
+    stock_qty, stock_weight = Decimal(str(stock["qty"])), Decimal(str(stock["weight"]))
+    if stock_qty <= 0 or demand["qty"] >= stock_qty:
+        return
+    cap = (stock_weight * demand["qty"] / stock_qty).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+    if demand["weight"] > cap:
+        raise ValueError(
+            f"원천 재고 {source_key[1]}/{source_key[2]}: 매출 수량 {demand['qty']:,}에 해당하는 중량은 {cap:,}kg 까지입니다. "
+            f"조정(+)을 줄여 총중량을 {cap:,}kg 이하로 맞춰 주세요."
+        )
 
 
 def _ensure_not_half_empty(source_key, demand: dict, stock: dict) -> None:
@@ -897,6 +912,7 @@ def _save_new_receipt_groups(companyid: str, companyname: str, payload: dict, ac
                 stock = demand["stock"]
                 if demand["qty"] > Decimal(str(stock["qty"])) or demand["weight"] > Decimal(str(stock["weight"])):
                     raise ValueError(f"원천 재고 {source_key[1]}/{source_key[2]}의 매출량이 잔량을 초과합니다.")
+                _ensure_weight_within_share(source_key, demand, stock)
                 _ensure_not_half_empty(source_key, demand, stock)
 
             # One save creates one sales receipt keyed by the header (출고일자 / 매출처).
@@ -1210,6 +1226,7 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                         f"원천 재고 {source_key[1]}/{source_key[2]} 잔량을 초과했습니다. "
                         f"수량 {stock['qty']}, 중량 {stock['weight']} 안에서 매출해 주세요."
                     )
+                _ensure_weight_within_share(source_key, demand, stock)
                 _ensure_not_half_empty(source_key, demand, stock)
 
             detail_values = []

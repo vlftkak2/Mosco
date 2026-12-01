@@ -370,6 +370,11 @@
 .returnLook tbody tr:hover > td { background: var(--dk-bg-f8fafc, #f8fafc) !important; }
 .returnLook tbody tr.selectedRow > td,
 .returnLook tbody tr.selectedRow > td.rowNumberCell { background: var(--dk-bg-fceff0, #fceff0) !important; }
+/* 저장된 매출 행(수정 불가 칸)은 매입등록 · 반품 저장 행처럼 회색 — 위의 흰 칸 규칙보다 강하게 (선택 행 분홍은 그대로) */
+.returnLook tbody td.savedCell { background: var(--dk-bg-f1f3f5, #f1f3f5) !important; color: var(--dk-tx-8b95a3, #8b95a3) !important; }
+.returnLook tbody tr:hover > td.savedCell { background: var(--dk-bg-eceff3, #eceff3) !important; }
+.returnLook tbody tr.selectedRow > td.savedCell { background: var(--dk-bg-fceff0, #fceff0) !important; }
+:global([data-steel-theme='dark']) .returnLook tbody td.savedCell { background: #23262c !important; color: #8b95a3 !important; }
 /* 읽기 전용 칸: 회색 채움 없이 표 글자처럼 */
 .returnLook tbody td :global(input):disabled,
 .returnLook tbody td :global(input):read-only,

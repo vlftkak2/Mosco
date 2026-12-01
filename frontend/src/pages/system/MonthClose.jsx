@@ -170,19 +170,14 @@ export default function MonthClose() {
                   {COLUMNS.map((column) => <Table.Td key={column.key} ta={column.align || 'center'}>{cell(row, column)}</Table.Td>)}
                 </Table.Tr>)}
               </Table.Tbody>
-            </Table>
-            {!months.length && <Box className={classes.topReceiptEmptyMessage}>{loading ? '조회 중입니다.' : '조회된 내용이 없습니다.'}</Box>}
-          </Box>
-          <Box className={own.bottom}>
-            {!!months.length && <Table className={`${classes.receiptFinderTable} ${classes.receiptSubtotalTable}`} withTableBorder withColumnBorders
-              style={{ width: '100%', minWidth: `${TABLE_WIDTH}px`, tableLayout: 'fixed' }}>
-              {colgroup}
-              <Table.Tbody><Table.Tr>
+              {/* 합계: 같은 표의 아래 고정 줄 → 가로 스크롤 한 줄로 함께 움직인다 */}
+              {!!months.length && <Table.Tfoot className={own.foot}><Table.Tr>
                 {COLUMNS.map((column, index) => <Table.Td key={column.key} className={`${classes.topReceiptSubtotalCell} ${column.align === 'right' ? classes.topReceiptSubtotalNumber : ''}`}>
                   {index === 0 ? '합계' : Object.hasOwn(totals, column.key) ? count(totals[column.key]) : ''}
                 </Table.Td>)}
-              </Table.Tr></Table.Tbody>
-            </Table>}
+              </Table.Tr></Table.Tfoot>}
+            </Table>
+            {!months.length && <Box className={classes.topReceiptEmptyMessage}>{loading ? '조회 중입니다.' : '조회된 내용이 없습니다.'}</Box>}
           </Box>
 
           <div className={own.ruleBlock}>

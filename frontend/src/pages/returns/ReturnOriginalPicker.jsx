@@ -5,6 +5,7 @@ import { notifications } from '@mantine/notifications';
 import { IconFileImport, IconSearch } from '@tabler/icons-react';
 import ErpDateInput from '../../components/common/ErpDateInput';
 import PickerModal, { PickerEmpty, pickerClasses } from '../../components/common/PickerModal';
+import codeClasses from '../../styles/pages/CodeMasterPage.module.css';
 import { kstDate, todayKST } from '../../utils/dateFormat';
 import { apiErrorMessage } from '../../utils/apiError';
 import { decimalText, formatAmount, formatNumber, returnableOf, roundTo } from './returnMath';
@@ -67,8 +68,34 @@ const columnsOf = (config) => [
 
 export default function ReturnOriginalPicker({ opened, config, onClose, onApply }) {
   const isInbound = config.kind === 'inbound';
-  const columns = columnsOf(config);
+  // 열 너비: 머리글 오른쪽 끝을 끌어 늘리고 줄인다 (반품 상세 · 매출 재고 선택과 같은 방식, 창을 닫았다 열어도 유지)
+  const [columnWidths, setColumnWidths] = useState({});
+  const columns = columnsOf(config).map((column) => ({ ...column, width: columnWidths[column.key] ?? column.width }));
   const tableWidth = columns.reduce((sum, column) => sum + column.width, 0);
+  // 끄는 동안은 그 열(<col>)과 표 최소 너비만 직접 바꾸고(표 전체를 다시 그리지 않아 부드럽다), 놓을 때 저장한다 — 매출 재고 선택과 같은 방식
+  const startResize = (event, column) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startWidth = column.width;
+    const table = event.currentTarget.closest('table');
+    const col = table?.querySelector(`col[data-column-key="${column.key}"]`);
+    let next = startWidth;
+    const move = (pointerEvent) => {
+      next = Math.max(36, Math.min(800, startWidth + pointerEvent.clientX - startX));
+      if (col) col.style.width = `${next}px`;
+      if (table) table.style.minWidth = `${tableWidth + next - startWidth}px`;
+    };
+    const finish = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      setColumnWidths((current) => ({ ...current, [column.key]: next }));
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+  };
   const [filterInputs, setFilterInputs] = useState(createDefaultFilters);
   const [filters, setFilters] = useState(createDefaultFilters);
   const [lines, setLines] = useState([]);
@@ -214,7 +241,7 @@ export default function ReturnOriginalPicker({ opened, config, onClose, onApply 
   const enter = (event) => { if (event.key === 'Enter') runSearch(); };
 
   return <PickerModal look="flat" opened={opened} onClose={onClose}
-    title={`${config.orgTitle} 불러오기`} icon={<IconFileImport size={21} stroke={1.8} />}
+    title={config.loadLabel || `${config.orgTitle} 불러오기`} icon={<IconFileImport size={21} stroke={1.8} />}
     description={isInbound ? '매입 줄에서 돌려보낼 행과 수량 · 중량을 지정합니다. 매출 · 가공 · 재고이동에 쓰인 재고는 반품할 수 없습니다.'
       : '매출 줄에서 돌려받을 행과 수량 · 중량을 지정합니다. 판 양에서 이미 반품한 양을 뺀 만큼 반품할 수 있습니다.'}
     filters={<>
@@ -244,9 +271,12 @@ export default function ReturnOriginalPicker({ opened, config, onClose, onApply 
     </>}
     onApply={apply} applyLabel="선택 줄 반영" applyDisabled={!pickedList.length || loading}>
     <table className={pickerClasses.table} style={{ width: `max(100%, ${tableWidth}px)`, minWidth: tableWidth }} aria-label={`${config.orgTitle} 줄`}>
-      <colgroup>{columns.map((column) => <col key={column.key} style={{ width: column.width }} />)}</colgroup>
+      <colgroup>{columns.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: column.width }} />)}</colgroup>
       <thead><tr>
-        {columns.map((column, index) => <th key={column.key} className={index === 0 ? pickerClasses.center : column.right ? pickerClasses.right : undefined}>{column.label}</th>)}
+        {columns.map((column, index) => <th key={column.key} className={index === 0 ? pickerClasses.center : column.right ? pickerClasses.right : undefined}>
+          {column.label}
+          {index > 0 && <span className={codeClasses.columnResizeHandle} onPointerDown={(event) => startResize(event, column)} role="separator" aria-label={`${column.label} 열 너비 조절`} />}
+        </th>)}
       </tr></thead>
       <tbody>
         {lines.map((line) => {

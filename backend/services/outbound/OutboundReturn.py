@@ -107,7 +107,8 @@ def _lines_sql(where_sql: str) -> str:
     return f"""SELECT h.receiptno, h.receptdate, h.customcode, h.customname,
                d.lineno, d.stocksourcetype, d.stocksourceno, d.stocksourceline,
                d.itemcode, d.itemname, d.productname, d.materialname, d.surfacename, d.myrtle,
-               d.thickness, d.width, d.length, d.qty, d.qtyunit, d.weight, d.adjweight, d.unit, d.unitprice,
+               d.thickness, d.width, d.length, d.qty, d.qtyunit, COALESCE((SELECT c.code_name FROM CodeMaster01t c WHERE c.companyid = d.companyid AND c.groupcode = 'QTY' AND c.code = d.qtyunit LIMIT 1), d.qtyunit) AS qtyunit_name,
+               d.weight, d.adjweight, d.unit, d.unitprice,
                d.supplyamt, d.vat, d.unitamt, d.warehousecode, d.warehousecodename,
                s.sourceno IS NULL AS lot_missing,
                COALESCE(r.qty, 0) AS returned_qty, COALESCE(r.weight, 0) AS returned_weight,
@@ -286,7 +287,13 @@ def list_returns(companyid: str, page: int, page_size: int, q: str = "", date_fr
                     ORDER BY h.receptdate DESC, h.receiptno DESC LIMIT %s OFFSET %s)
                 SELECT p.receiptno, p.receptdate, p.customcode, p.customname, p.orgreceiptno, p.manager, p.description,
                        p.created_at, {_user('p.created_by')} AS created_by,
-                       d.line_count, d.first_item, d.total_qty, d.total_weight, d.supply_amount, d.vat_amount, d.total_amount
+                       d.line_count, d.first_item, d.total_qty, d.total_weight, d.supply_amount, d.vat_amount, d.total_amount,
+                       -- 수량단위별 수량 합계 (목록 소계를 '10EA, 2B/D' 로 보이려고)
+                       (SELECT COALESCE(jsonb_object_agg(u.unit, u.qty), '{{}}'::jsonb)
+                          FROM (SELECT COALESCE(qc.code_name, NULLIF(y.qtyunit, ''), 'EA') AS unit, SUM(y.qty) AS qty
+                                  FROM outboundreturn02t y
+                                  LEFT JOIN CodeMaster01t qc ON qc.companyid = y.companyid AND qc.groupcode = 'QTY' AND qc.code = y.qtyunit
+                                 WHERE y.companyid = p.companyid AND y.receiptno = p.receiptno GROUP BY 1) u) AS qty_by_unit
                 FROM page p
                 CROSS JOIN LATERAL (
                     SELECT COUNT(*)::integer AS line_count, (ARRAY_AGG(x.itemname ORDER BY x.lineno))[1] AS first_item,
@@ -317,7 +324,7 @@ def get_return(companyid: str, receiptno: str) -> dict | None:
         header = _row_dict(cursor, row)
         cursor.execute(
             """SELECT x.lineno, x.orglineno, x.stocksourcetype, x.stocksourceno, x.stocksourceline, x.itemcode, x.itemname, x.productname,
-                      x.materialname, x.surfacename, x.myrtle, x.thickness, x.width, x.length, x.qty, x.qtyunit, x.weight,
+                      x.materialname, x.surfacename, x.myrtle, x.thickness, x.width, x.length, x.qty, x.qtyunit, COALESCE((SELECT c.code_name FROM CodeMaster01t c WHERE c.companyid = x.companyid AND c.groupcode = 'QTY' AND c.code = x.qtyunit LIMIT 1), x.qtyunit) AS qtyunit_name, x.weight,
                       x.unit, x.unitprice, x.supplyamt, x.vat, x.unitamt, x.warehousecodename, x.description,
                       i.costamt, i.expamt, i.feeamt, s.qty AS lot_qty, s.weight AS lot_weight
                FROM outboundreturn02t x
@@ -368,11 +375,11 @@ def _reused_text(docs: list[str]) -> str:
 
 
 def _edit_state(cursor, companyid: str, receiptno: str, header: dict) -> dict:
-    """삭제 버튼을 열지: 월마감 · 승인 대기 요청 · 되돌린 재고가 다시 쓰였는지."""
-    lock = None
+    """삭제 버튼을 열지: 월마감 · 승인 대기 요청 · 되돌린 재고가 다시 쓰였는지. edit_lock_label = 화면 배지에 쓰는 짧은 사유."""
+    lock = label = None
     through = month_close_module.closed_through(cursor, companyid)
     if through and header.get("receptdate") and header["receptdate"] <= through:
-        lock = f"{through:%Y-%m}월까지 마감되어 삭제할 수 없습니다."
+        lock, label = f"{through:%Y-%m}월까지 마감되어 삭제할 수 없습니다.", "월마감 · 삭제 불가"
     if not lock:
         cursor.execute(
             """SELECT requestno FROM approval_request01t
@@ -382,7 +389,7 @@ def _edit_state(cursor, companyid: str, receiptno: str, header: dict) -> dict:
         )
         found = cursor.fetchone()
         if found:
-            lock = f"승인 대기 중인 요청({found[0]})이 있어 삭제할 수 없습니다."
+            lock, label = f"승인 대기 중인 요청({found[0]})이 있어 삭제할 수 없습니다.", "삭제 승인 대기"
     if not lock:
         need: dict = {}
         for line in header.get("items") or []:
@@ -394,7 +401,8 @@ def _edit_state(cursor, companyid: str, receiptno: str, header: dict) -> dict:
                         for line in header.get("items") or []]
             docs = _reused_by(cursor, companyid, lot_keys, header.get("receptdate"), header.get("orgreceiptno") or "")
             lock = "되돌린 재고가 다시 매출 · 가공 · 이동되어 삭제할 수 없습니다." + _reused_text(docs)
-    return {"edit_lock": lock}
+            label = "재고 재사용 · 삭제 불가"
+    return {"edit_lock": lock, "edit_lock_label": label}
 
 
 def save_return(companyid: str, companyname: str, payload: dict, actor: str | None = None) -> dict:
@@ -487,6 +495,7 @@ def save_return(companyid: str, companyname: str, payload: dict, actor: str | No
                 if qty > left_qty or weight > left_weight:
                     raise ValueError(f"{label}: 반품할 수 있는 양(수량 {max(left_qty, ZERO):,} · 중량 {max(left_weight, ZERO):,}kg)을 넘었습니다.")
                 rs.ensure_whole_or_part(label, qty, weight, left_qty, left_weight)
+                rs.ensure_weight_within_share(label, qty, weight, left_qty, left_weight)
                 basis = rs.price_basis(units.get(str(org["unit"] or "").strip(), org["unit"]), org["unit"])
                 left_basis, this_basis = (left_qty, qty) if basis == "QTY" else (left_weight, weight)
                 supply = rs.share(rs.dec(org["supplyamt"]) - done_supply, left_basis, this_basis)
@@ -549,6 +558,38 @@ def return_amount(cursor, companyid: str, receiptno: str) -> Decimal:
     cursor.execute("SELECT COALESCE(SUM(supplyamt), 0) FROM outboundreturn02t WHERE companyid = %s AND receiptno = %s",
                    (companyid, receiptno))
     return rs.dec(cursor.fetchone()[0])
+
+
+class ReturnManagerUpdateRequest(BaseModel):
+    manager: str = Field(default="", max_length=100)
+
+
+def update_return_manager(companyid: str, receiptno: str, manager: str, actor: str | None = None) -> int:
+    """저장된 매출반품의 담당자만 바꾼다 (머리 · 줄 · 재고수불 행). 수량 · 금액 · 재고는 그대로. 마감된 달은 막는다."""
+    normalized = (manager or "").strip() or None
+    with _connect() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT receptdate FROM outboundreturn01t WHERE companyid = %s AND receiptno = %s", (companyid, receiptno))
+        row = cursor.fetchone()
+        if not row:
+            raise ValueError("수정할 매출반품을 찾을 수 없습니다.")
+        month_close_module.ensure_open(cursor, companyid, [row[0]], "수정")
+        cursor.execute(
+            """UPDATE outboundreturn01t SET manager = %s, updated_at = CURRENT_TIMESTAMP, updated_by = %s
+               WHERE companyid = %s AND receiptno = %s""",
+            (normalized, actor, companyid, receiptno),
+        )
+        cursor.execute(
+            """UPDATE outboundreturn02t SET manager = %s, updated_at = CURRENT_TIMESTAMP, updated_by = %s
+               WHERE companyid = %s AND receiptno = %s""",
+            (normalized, actor, companyid, receiptno),
+        )
+        updated = cursor.rowcount
+        cursor.execute(
+            """UPDATE Iniop01t SET manager = %s, updated_at = CURRENT_TIMESTAMP, updated_by = COALESCE(%s, updated_by)
+               WHERE companyid = %s AND iniotype = 'IN' AND iniokind = 'SAL_RET' AND receiptno = %s""",
+            (normalized, actor, companyid, receiptno),
+        )
+    return updated
 
 
 def delete_return(companyid: str, receiptno: str, actor: str | None = None) -> int:

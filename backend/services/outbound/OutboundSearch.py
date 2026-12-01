@@ -58,7 +58,7 @@ _ROWS_SQL = """
            d.unitprice, -d.supplyamt, -d.vat, -d.unitamt, NULL::numeric, NULL::varchar,
            d.productname, d.warehousecode, d.warehousecodename, d.surfacename, d.myrtle, d.qtyunit, d.unit,
            COALESCE(NULLIF(BTRIM(h.manager), ''), d.manager),
-           COALESCE(NULLIF(BTRIM(d.description), ''), NULLIF(BTRIM(h.description), ''), '원전표 ' || d.orgreceiptno),
+           COALESCE(NULLIF(BTRIM(d.description), ''), NULLIF(BTRIM(h.description), '')),
            d.created_at, COALESCE(d.updated_at, h.updated_at), d.created_by, COALESCE(d.updated_by, h.updated_by)
     FROM outboundreturn01t AS h
     JOIN outboundreturn02t AS d ON d.companyid = h.companyid AND d.receiptno = h.receiptno
