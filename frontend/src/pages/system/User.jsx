@@ -266,7 +266,10 @@ export default function User() {
     });
   }, [updateDraft]);
 
-  const handleSave = useCallback(async () => {
+  // 결재자 사용중지 경고 (서버 409 APPROVER_DEACTIVATE): 확인하면 confirm_approver_deactivate 로 다시 저장
+  const [deactivateWarning, setDeactivateWarning] = useState(null);
+  const handleSave = useCallback(async (options) => {
+    const confirmDeactivate = options?.confirmDeactivate === true;   // 리본 [저장]은 이벤트를 넘기므로 true 일 때만
     if (isSubmaster && !isNew && readOnlyExisting) {
       notifications.show({ title: '수정할 수 없습니다', message: '고객사 관리자는 고객사 관리자 또는 일반 사용자 계정만 수정할 수 있습니다.', color: 'orange' });
       return;
@@ -294,6 +297,7 @@ export default function User() {
         authority: draft.authority || 'USER',
         useyn: isSubmaster && isNew ? 'Y' : draft.useyn || 'Y',
         password,
+        ...(confirmDeactivate ? { confirm_approver_deactivate: true } : {}),
       };
       const { data } = isNew
         ? await axios.post('/api/company-users', payload, authConfig())
@@ -333,7 +337,12 @@ export default function User() {
       });
       await Promise.all([loadUsers(companyid, data.item.email, true), loadCompanies()]);
     } catch (error) {
-      notifications.show({ title: '저장 실패', message: errorMessage(error, '고객사 계정을 저장하지 못했습니다.'), color: 'red' });
+      const detail = error?.response?.data?.detail;
+      if (error?.response?.status === 409 && detail?.code === 'APPROVER_DEACTIVATE') {
+        setDeactivateWarning(detail);   // 결재자 사용중지 → 확인 창
+      } else {
+        notifications.show({ title: '저장 실패', message: errorMessage(error, '고객사 계정을 저장하지 못했습니다.'), color: 'red' });
+      }
     } finally {
       saveInProgressRef.current = false;
       setSaving(false);
@@ -669,6 +678,13 @@ export default function User() {
       <ConfirmDeleteModal opened={Boolean(deleteTarget)} onClose={() => setDeleteTarget(null)} onConfirm={confirmDelete} loading={deleting}
         title="계정을 삭제할까요?" target={deleteTarget ? `${deleteTarget.username} (${deleteTarget.email})` : ''}
         message="삭제한 계정은 더 이상 로그인할 수 없으며" note="삭제한 계정은 복구할 수 없습니다." />
+      {/* 결재자 사용중지 경고: 결재선 · 대기 중인 결재가 걸린 계정 */}
+      <ConfirmDeleteModal opened={Boolean(deactivateWarning)} onClose={() => setDeactivateWarning(null)} loading={saving}
+        onConfirm={() => { setDeactivateWarning(null); void handleSave({ confirmDeactivate: true }); }}
+        title={deactivateWarning?.blocking?.length ? '사용중지하면 저장 · 신청이 막힙니다' : '결재자를 사용중지할까요?'}
+        target={draft.username ? `${draft.username} (${draft.email})` : ''} confirmLabel="그래도 사용중지" cancelLabel="취소"
+        message={<>{deactivateWarning?.message}{(deactivateWarning?.items || []).map((line) => <span key={line} style={{ display: 'block', marginTop: 6, textAlign: 'left' }}>· {line}</span>)}</>}
+        note="결재선은 결재 › 결재·통제 설정에서 바꿀 수 있습니다." />
     </Box>
   );
 }

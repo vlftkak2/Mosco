@@ -5,7 +5,7 @@
 --  승인 · 반려는 통제 설정에서 체크한 승인자(control_approver01t)만 (본인 요청도 승인 가능).
 --  테이블 3개:
 --    control_policy01t   : 무엇을 승인받을지 (고객사 × 대상, 등록 · 수정 · 삭제별 켜기 + 금액 조건)
---    control_approver01t : 승인자 (고객사 × 직원)
+--    control_line01t     : 결재선 (migrations/0021, 예전 control_approver01t 대체)
 --    approval_request01t : 승인요청 한 건 — 입력 내용 · 예약 재고 · 요청자 · 처리자 · 결과를 한 줄에
 --  등록 · 수정 칸(createdat, updatedat, created_by, updated_by)은 테이블 맨 오른쪽, 시각은 timestamptz (화면은 KST).
 BEGIN;
@@ -28,16 +28,7 @@ CREATE TABLE IF NOT EXISTS control_policy01t (
     PRIMARY KEY (companyid, target)
 );
 
-CREATE TABLE IF NOT EXISTS control_approver01t (
-    companyid   varchar(20) NOT NULL,
-    companyname varchar(100),
-    useremail   varchar(100) NOT NULL,
-    createdat   timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updatedat   timestamptz,
-    created_by  varchar(100),
-    updated_by  varchar(100),
-    PRIMARY KEY (companyid, useremail)
-);
+-- control_approver01t (예전 승인자): 0021 에서 결재선(control_line01t)으로 옮기고 0022 에서 삭제했다 → 여기서 다시 만들지 않는다
 
 CREATE TABLE IF NOT EXISTS approval_request01t (
     companyid      varchar(20) NOT NULL,

@@ -57,10 +57,10 @@ const MENU_SECTIONS = [
   { label: '재고', menuids: ['STOCK_CURRENT', 'STOCK_HISTORY', 'STOCK_INITIAL', 'INOUTMOVE_REGISTER', 'INOUTMOVE_SEARCH'] },
   { label: '자금', menuids: ['RECEIPT_PAYMENT', 'RECEIPT_PAYMENT_SEARCH', 'INSTRUMENT_STATUS', 'CUSTOMER_LEDGER', 'CUSTOMER_BALANCE_DASHBOARD'] },
   { label: '인사', menuids: ['USER_MANAGEMENT', 'PAYROLL', 'PAYROLL_MY'] },
-  { label: '결재', menuids: ['EAPPROVAL', 'EAPPROVAL_FORM'] },
+  { label: '결재', menuids: ['EAPPROVAL', 'EAPPROVAL_FORM', 'CONTROL_MANAGEMENT'] },   // 승인 통제 = 결재·통제 설정 › 결재 · 통제 탭
   { label: '소통', menuids: ['CUSTOMER_SUPPORT'] },
   { label: '설정', menuids: ['DATA_CODE', 'DATA_ITEM', 'DATA_CUSTOMER', 'WORKPLACE_MANAGEMENT', 'MONTH_CLOSING'] },
-  { label: '관리', menuids: ['COMPANY_USER_MANAGEMENT', 'USER_MENU_PERMISSION', 'CONTROL_MANAGEMENT'] },
+  { label: '관리', menuids: ['COMPANY_USER_MANAGEMENT', 'USER_MENU_PERMISSION'] },
   // 모스코 운영 메뉴 (모스코 전용 · 모스코(001) 직원을 고를 때만 보임). 홈의 AI 업무비서처럼 다른 묶음의 모스코 전용 메뉴는 제자리에 두고 '모스코 전용' 표시만
   { label: '모스코 관리', menuids: ['COMPANY_REGISTRATION', 'LICENSE_REVENUE', 'SHARED_STOCK', 'AI_COST'], platform: true },
 ];

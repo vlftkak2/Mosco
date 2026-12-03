@@ -137,11 +137,56 @@ def get_workplace(companyid: str) -> dict | None:
     return item
 
 
+def ensure_unique_businessno(cursor, businessno: str | None, exclude_companyid: str | None = None) -> None:
+    """사업자번호는 한 회사만 쓴다 (숫자만 비교: 하이픈 유무와 관계없이).
+    세금계산서 발급자(볼타)가 사업자번호로 묶이므로, 같은 번호를 두 회사가 쓰면 다른 회사 명의로 발행될 수 있다.
+    같은 번호를 동시에 저장하는 두 요청은 번호별 잠금으로 한 줄로 세운다. 이 트랜잭션 안에서 저장까지 해야 한다."""
+    digits = "".join(ch for ch in str(businessno or "") if ch.isdigit())
+    if not digits:
+        return
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"businessno:{digits}",))
+    cursor.execute(
+        """SELECT companyid FROM company01t
+           WHERE regexp_replace(COALESCE(businessno, ''), '[^0-9]', '', 'g') = %s
+             AND (%s::varchar IS NULL OR companyid <> %s::varchar)
+           LIMIT 1""",
+        (digits, exclude_companyid, exclude_companyid),
+    )
+    if cursor.fetchone():
+        raise ValueError("이미 다른 회사에 등록된 사업자번호입니다. 사업자번호를 확인해 주세요.")
+
+
+def ensure_start_date_change_allowed(cursor, companyid: str, current: date | None, start: date | None) -> None:
+    """시스템 시작일(= 원장 시작일)은 모든 잔액의 기준이므로, 월마감된 달에 영향을 주는 변경을 막는다."""
+    from services.closing import MonthClose as month_close_module
+
+    through = month_close_module.closed_through(cursor, companyid)
+    if through and current != start and (current is None or start is None or min(current, start) <= through):
+        raise ValueError(
+            f"{through:%Y-%m}월까지 월마감되어 그 기간에 영향을 주는 시스템 시작일 변경은 할 수 없습니다. "
+            "월마감을 취소한 뒤 바꿔 주세요."
+        )
+
+
 def update_workplace(companyid: str, data: WorkplaceInput, actor: str | None) -> dict:
     values = data.model_dump()
     keep_blank = {"ceoname", "ownertype", "businessno", "ledgerstartdate"}
     params = [values[key] if key in keep_blank else (values[key] or None) for key in FIELDS]
     with _db.connect() as connection, connection.cursor() as cursor:
+        ensure_unique_businessno(cursor, values.get("businessno"), companyid)
+        # 세금계산서 발급자(볼타)가 등록된 뒤에는 사업자번호를 바꾸지 못한다 (발급자는 등록 때의 사업자번호로 발행한다)
+        cursor.execute(
+            """SELECT regexp_replace(COALESCE(businessno, ''), '[^0-9]', '', 'g'), COALESCE(tax_issuerid, ''), ledgerstartdate
+               FROM company01t WHERE companyid = %s FOR UPDATE""",
+            (companyid,),
+        )
+        current = cursor.fetchone()
+        new_digits = "".join(ch for ch in str(values.get("businessno") or "") if ch.isdigit())
+        if current and current[1] and current[0] != new_digits:
+            raise ValueError("세금계산서 발급자(공동인증서)가 등록되어 있어 사업자번호를 바꿀 수 없습니다. 관리자에게 문의해 주세요.")
+        # 시스템 시작일: 사업장관리 메뉴권한이 있으면 바꿀 수 있다. 월마감된 기간에 영향을 주면 막는다 (바꾸지 않으면 검사하지 않음)
+        if current and current[2] != values["ledgerstartdate"]:
+            ensure_start_date_change_allowed(cursor, companyid, current[2], values["ledgerstartdate"])
         cursor.execute(
             f"UPDATE company01t SET {', '.join(f'{key} = %s' for key in FIELDS)}, updatedat = NOW(), updated_by = %s WHERE companyid = %s",
             params + [actor, companyid],

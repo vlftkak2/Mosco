@@ -40,7 +40,6 @@ const Company = lazy(pageLoaders['/Company']);
 const LicenseRevenue = lazy(pageLoaders['/LicenseRevenue']);
 const Workplace = lazy(pageLoaders['/Workplace']);
 const MonthClose = lazy(pageLoaders['/MonthClose']);
-const ControlManagement = lazy(pageLoaders['/ControlManagement']);
 const EApproval = lazy(pageLoaders['/EApproval']);
 const EApprovalForm = lazy(pageLoaders['/EApprovalForm']);
 const EApprovalFormManage = lazy(pageLoaders['/EApprovalFormManage']);
@@ -66,10 +65,12 @@ const ProcessMap = lazy(pageLoaders['/ProcessMap']);
 
 
 // control: 'inbox' | 'mine' — 결재함 · 내 결재현황은 메뉴 권한이 없어도 통제 승인 · 통제 요청이 있으면 연다 (통제 요약을 받을 때까지 기다림)
-const RequireMenuAccess = ({ menuid, control, children }) => {
+// anyOf: 이 중 하나라도 있으면 연다 (결재·통제 설정 = 양식·결재선(EAPPROVAL_FORM) 또는 통제 설정(CONTROL_MANAGEMENT) 권한 — 탭은 화면이 권한별로 보인다)
+const RequireMenuAccess = ({ menuid, anyOf, control, children }) => {
   const access = useContext(MenuAccessContext);
   if (!access.loaded) return null;
-  if ((access.companyid === '001' && access.authority === 'MASTER') || access.menuids.includes(menuid)) return children;
+  if ((access.companyid === '001' && access.authority === 'MASTER') || access.menuids.includes(menuid)
+      || (anyOf || []).some((id) => access.menuids.includes(id))) return children;
   if (control) {
     if (!access.control?.loaded) return null;
     if (access.control[control]) return children;
@@ -77,14 +78,15 @@ const RequireMenuAccess = ({ menuid, control, children }) => {
   return <Navigate to={access.fallbackPath || '/login'} replace />;
 };
 
-// 예전 주소 /ControlManagement?tab=inbox|mine (북마크 · 알림) → 결재함 › 통제 승인 / 내 결재현황 › 통제 요청
+// 예전 주소 /ControlManagement (북마크 · 내메뉴 · 알림): 통제 설정은 결재 › 결재·통제 설정 › [결재 · 통제] 탭(위쪽 승인 통제 구역)으로 옮겼다
+//  ?tab=inbox|mine → 결재함 › 통제 승인 / 내 결재현황 › 통제 요청
 const ControlManagementRoute = () => {
   const location = useLocation();
   const tab = new URLSearchParams(location.search).get('tab');
   if (tab === 'inbox' || tab === 'mine') {
     return <Navigate to={`${tab === 'inbox' ? '/EApprovalInbox' : '/EApprovalMine'}?kind=control`} state={location.state} replace />;
   }
-  return menuPage('CONTROL_MANAGEMENT', <ControlManagement />);
+  return <Navigate to="/EApprovalForm?tab=control" replace />;
 };
 
 // 로그인하지 않았으면(토큰 없음) 빈 화면 대신 로그인 화면으로 보낸다
@@ -160,9 +162,9 @@ function App() {
           <Route path="/EApprovalDrafts" element={menuPage('EAPPROVAL', <EApproval box="drafts" />)} />
           <Route path="/EApprovalMine" element={<RequireMenuAccess menuid="EAPPROVAL" control="mine"><EApproval box="mine" /></RequireMenuAccess>} />
           <Route path="/EApprovalInbox" element={<RequireMenuAccess menuid="EAPPROVAL" control="inbox"><EApproval box="inbox" /></RequireMenuAccess>} />
-          {/* 결재설정 / 휴가설정: 같은 화면을 탭 묶음별로 (권한은 결재양식관리 하나) */}
+          {/* 결재·통제 설정 / 휴가설정: 같은 화면을 탭 묶음별로 (권한은 결재양식관리 하나) */}
           <Route path="/EApprovalFormManage" element={menuPage('EAPPROVAL_FORM', <EApprovalFormManage />)} />
-          <Route path="/EApprovalForm" element={menuPage('EAPPROVAL_FORM', <EApprovalForm screen="approval" />)} />
+          <Route path="/EApprovalForm" element={<RequireMenuAccess menuid="EAPPROVAL_FORM" anyOf={['CONTROL_MANAGEMENT']}><EApprovalForm screen="approval" /></RequireMenuAccess>} />
           <Route path="/LeaveSetting" element={menuPage('EAPPROVAL_FORM', <EApprovalForm screen="leave" />)} />
           <Route path="/LeaveStatus" element={menuPage('EAPPROVAL', <LeaveStatus />)} />
           <Route path="/PayrollEntry" element={menuPage('PAYROLL', <PayrollEntry />)} />

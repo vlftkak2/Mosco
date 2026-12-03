@@ -115,7 +115,7 @@ def update_customer(
     result = customer_module.CustomerModify(
         data,
         actor=user.get("email"),
-        update_opening_balances=True,   # 기초잔액 · 여신한도도 거래처등록 권한으로 수정 (막으려면 통제관리 › 거래처 수정 승인)
+        update_opening_balances=True,   # 기초잔액 · 여신한도도 거래처등록 권한으로 수정 (막으려면 결재·통제 설정 › 결재 · 통제 › 승인 통제 › 거래처 수정 승인)
     )
     
     # 실패: 사유를 그대로 보여 준다 (401 은 로그인 만료로 오해되므로 400)
@@ -203,6 +203,8 @@ def apply_opening_balances(data: OpeningBalanceApplyRequest, user: dict = Depend
     if not data.dry_run:
         try:   # 승인 대기 중인 거래처 수정 요청이 있으면 반영하지 않는다 (승인 때 덮어쓰기 방지)
             approval_module.assert_no_pending(user, "CUSTOMER", [row.customercode for row in data.rows])
+            # 거래처 '수정' 통제가 켜져 있으면 일괄반영은 승인을 우회하므로 막는다 (개별 수정은 승인요청으로)
+            approval_module.ensure_bulk_allowed(user, "CUSTOMER", "UPDATE", "기초잔액 일괄반영")
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
     try:

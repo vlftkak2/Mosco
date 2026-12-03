@@ -68,8 +68,8 @@ const weightShareOf = (line, qty) => {
 
 const LIST_COLUMNS = [
   ['receptdate', '반품일자', 100], ['receiptno', '반품번호', 150], ['customname', '거래처', 130], ['orgreceiptno', '원전표', 155],
-  ['first_item', '품명', 150], ['total_qty', '수량', 70], ['total_weight', '중량', 90], ['supply_amount', '공급가', 105],
-  ['vat_amount', '부가세', 90], ['total_amount', '합계금액', 110], ['description', '반품 사유', 180], ['created_by', '등록자', 80],
+  ['first_item', '품명', 150], ['total_qty', '수량', 70], ['total_weight', '중량', 90], ['supply_amount', '공급가', 125],
+  ['vat_amount', '부가세', 115], ['total_amount', '합계금액', 125], ['created_by', '등록자', 80],
   ['created_at', '등록일시', 130],
 ];
 
@@ -491,7 +491,6 @@ export default function ReturnRegisterPage({ kind }) {
                 <Table.Td ta="right">{formatAmount(row.supply_amount)}</Table.Td>
                 <Table.Td ta="right">{formatAmount(row.vat_amount)}</Table.Td>
                 <Table.Td ta="right" className={classes.receiptFinderAmount}>{formatAmount(row.total_amount)}</Table.Td>
-                <Table.Td title={row.description || ''}>{row.description}</Table.Td>
                 <Table.Td title={row.created_by || ''}>{row.created_by}</Table.Td>
                 <Table.Td>{dateTimeText(row.created_at)}</Table.Td>
               </Table.Tr>

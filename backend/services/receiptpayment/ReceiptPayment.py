@@ -478,8 +478,29 @@ def list_held_instruments(companyid: str, page: int = 1, page_size: int = 50, ma
     return {"items": items, "total": total, "total_amount": total_amount, "page": page, "page_size": page_size}
 
 
-def _restore_used_instruments(cursor, companyid: str, receiptno: str, actor: str | None):
-    """Give back (to '보관') every receipt instrument used by this payment document's lines."""
+def _restore_used_instruments(cursor, companyid: str, receiptno: str, actor: str | None, action: str = "삭제"):
+    """Give back (to '보관') every receipt instrument used by this payment document's lines.
+
+    동시성: 원래 수금 어음 행을 먼저 잠근다 (결제 · 할인 · 부도 처리(process_instruments)와 같은 순서:
+    원래 어음 → 지급 행). 처리가 진행 중이면 끝날 때까지 기다린 뒤 최신 상태를 본다.
+    그사이 결제 · 할인 · 부도된 어음이 있으면 되돌리지 않고 거부한다 — 예전에는 상태를 보지 않고 '보관'으로
+    덮어써서, 부도와 지급전표 삭제가 동시에 일어나면 부도가 사라졌다 (부도일만 남고 원장 부도 줄 누락)."""
+    cursor.execute(
+        """SELECT r.receiptno, r.lineno, r.instrumentstatus, r.processdate
+           FROM ReceiptPayment02t r
+           JOIN ReceiptPayment02t p
+             ON p.companyid = r.companyid AND p.source_receiptno = r.receiptno AND p.source_lineno = r.lineno
+           WHERE p.companyid = %s AND p.receiptno = %s AND p.source_receiptno IS NOT NULL
+           ORDER BY r.receiptno, r.lineno
+           FOR UPDATE OF r""",
+        (companyid, receiptno),
+    )
+    processed = [row for row in cursor.fetchall()
+                 if row[3] is not None or str(row[2] or "").upper() in PROCESSED_STATUSES]
+    if processed:
+        sources = ", ".join(f"{row[0]}-{row[1]}" for row in processed[:5])
+        raise ValueError(f"이 지급에 사용한 증권이 결제·할인·부도 처리되어 {action}할 수 없습니다. "
+                         f"(원본 수금 전표 {sources}) 먼저 원본 수금 전표에서 처리취소를 해 주세요.")
     cursor.execute(
         """UPDATE ReceiptPayment02t r
            SET instrumentstatus = 'HELD', updated_at = CURRENT_TIMESTAMP, updated_by = COALESCE(%s, r.updated_by)
@@ -819,7 +840,7 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
             # Details are re-inserted on edit: keep the original creator, record the editor as modifier.
             detail_created_by, detail_updated_by = updated[1] or None, actor or None
             # instruments this payment used go back to '보관' first; the current selection is applied again below
-            _restore_used_instruments(cursor, companyid, receiptno, actor)
+            _restore_used_instruments(cursor, companyid, receiptno, actor, "수정")
             cursor.execute("DELETE FROM ReceiptPayment02t WHERE companyid = %s AND receiptno = %s", (companyid, receiptno))
 
         used_keys = _apply_source_instruments(cursor, companyid, receiptno, payload["transactiontype"], items)
@@ -880,7 +901,7 @@ def delete_document(companyid: str, receiptno: str, actor: str | None = None) ->
             return False
         month_close_module.ensure_open(cursor, companyid, [found[0]], "삭제")
         _block_if_instruments_used(cursor, companyid, receiptno, "삭제")
-        _restore_used_instruments(cursor, companyid, receiptno, actor)
+        _restore_used_instruments(cursor, companyid, receiptno, actor, "삭제")
         cursor.execute(
             "DELETE FROM ReceiptPayment01t WHERE companyid = %s AND receiptno = %s RETURNING receiptno",
             (companyid, receiptno),

@@ -25,6 +25,8 @@ def update_workplace(data: workplace_module.WorkplaceInput, user: dict = Depends
         item = workplace_module.update_workplace(user["companyid"], data, actor=user.get("email"))
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     return {"success": True, "item": item}
 
 

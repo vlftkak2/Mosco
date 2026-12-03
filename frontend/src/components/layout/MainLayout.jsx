@@ -205,7 +205,8 @@ const mockdata = [
       ] },
       { label: '결재 관리', links: [
         { label: '양식관리', link: '/EApprovalFormManage', MenuID: 'EAPPROVAL_FORM_MANAGE', access: 'EAPPROVAL_FORM' },
-        { label: '결재설정', link: '/EApprovalForm', MenuID: 'EAPPROVAL_FORM' },
+        // 결재·통제 설정: 양식 결재선 + 통제 설정(통제관리 권한) — 둘 중 하나만 있어도 보인다 (탭은 화면이 권한별로)
+        { label: '결재·통제 설정', link: '/EApprovalForm', MenuID: 'EAPPROVAL_FORM', anyOf: ['EAPPROVAL_FORM', 'CONTROL_MANAGEMENT'] },
       ] },
     ],
   },
@@ -240,9 +241,8 @@ const mockdata = [
         { label: '고객사등록', link: '/Company', MenuID: 'COMPANY_REGISTRATION' },
         { label: '계정관리', link: '/User', MenuID: 'COMPANY_USER_MANAGEMENT' },
       ] },
-      { label: '권한·통제', links: [
+      { label: '권한', links: [
         { label: '메뉴별 권한', link: '/UserMenu', MenuID: 'USER_MENU_PERMISSION' },
-        { label: '통제관리', link: '/ControlManagement', MenuID: 'CONTROL_MANAGEMENT' },
       ] },
       { label: '서비스 모니터링', links: [
         { label: '라이선스 현황', link: '/LicenseRevenue', MenuID: 'LICENSE_REVENUE' },
@@ -732,6 +732,7 @@ const canSeeMenu = (link) => {
   // AI 업무비서: 지금은 모스코(001) 직원 중 권한이 있는 사람만 (대화창과 같은 조건)
   if (link.MenuID === 'AI_ASSISTANT') return canUseAssistant;
   if (isPlatformMaster) return true;
+  if (link.anyOf) return link.anyOf.some((id) => myPermissions.includes(id));
   const required = link.access || link.MenuID;   // access: 다른 메뉴의 권한을 그대로 쓰는 화면 (예: 내 휴가현황 = 전자결재)
   return !required || myPermissions.includes(required);
 };

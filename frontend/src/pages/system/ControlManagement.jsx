@@ -1,22 +1,19 @@
-// 통제관리 (어드민 › 통제관리) — backend/services/control/Approval.py
+// 승인 통제 화면 조각 (통제 설정 · 요청 목록/상세) — backend/services/control/Approval.py
 // 담당자가 거래처 · 매입 · 매출 · 수금/지급을 등록 · 수정 · 삭제하면 승인요청으로 보관되고, 승인자가 승인해야 반영된다.
-//  메뉴권한 '통제관리' = 이 화면(통제 설정)에 들어와 설정을 바꾸는 권한, 승인 · 반려는 통제 설정에서 체크한 승인자만 (본인 요청도 승인 가능)
-//  통제 설정: 대상 × 등록 · 수정 · 삭제별 켜기 + 금액 조건(켜짐 AND 금액 이상), 승인자 체크, 저장은 위 리본
+//  통제 설정(SettingsTab): 결재 › 결재·통제 설정 › [결재 · 통제] 탭 위쪽 승인 통제 (메뉴권한 '승인 통제') — 대상 × 등록 · 수정 · 삭제 켜기 + 금액 조건,
+//    여신 통제, 대상별 결재선(1차 → 2차 …). 저장은 위 리본
 //  요청 목록 · 상세(RequestsTab)는 결재 메뉴에서 쓴다 (pages/eapproval/EApproval.jsx)
 //   결재함 › 통제 승인  : 대기 건을 보고 승인 / 반려(사유), 상태를 '전체'로 바꾸면 처리 기록 전체
 //   내 결재현황 › 통제 요청: 모든 직원 — 내가 요청한 건의 결과, 대기 건 취소 (헤더 알림을 누르면 열림)
 // 표는 모두 머리글 오른쪽 끝을 끌어 칸 너비를 바꿀 수 있다.
 import { memo, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import axios from 'axios';
-import { Box, Group, Loader, NumberInput, Pagination, Paper, Popover, Select, Switch, Text, TextInput, Textarea } from '@mantine/core';
+import { Group, Loader, NumberInput, Pagination, Paper, Popover, Select, Switch, Text, TextInput, Textarea } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import ErpDateInput from '../../components/common/ErpDateInput';
 import { ColumnResizeHandle, pickerClasses, useResizableColumns } from '../../components/common/PickerModal';
-import useErpPageRibbon from '../../components/common/useErpPageRibbon';
 import usePageReactivated from '../../components/common/usePageReactivated';
 import sharedClasses from '../../styles/pages/ManagementShared.module.css';
-import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
-import classes from '../../styles/pages/InboundRegister.module.css';
 import own from '../../styles/pages/ControlManagement.module.css';
 import ea from '../../styles/pages/EApproval.module.css';
 import StampGrid from '../eapproval/StampGrid';
@@ -626,13 +623,29 @@ function RuleCell({ policy, action, label, onChange }) {
   </div>;
 }
 
-function SettingsTab({ reloadKey, saveRef }) {
+// 저장할 내용 (바뀌었는지 비교 · 저장 요청에 같이 씀)
+const settingsBody = (settings) => ({
+  policies: settings.policies.map((policy) => ({
+    target: policy.target,
+    on_create: policy.on_create, create_min: policy.create_min || null,
+    on_update: policy.on_update, update_min: policy.update_min || null,
+    on_delete: policy.on_delete, delete_min: policy.delete_min || null,
+  })),
+  lines: Object.fromEntries(settings.policies.map((policy) => [policy.target, (policy.line || []).map((member) => member.email)])),
+  credit_on: Boolean(settings.credit?.on),
+});
+
+// onDirty(bool): 마지막으로 읽거나 저장한 뒤 바뀌었는지 (결재·통제 설정 화면이 바뀐 구역만 저장하려고 씀)
+// bare: 테두리 판 없이 구역만 (결재·통제 설정이 전자결재 양식 구역과 한 판에 올린다)
+function SettingsTab({ reloadKey, saveRef, onDirty, bare = false }) {
   const [settings, setSettings] = useState(null);
+  const [savedKey, setSavedKey] = useState('');
   const [saving, setSaving] = useState(false);
   const load = useCallback(async () => {
     try {
       const { data } = await axios.get('/api/control/settings', authConfig());
       setSettings(data);
+      setSavedKey(JSON.stringify(settingsBody(data)));
     } catch (error) {
       notifications.show({ title: '설정 조회 실패', message: errorText(error), color: 'red' });
     }
@@ -647,33 +660,28 @@ function SettingsTab({ reloadKey, saveRef }) {
     const missing = settings.policies.filter((policy) => (policy.on_create || policy.on_update || policy.on_delete) && !activeLine(policy)).map((policy) => policy.label);
     if (settings.credit?.on && !activeLine(settings.policies.find((policy) => policy.target === 'OUTBOUND'))) missing.push('여신 통제(매출등록 결재선)');
     if (missing.length) {
-      notifications.show({ title: '결재선 미지정', message: `결재선 지정 필요: ${missing.join(', ')}`, color: 'red' });
+      notifications.show({ title: '승인 통제: 결재선 미지정', message: `결재선 지정 필요: ${missing.join(', ')}`, color: 'red' });
       return;
     }
     const inactive = settings.policies.flatMap((policy) => (policy.line || []).filter((member) => member.active === false).map((member) => `${policy.label} ${member.name}`));
     if (inactive.length) {
-      notifications.show({ title: '사용중지 직원', message: `결재선에서 빼 주세요: ${inactive.join(', ')}`, color: 'red' });
+      notifications.show({ title: '승인 통제: 사용중지 직원', message: `결재선에서 빼 주세요: ${inactive.join(', ')}`, color: 'red' });
       return;
     }
     setSaving(true);
     try {
-      const { data } = await axios.put('/api/control/settings', {
-        policies: settings.policies.map((policy) => ({
-          target: policy.target,
-          on_create: policy.on_create, create_min: policy.create_min || null,
-          on_update: policy.on_update, update_min: policy.update_min || null,
-          on_delete: policy.on_delete, delete_min: policy.delete_min || null,
-        })),
-        lines: Object.fromEntries(settings.policies.map((policy) => [policy.target, (policy.line || []).map((member) => member.email)])),
-        credit_on: Boolean(settings.credit?.on),
-      }, authConfig());
+      const { data } = await axios.put('/api/control/settings', settingsBody(settings), authConfig());
       setSettings(data);
+      setSavedKey(JSON.stringify(settingsBody(data)));
       window.dispatchEvent(new Event('approval-changed'));
-      notifications.show({ title: '저장 완료', message: '통제 설정을 저장했습니다.', color: 'teal' });
+      notifications.show({ title: '승인 통제 저장 완료', message: '통제 설정 · 결재선을 저장했습니다.', color: 'teal' });
     } catch (error) {
-      notifications.show({ title: '저장 실패', message: errorText(error), color: 'red' });
+      notifications.show({ title: '승인 통제 저장 실패', message: errorText(error), color: 'red', autoClose: 9000 });
     } finally { setSaving(false); }
   }, [settings, saving]);
+  const dirty = Boolean(settings) && JSON.stringify(settingsBody(settings)) !== savedKey;
+  const reportDirty = useEffectEvent((value) => onDirty?.(value));
+  useEffect(() => { reportDirty(dirty); }, [dirty]);
   // 위 리본의 [저장] 이 이 화면의 저장을 부른다
   useEffect(() => { saveRef.current = save; return () => { saveRef.current = null; }; }, [save, saveRef]);
 
@@ -690,9 +698,10 @@ function SettingsTab({ reloadKey, saveRef }) {
     if (user) setLine(policy.target, [...(policy.line || []), { email: user.email, name: user.username, team: user.team, position: user.position, active: true }]);
   };
 
-  return <Paper className={`${sharedClasses.panel} ${own.sheet}`} withBorder>
+  const content = <>
     <section className={own.block}>
-      <div className={own.blockHead}><h3>승인 대상</h3></div>
+      <div className={own.blockHead}><h3>승인 통제</h3><span>대상별 등록 · 수정 · 삭제 · 금액 조건 · 결재선, 여신 통제</span>
+        {dirty && <span style={{ color: '#e0434b', fontWeight: 700 }}>변경됨</span>}</div>
       {/* 한 장의 표: 대상 × 등록 · 수정 · 삭제 + 여신 통제 (켜진 칸만 빨간 스위치, 금액 조건은 글자를 눌러 바꿈) */}
       <table className={own.ruleTable}>
         <colgroup><col style={{ width: 130 }} /><col style={{ width: 160 }} /><col style={{ width: 160 }} /><col style={{ width: 160 }} /><col /></colgroup>
@@ -739,8 +748,8 @@ function SettingsTab({ reloadKey, saveRef }) {
         </tbody>
       </table>
     </section>
-
-  </Paper>;
+  </>;
+  return bare ? content : <Paper className={`${sharedClasses.panel} ${own.sheet}`} withBorder>{content}</Paper>;
 }
 
 // 통제 요청 목록 · 상세는 결재 메뉴에서 쓴다: 결재함 › 통제 승인 (scope="inbox"), 내 결재현황 › 통제 요청 (scope="mine")
@@ -751,27 +760,6 @@ export const CONTROL_SUMMARY_CACHE_KEY = CONTROL_SUMMARY_KEY;
 export const loadControlSummary = () => loadMaster(CONTROL_SUMMARY_KEY, async () => (await axios.get('/api/control/summary', authConfig())).data);
 export const peekControlSummary = () => peekMaster(CONTROL_SUMMARY_KEY) || null;
 
-// 통제관리 화면 = 통제 설정 (메뉴권한 '통제관리'). 승인 · 반려는 결재함, 내가 올린 요청은 내 결재현황에서 본다.
-export default function ControlManagement() {
-  const [reloadKey, setReloadKey] = useState(0);
-  const saveRef = useRef(null);
-  useErpPageRibbon({
-    onSearch: () => setReloadKey((value) => value + 1),
-    onSave: () => saveRef.current?.(),
-  });
-
-  return (
-    <Box className={`${sharedClasses.pageShell} ${classes.page} ${simpleTheme.simple} ${own.page}`}>
-      <Box component="nav" aria-label="현재 위치" className={classes.pageBreadcrumb}>
-        <Group className={classes.breadcrumbTrail} gap={7}>
-          <Text component="span" className={classes.breadcrumbParent}>관리</Text>
-          <Text component="span" className={classes.breadcrumbChevron}>›</Text>
-          <Text component="span" className={classes.breadcrumbCurrent}>통제관리</Text>
-        </Group>
-      </Box>
-      <div className={own.body}>
-        <SettingsTab reloadKey={reloadKey} saveRef={saveRef} />
-      </div>
-    </Box>
-  );
-}
+// 통제 설정(대상 · 금액 조건 · 여신 · 결재선)은 결재 › 결재·통제 설정 › [결재 · 통제] 탭 위쪽 승인 통제 구역에서 쓴다 (pages/eapproval/EApprovalForm.jsx).
+//  메뉴 하나에서 전자결재 결재선과 통제 결재선을 같이 관리하기 위해 옮겼다. 권한은 그대로 '통제관리'(CONTROL_MANAGEMENT).
+export { SettingsTab as ControlSettingsTab };

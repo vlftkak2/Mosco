@@ -65,12 +65,15 @@ REQUEST_RESERVE_USD = max(
     float(os.getenv("AI_ORDER_REQUEST_RESERVE_USD", "0.50")),
 )
 REQUEST_TIMEOUT_SECONDS = max(10.0, float(os.getenv("AI_ORDER_REQUEST_TIMEOUT_SECONDS", "90")))
-MAX_CONCURRENT_REQUESTS_PER_WORKER = max(1, int(os.getenv("AI_ORDER_MAX_CONCURRENT_REQUESTS_PER_WORKER", "4")))
-_ANALYSIS_SEMAPHORE = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS_PER_WORKER)
+# 이 서버 프로세스가 동시에 '실제로 분석하는' 건수 (PDF 변환 · OpenAI 호출 메모리 보호).
+# 대기 중인 요청은 이 칸을 차지하지 않는다 → 한 사람이 여러 장을 올려도 다른 회사가 막히지 않는다.
+MAX_CONCURRENT_REQUESTS_PER_WORKER = max(1, int(os.getenv("AI_ORDER_MAX_CONCURRENT_REQUESTS_PER_WORKER", "10")))
+_local_active = 0   # 이벤트 루프 안에서만 바꾼다 (await 없이 확인 · 증감 → 경합 없음)
 MAX_CONCURRENT_PER_USER = max(1, int(os.getenv("AI_ORDER_MAX_CONCURRENT_PER_USER", "2")))
 MAX_CONCURRENT_PER_COMPANY = max(MAX_CONCURRENT_PER_USER, int(os.getenv("AI_ORDER_MAX_CONCURRENT_PER_COMPANY", "8")))
 MAX_CONCURRENT_GLOBAL = max(MAX_CONCURRENT_PER_COMPANY, int(os.getenv("AI_ORDER_MAX_CONCURRENT_GLOBAL", "20")))
-MAX_QUEUE_WAIT_SECONDS = max(30, int(os.getenv("AI_ORDER_MAX_QUEUE_WAIT_SECONDS", "900")))
+# 대기 최대 시간: 대기 + 분석(최대 90초) + 전후 처리가 nginx 제한(900초) 안에 끝나도록 780초
+MAX_QUEUE_WAIT_SECONDS = max(30, int(os.getenv("AI_ORDER_MAX_QUEUE_WAIT_SECONDS", "780")))
 
 
 def check_user_access(companyid: str, email: str, menuid: str = "AI_ORDER_RECOGNITION") -> bool:
@@ -428,9 +431,11 @@ def _claim_analysis_slot(request_hash: str) -> bool:
                 stale_before = datetime.now(SEOUL) - timedelta(
                     seconds=max(180, REQUEST_TIMEOUT_SECONDS * 2)
                 )
+                # 멈춘 것으로 볼지는 '분석 시작 시각'으로 판단한다 (접수 시각으로 보면 오래 기다리다 방금 시작한 분석까지 정리된다).
+                # started_at 이 없는 이전 기록은 접수 시각으로 판단한다.
                 cursor.execute(
                     "UPDATE aiorderusage01t SET status = 'failed', reserved_usd = %s "
-                    "WHERE status = 'processing' AND created_at < %s",
+                    "WHERE status = 'processing' AND COALESCE(started_at, created_at) < %s",
                     (REQUEST_RESERVE_USD, stale_before),
                 )
 
@@ -457,24 +462,62 @@ def _claim_analysis_slot(request_hash: str) -> bool:
                     return False
 
                 cursor.execute(
-                    "UPDATE aiorderusage01t SET status = 'processing' "
+                    "UPDATE aiorderusage01t SET status = 'processing', started_at = %s "
                     "WHERE request_hash = %s AND status = 'queued'",
-                    (request_hash,),
+                    (datetime.now(SEOUL), request_hash),
                 )
                 return cursor.rowcount == 1
     finally:
         db.close()
 
 
-async def _wait_for_analysis_slot(request_hash: str) -> None:
-    deadline = asyncio.get_running_loop().time() + MAX_QUEUE_WAIT_SECONDS
+class _LocalSlot:
+    """이 프로세스의 분석 칸 1개. 실제 분석을 시작할 때만 잡고, 끝나면(성공 · 실패 · 오류 모두) 반드시 반납한다."""
+
+    __slots__ = ("held",)
+
+    def __init__(self) -> None:
+        self.held = False
+
+    def try_take(self) -> bool:
+        global _local_active
+        if self.held:
+            return True
+        if _local_active >= MAX_CONCURRENT_REQUESTS_PER_WORKER:
+            return False
+        _local_active += 1
+        self.held = True
+        return True
+
+    def release(self) -> None:
+        global _local_active
+        if self.held:
+            self.held = False
+            _local_active -= 1
+
+
+async def _wait_for_analysis_slot(request_hash: str, slot: _LocalSlot) -> None:
+    """빈 칸이 생길 때까지 기다린다. 대기하는 동안은 이 프로세스의 분석 칸을 차지하지 않는다.
+
+    순서: ① 이 프로세스에 빈 칸이 있으면 잠깐 잡고 ② DB 한도(사용자 · 회사 · 전체) 확인
+          ③ 통과하면 칸을 쥔 채 분석 시작, 못 하면 칸을 바로 돌려주고 잠시 뒤 다시 시도.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + MAX_QUEUE_WAIT_SECONDS
     # Each claim attempt takes a global advisory lock, so back off (0.5s → 3s)
     # instead of hammering the database while waiting for a free slot.
     delay = 0.5
-    while asyncio.get_running_loop().time() < deadline:
-        if await asyncio.to_thread(_claim_analysis_slot, request_hash):
-            return
-        remaining = deadline - asyncio.get_running_loop().time()
+    while loop.time() < deadline:
+        if slot.try_take():
+            try:
+                claimed = await asyncio.to_thread(_claim_analysis_slot, request_hash)
+            except BaseException:
+                slot.release()
+                raise
+            if claimed:
+                return
+            slot.release()
+        remaining = deadline - loop.time()
         if remaining <= 0:
             break
         await asyncio.sleep(min(delay, remaining))
@@ -1176,13 +1219,17 @@ async def analyze_order_document(
     *, companyid: str, companyname: str, username: str, user_email: str, idempotency_key: str,
     filename: str, extension: str, data: bytes, mime_type: str,
 ) -> dict[str, Any]:
-    # Process-local back pressure; a shared deployment-wide limit needs a shared store.
-    async with _ANALYSIS_SEMAPHORE:
+    # 이 프로세스의 분석 칸은 DB 한도를 통과해 실제 분석을 시작할 때만 잡는다 (_wait_for_analysis_slot).
+    # 같은 파일의 이전 결과를 돌려주는 경우 · 대기 중에는 칸을 쓰지 않는다. 어떤 경우든 끝나면 반납.
+    slot = _LocalSlot()
+    try:
         return await _analyze_order_document(
             companyid=companyid, companyname=companyname, username=username, user_email=user_email,
             idempotency_key=idempotency_key, filename=filename,
-            extension=extension, data=data, mime_type=mime_type,
+            extension=extension, data=data, mime_type=mime_type, slot=slot,
         )
+    finally:
+        slot.release()
 
 
 async def find_cached_order_analysis(*, companyid: str, user_email: str, data: bytes) -> dict[str, Any]:
@@ -1221,7 +1268,7 @@ async def find_cached_order_analysis(*, companyid: str, user_email: str, data: b
 
 async def _analyze_order_document(
     *, companyid: str, companyname: str, username: str, user_email: str, idempotency_key: str,
-    filename: str, extension: str, data: bytes, mime_type: str,
+    filename: str, extension: str, data: bytes, mime_type: str, slot: _LocalSlot,
 ) -> dict[str, Any]:
     file_sha256 = hashlib.sha256(data).hexdigest()
     try:
@@ -1263,7 +1310,7 @@ async def _analyze_order_document(
     request_hash = request["request_hash"]
 
     try:
-        await _wait_for_analysis_slot(request_hash)
+        await _wait_for_analysis_slot(request_hash, slot)
     except AIOrderError:
         await asyncio.to_thread(_record_usage, request_hash, None, False)
         raise

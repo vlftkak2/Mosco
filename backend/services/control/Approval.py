@@ -1,4 +1,4 @@
-"""승인 통제 (어드민 › 통제관리).
+"""승인 통제 (설정: 결재 › 결재·통제 설정 › 결재 · 통제 › 승인 통제 · 결재: 결재함 › 통제 승인).
 
 담당자가 거래처 · 매입 · 매출 · 수금/지급을 등록 · 수정 · 삭제할 때, 그 대상 · 동작이 통제로 켜져 있고 금액 기준을 넘으면
 바로 저장하지 않고 승인요청(approval_request01t)으로 보관한다. 승인자가 승인하면 보관한 입력 내용을
@@ -10,7 +10,7 @@
   - 결재선 (전자결재와 같은 방식): control_line01t = 대상별 1차 → 2차 … 결재자 (등록 · 수정 · 삭제 공통, 여신 초과는 매출 결재선)
       · 요청 때 결재선을 요청(steps)에 복사한다 → 결재선을 나중에 바꿔도 진행 중인 요청은 그대로
       · 요청자 본인 단계는 빠진다. 빼고 나서 남는 단계가 없으면(본인만 있는 결재선) 바로 저장
-      · 사용중지된 결재자는 빠진다. 사용 중인 결재자가 한 명도 없으면 통제 없이 바로 저장 (예전 '승인자 없음'과 같음)
+      · 결재선에 사용중지된 결재자가 있으면 저장을 막는다 (전자결재와 같음 · 건너뛰지 않음). 결재선이 아예 없으면 통제 없이 바로 저장
       · 지금 단계 결재자만 승인 · 반려. 중간 단계 승인은 다음 단계로 넘기고, 마지막 단계 승인 때 실제 저장
       · 어느 단계든 반려하면 끝. 요청 취소는 아무도 결재하기 전에만 (전자결재 회수와 같음)
   - 매출 요청의 재고: 요청 한 건의 reservations 에 예약 → 재고 선택 창에서 다른 사람이 못 고름 (대기 중일 때만)
@@ -121,14 +121,22 @@ def _active_users(cursor, companyid: str, emails) -> set:
 
 
 def _request_steps(cursor, companyid: str, target: str, reasons: list, requester: str | None) -> list[dict] | None:
-    """요청에 복사할 결재선. 대상 결재선(비었으면 여신 초과는 매출 결재선)에서 사용중지 · 요청자 본인을 뺀다.
-    None = 남는 단계가 없음 → 바로 저장: 결재선에 사용 중인 결재자가 없거나(통제 없이 저장), 본인만 있는 결재선."""
+    """요청에 복사할 결재선. 대상 결재선(비었으면 여신 초과는 매출 결재선)에서 요청자 본인 단계를 뺀다.
+    None = 바로 저장: 결재선이 아예 없거나(통제 없이 저장), 본인만 있는 결재선.
+    결재선에 사용중지된 결재자가 있으면 건너뛰지 않고 저장을 막는다 (전자결재 신청과 같은 규칙 — 결재선을 고칠 때까지)."""
     line = _line(cursor, companyid, target)
     if not line and "CREDIT" in reasons and target != "OUTBOUND":
         line = _line(cursor, companyid, "OUTBOUND")
-    active = _active_users(cursor, companyid, line) if line else set()
-    # 사용 중인 결재자만 · 요청자 본인 단계는 뺀다. 남는 단계가 없으면 통제 없이 바로 저장
-    line = [email for email in line if email in active and email != requester]
+    if not line:
+        return None
+    active = _active_users(cursor, companyid, line)
+    inactive = [email for email in line if email not in active]
+    if inactive:
+        cursor.execute("SELECT email, username FROM user01t WHERE companyid = %s AND email = ANY(%s)", (companyid, inactive))
+        names = dict(cursor.fetchall())
+        raise ValueError(f"{TARGET_LABEL.get(target, target)} 결재선의 {', '.join(names.get(e) or e for e in inactive)}이(가) 사용할 수 없는 계정입니다. "
+                         "결재·통제 설정에서 결재선을 고쳐 주세요.")
+    line = [email for email in line if email != requester]
     if not line:
         return None
     return [{"step": index, "approver": email, "status": "WAIT", "acted_at": None, "acted_by": None, "comment": None}
@@ -375,10 +383,8 @@ def _sales_credit_amount(cursor, companyid: str, receiptno: str, price_changes: 
     return goods + _num(cursor.fetchone()[0])
 
 
-def _credit_check(cursor, companyid: str, op: str, data: dict, ref_no: str | None) -> dict | None:
-    """여신 한도 확인. 한도가 없는 거래처면 None. 결과: 한도 · 미수 잔액 · 대기 중 매출요청 · 이번 매출 · 합계 · 초과액."""
-    from services.receiptpayment import CustomerLedger as ledger_module
-
+def _credit_customer(cursor, companyid: str, op: str, data: dict, ref_no: str | None) -> str:
+    """여신을 볼 거래처 코드 (매출 저장: 입력한 거래처, 단가 수정: 그 매출전표, 매출반품 삭제: 그 반품전표)."""
     item = data.get("item") or {}
     code = ""
     if op == "save":
@@ -396,10 +402,24 @@ def _credit_check(cursor, companyid: str, op: str, data: dict, ref_no: str | Non
         cursor.execute(f"SELECT customcode FROM {table} WHERE companyid = %s AND receiptno = %s", (companyid, ref_no))
         row = cursor.fetchone()
         code = str((row and row[0]) or "").strip()
+    return code
+
+
+def _lock_credit(cursor, companyid: str, code: str) -> None:
+    """거래처 여신 잠금 (트랜잭션 끝까지). 여신 확인(intercept)과 승인 실행이 같은 키를 잡는다."""
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"credit:{companyid}:{code}",))
+
+
+def _credit_check(cursor, companyid: str, op: str, data: dict, ref_no: str | None) -> dict | None:
+    """여신 한도 확인. 한도가 없는 거래처면 None. 결과: 한도 · 미수 잔액 · 대기 중 매출요청 · 이번 매출 · 합계 · 초과액."""
+    from services.receiptpayment import CustomerLedger as ledger_module
+
+    item = data.get("item") or {}
+    code = _credit_customer(cursor, companyid, op, data, ref_no)
     if not code:
         return None
     # 같은 거래처의 매출 저장 · 요청을 한 줄로 세운다 (확인과 저장이 같은 트랜잭션이라 동시에 한도를 넘지 못함)
-    cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"credit:{companyid}:{code}",))
+    _lock_credit(cursor, companyid, code)
     cursor.execute("SELECT customername, creditlimit FROM customer01t WHERE companyid = %s AND customercode = %s", (companyid, code))
     row = cursor.fetchone()
     limit = _num(row[1]) if row and row[1] is not None else ZERO
@@ -881,6 +901,21 @@ def _ensure_customer_codes_free(cursor, companyid: str, data: dict):
                          "그 요청이 처리된 뒤 다시 등록해 주세요.")
 
 
+def ensure_bulk_allowed(user: dict, target: str, action: str, what: str) -> None:
+    """승인요청으로 만들 수 없는 일괄 작업(예: 기초잔액 일괄반영)을 통제 대상이면 막는다.
+    판단은 intercept 와 같다: 통제가 켜져 있고, 결재선에서 사용중지 · 본인 단계를 빼고도 남는 결재자가 있으면
+    이 사용자의 같은 작업은 승인이 필요하므로 일괄로는 할 수 없다. 결재자가 없거나 본인뿐이면 그대로 허용."""
+    companyid = user["companyid"]
+    with _db.connect() as connection, connection.cursor() as cursor:
+        on, _min_amount = _policy(cursor, companyid, target, action)
+        if not on:
+            return
+        if _request_steps(cursor, companyid, target, ["ACTION"], user.get("email")) is None:
+            return
+    raise ValueError(f"승인통제가 켜져 있어 {what}을(를) 할 수 없습니다. "
+                     "거래처관리에서 거래처별로 수정해 승인요청하거나, 통제관리 권한자에게 문의해 주세요.")
+
+
 def intercept(user: dict, target: str, action: str, op: str, data: dict, summary: str,
               ref_no: str | None = None, dates: list | None = None) -> dict | None:
     """통제가 켜져 있고 금액 기준을 넘으면 승인요청으로 보관하고 응답을 돌려준다. 아니면 None (그대로 저장)."""
@@ -1040,6 +1075,14 @@ def approve(user: dict, requestno: str, comment: str = "") -> dict:
                 )
                 return {"success": True, "requestno": requestno, "status": "PENDING", "next_step": next_step,
                         "next_approver": _current(steps, next_step)["approver"], "result_no": None, "self_approved": False}
+            # 여신 잠금: 미수가 늘어나는 승인(매출 저장 · 단가 수정, 매출반품 삭제)은 같은 거래처의 여신 확인과 한 줄로 선다.
+            # (확인이 잔액과 대기 합계를 읽는 사이에 이 승인이 커밋되면 같은 금액이 양쪽에서 빠져 한도를 넘을 수 있었다)
+            if (target == "OUTBOUND" and op in ("save", "sales_fields")) or (target == "OUTBOUND_RETURN" and op == "delete"):
+                cursor.execute("SELECT ref_no FROM approval_request01t WHERE companyid = %s AND requestno = %s", (companyid, requestno))
+                ref_row = cursor.fetchone()
+                credit_code = _credit_customer(cursor, companyid, op, payload.get("data") or {}, ref_row[0] if ref_row else None)
+                if credit_code:
+                    _lock_credit(cursor, companyid, credit_code)
             result_no = executors.run(target, op, companyid, payload.get("companyname") or companyid, payload.get("data") or {}, requester)
             cursor.execute(
                 """UPDATE approval_request01t
@@ -1160,6 +1203,67 @@ def force_reject(user: dict, requestno: str, reason: str) -> dict:
             step.update({"status": "REJECTED", "acted_at": _now_text(), "acted_by": email, "comment": f"[관리자 반려] {reason}"[:500]})
         _finish_rejected(cursor, companyid, requestno, steps, email, f"[관리자 반려] {reason}")
     return {"success": True, "requestno": requestno}
+
+
+def admin_pending(user: dict, q: str = "", target: str = "", date_from=None, date_to=None, page: int = 1, page_size: int = 30) -> dict:
+    """결재·통제 설정 › 진행 문서 › [통제 승인]: 대기 중인 요청 (결재가 멈춘 요청이 위로). 통제관리 권한자만.
+    전자결재 진행 문서(EApproval.admin_pending)와 같은 모양으로 돌려준다 → 화면이 같은 표 · 결재자 변경 · 관리자 반려 창을 쓴다.
+      blocked = 지금 단계 결재자가 사용중지(결재가 진행되지 않음), warn = 뒤 단계 결재자가 사용중지(그 단계에서 멈출 예정)
+      통제 결재자는 메뉴 권한 없이 결재할 수 있으므로 '사용 중 계정'만 본다."""
+    _require_manager(user, "진행 중인 통제 요청 조회")
+    companyid = user["companyid"]
+    where, params = ["q.companyid = %s", "q.status = 'PENDING'"], [companyid]
+    if target:
+        where.append("q.target = %s")
+        params.append(target.upper())
+    if date_from:
+        where.append("q.createdat >= (%s::date)::timestamp AT TIME ZONE 'Asia/Seoul'")
+        params.append(date_from)
+    if date_to:
+        where.append("q.createdat < (%s::date + 1)::timestamp AT TIME ZONE 'Asia/Seoul'")
+        params.append(date_to)
+    if q.strip():
+        pattern = f"%{q.strip()}%"
+        where.append(f"(q.requestno ILIKE %s OR q.summary ILIKE %s OR ru.username ILIKE %s OR q.created_by ILIKE %s OR {_PARTY_SQL} ILIKE %s)")
+        params.extend([pattern] * 5)
+    key_from = "approval_request01t q" + (_USER_JOINS if q.strip() else "")
+    blocked_sql = """NOT EXISTS (SELECT 1 FROM jsonb_array_elements(q.steps) st
+                                  JOIN user01t u ON u.companyid = q.companyid AND u.email = st->>'approver' AND UPPER(COALESCE(u.useyn, 'N')) = 'Y'
+                                 WHERE (st->>'step')::int = q.current_step)"""
+    with _db.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"""WITH keys AS (SELECT q.requestno, q.createdat, {blocked_sql} AS blocked FROM {key_from} WHERE {' AND '.join(where)})
+                SELECT requestno, COUNT(*) OVER () AS total, COUNT(*) FILTER (WHERE blocked) OVER () AS blocked_total
+                  FROM keys ORDER BY blocked DESC, createdat DESC, requestno DESC LIMIT %s OFFSET %s""",
+            (*params, page_size, (page - 1) * page_size),
+        )
+        keys = cursor.fetchall()
+        numbers = [k[0] for k in keys]
+        total = keys[0][1] if keys else 0
+        blocked_total = keys[0][2] if keys else 0
+        items = []
+        if numbers:
+            cursor.execute(f"SELECT {_REQUEST_COLUMNS} FROM {_REQUEST_FROM} WHERE q.companyid = %s AND q.requestno = ANY(%s)", (companyid, numbers))
+            by_no = {row["requestno"]: row for row in _rows(cursor)}
+            items = _attach_steps(cursor, companyid, [_decorate(by_no[n], user.get("email")) for n in numbers if n in by_no], user.get("email"))
+        cursor.execute("""SELECT email, username, team, position FROM user01t
+                          WHERE companyid = %s AND UPPER(COALESCE(useyn, 'N')) = 'Y' ORDER BY username, email""", (companyid,))
+        approvers = [{"email": e, "name": n or e, "team": t or "", "position": p or ""} for e, n, t, p in cursor.fetchall()]
+    docs = []
+    for item in items:
+        current = next((s for s in item["steps"] if s.get("is_current")), None)
+        amount = f" · {int(item['amount']):,}원" if item.get("amount") is not None else ""
+        docs.append({
+            "docno": item["requestno"], "formcode": item["target"], "formname": f"{item['target_label']} {item['action_label']}",
+            "title": f"{item.get('party') or item.get('summary') or ''}{amount}", "writer": item.get("requester_email"),
+            "writer_name": item.get("requested_name"), "current_step": item.get("current_step"), "submitted_at": item.get("requested_at"),
+            "steps": [{"step": s["step"], "approver": s.get("approver"), "status": s.get("status"), "acted_at": s.get("acted_at"),
+                       "name": s.get("name"), "team": s.get("team"), "position": s.get("position"),
+                       "problem": "사용 중지 계정" if s.get("problem") else ""} for s in item["steps"]],
+            "current_name": current["name"] if current else "",
+            "blocked": bool(current and current.get("problem")), "warn": bool(item.get("stalled")),
+        })
+    return {"docs": docs, "total": total, "blocked_total": blocked_total, "page": page, "page_size": page_size, "approvers": approvers}
 
 
 # ── 조회 ─────────────────────────────────────────────────────────

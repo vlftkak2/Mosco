@@ -225,7 +225,16 @@ def test_ledger_start_date_cuts_history_consistently(api, trade):
 
     early = save_rp(api, rp_payload("2026-11-03", "RECEIPT", "C001", "매출처A", [cash(111)]))      # 시작일 이전 → 제외
     late = save_rp(api, rp_payload("2026-11-10", "RECEIPT", "C001", "매출처A", [cash(222)]))       # 포함
-    ok(api.put("/api/customer-ledger/settings", json={"ledgerstartdate": "2026-11-05"}))
+    # 원장 시작일 = 사업장관리 시스템 시작일. 여기서는 계산 규칙만 보므로 DB 에 바로 넣고 집계 캐시를 비운다.
+    import report_cache
+    from helpers import execute
+
+    def set_start(value):
+        execute("UPDATE company01t SET ledgerstartdate = %s WHERE companyid = %s", (value, C))
+        report_cache.bump(C)
+
+    before_start = one("SELECT ledgerstartdate FROM company01t WHERE companyid = %s", (C,))["ledgerstartdate"]
+    set_start("2026-11-05")
     try:
         # 기대값: 기초(0) + 11-05 매출 1,000,000 − 11-10 수금 222  (11-02 매입 · 11-03 수금은 제외)
         want_recv = Decimal("1000000") - Decimal("222")
@@ -239,7 +248,7 @@ def test_ledger_start_date_cuts_history_consistently(api, trade):
         with db.connect() as connection, connection.cursor() as cursor:
             assert Decimal(ledger.receivable_balance(cursor, C, "C001")) == want_recv
     finally:
-        ok(api.put("/api/customer-ledger/settings", json={"ledgerstartdate": None}))
+        set_start(before_start)
     ok(api.delete(f"{RP}/{early}"))
     ok(api.delete(f"{RP}/{late}"))
     assert_consistent(C, "ledger start date")

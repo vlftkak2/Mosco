@@ -308,7 +308,7 @@ export default function Workplace() {
           </Field>
         </WpSection>
 
-        <WpSection title="운영 기준" hint="이 날짜 이전 거래는 전기이월(거래처 기초잔액)로 봅니다.">
+        <WpSection title="운영 기준" hint="이 날짜 이전 거래는 전기이월(거래처 기초잔액)로 보며, 채권채무 현황의 기준일로 쓰입니다. 월마감된 기간은 변경할 수 없습니다.">
           <Field label="시스템 시작일" required>
             <ErpDateInput aria-label="시스템 시작일" value={form.ledgerstartdate}
               onChange={(event) => { const { value } = event.currentTarget; setForm((current) => ({ ...current, ledgerstartdate: value })); setTouched((current) => ({ ...current, ledgerstartdate: true })); }}

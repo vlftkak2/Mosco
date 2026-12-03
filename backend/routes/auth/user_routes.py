@@ -72,6 +72,9 @@ def update_company_user(data: user_module.UserUpdateInput, user: dict = Depends(
             "success": True,
             "item": item,
         }
+    except user_module.ApproverDeactivationWarning as warning:
+        # 결재자 사용중지 경고: 화면이 확인 창을 띄우고, 확인하면 confirm_approver_deactivate=true 로 다시 보낸다
+        raise HTTPException(status_code=409, detail=warning.impacts) from warning
     except PermissionError as error:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(error)) from error
     except LookupError as error:

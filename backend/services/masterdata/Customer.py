@@ -70,7 +70,7 @@ class CustomModifyRequest(BaseModel):
     # 기초 미수금 / 기초 미지급금: 원장 시작일 이전부터 남아 있던 잔액 (MASTER/SUBMASTER만 변경 가능)
     openingreceivable: Decimal = Field(default=Decimal("0"), ge=0, max_digits=15, decimal_places=2)
     openingpayable: Decimal = Field(default=Decimal("0"), ge=0, max_digits=15, decimal_places=2)
-    # 여신한도: 공급가 기준, 비움(None)/0 = 한도 없음 (MASTER/SUBMASTER만 변경 가능, 통제관리 › 여신 통제에서 사용)
+    # 여신한도: 공급가 기준, 비움(None)/0 = 한도 없음 (MASTER/SUBMASTER만 변경 가능, 결재·통제 설정 › 결재 · 통제 › 승인 통제 › 여신 통제에서 사용)
     creditlimit: Decimal | None = Field(default=None, ge=0, max_digits=15, decimal_places=0)
 
     @field_validator("ownertype", mode="before")

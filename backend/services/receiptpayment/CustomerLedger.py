@@ -454,27 +454,6 @@ def get_settings(companyid: str) -> dict:
     return {"ledgerstartdate": row[0] if row else None}
 
 
-def update_start_date(companyid: str, start: date | None, actor: str) -> dict:
-    """원장 시작일은 모든 잔액의 기준이므로, 월마감이 있으면 마감된 달에 영향을 주는 변경을 막는다."""
-    from services.closing import MonthClose as month_close_module
-
-    with _connect() as connection, connection.cursor() as cursor:
-        cursor.execute("SELECT ledgerstartdate FROM company01t WHERE companyid = %s FOR UPDATE", (companyid,))
-        row = cursor.fetchone()
-        current = row[0] if row else None
-        through = month_close_module.closed_through(cursor, companyid)
-        if through and current != start and (current is None or start is None or min(current, start) <= through):
-            raise ValueError(
-                f"{through:%Y-%m}월까지 월마감되어 그 기간에 영향을 주는 원장 시작일 변경은 할 수 없습니다. "
-                "월마감을 취소한 뒤 바꿔 주세요."
-            )
-        cursor.execute(
-            "UPDATE company01t SET ledgerstartdate = %s, updatedat = NOW(), updated_by = %s WHERE companyid = %s",
-            (start, actor or None, companyid),
-        )
-    return get_settings(companyid)
-
-
 @report_cache.cached("ledger-balances")
 def list_balances(companyid: str, date_from: date, date_to: date, keyword: str = "", balance_only: bool = False,
                   with_vat: bool = False) -> dict:

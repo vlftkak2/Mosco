@@ -9,6 +9,7 @@ from services.inventory.CurrentStock import user_name_sql
 # 법인등록번호 검증 · 표시 형식은 사업장관리와 같은 규칙 (같은 company01t.corporationno 칸을 함께 쓴다)
 from services.masterdata.Workplace import _format as _format_number, valid_corporationno
 from services.masterdata import LicenseCharge as license_charge
+from services.masterdata.Workplace import ensure_unique_businessno
 
 
 conn_str = (
@@ -206,10 +207,8 @@ def create_company(data: CompanyInput, actor: str | None = None):
         cursor.execute("SELECT 1 FROM company01t WHERE LOWER(companyid) = LOWER(%s)", (data.companyid,))
         if cursor.fetchone():
             raise ValueError("이미 등록된 고객사 코드입니다.")
-        if data.businessno:
-            cursor.execute("SELECT 1 FROM company01t WHERE businessno = %s", (data.businessno,))
-            if cursor.fetchone():
-                raise ValueError("이미 등록된 사업자번호입니다.")
+        # 사업자번호 중복: 사업장관리와 같은 규칙 (숫자 비교 + 번호별 잠금)
+        ensure_unique_businessno(cursor, data.businessno)
         cursor.execute(
             """INSERT INTO company01t
                (companyid, companyname, businessno, corporationno, ceoname, phone, zipcode,
@@ -265,13 +264,8 @@ def update_company(companyid: str, data: CompanyInput, actor: str | None = None)
         active_users = cursor.fetchone()["active_users"]
         if data.licensed_seats < active_users:
             raise ValueError(f"라이선스 개수는 현재 활성 계정 수({active_users}명)보다 작게 설정할 수 없습니다.")
-        if data.businessno:
-            cursor.execute(
-                "SELECT 1 FROM company01t WHERE businessno = %s AND companyid <> %s",
-                (data.businessno, companyid),
-            )
-            if cursor.fetchone():
-                raise ValueError("이미 등록된 사업자번호입니다.")
+        # 사업자번호 중복: 사업장관리와 같은 규칙 (숫자 비교 + 번호별 잠금)
+        ensure_unique_businessno(cursor, data.businessno, companyid)
         cursor.execute(
             """UPDATE company01t
                SET companyid = %s, companyname = %s, businessno = NULLIF(%s, ''), corporationno = NULLIF(%s, ''),

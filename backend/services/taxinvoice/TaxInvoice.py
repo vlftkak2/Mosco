@@ -202,6 +202,16 @@ def certificate_url(user: dict) -> dict:
                 issuer_id = _find_issuer(bizno) if error.status in (400, 409) or error.unknown_outcome else None
                 if not issuer_id:
                     raise
+                # 볼타 계정은 모든 고객사가 함께 쓰므로, 같은 사업자번호의 기존 발급자가 이미 다른 회사에
+                # 연결돼 있으면 가져오지 않는다 (다른 회사 명의 · 인증서로 발행되는 것을 막음).
+                with _db.connect() as connection, connection.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT companyid FROM company01t WHERE tax_issuerid = %s AND companyid <> %s LIMIT 1",
+                        (issuer_id, companyid),
+                    )
+                    if cursor.fetchone():
+                        raise ValueError("이 사업자번호의 세금계산서 발급자가 이미 다른 회사에 연결되어 있습니다. "
+                                         "사업자번호를 확인하거나 관리자에게 문의해 주세요.")
             with _db.connect() as connection, connection.cursor() as cursor:
                 cursor.execute(
                     """UPDATE company01t SET tax_issuerid = %s, tax_issuerenv = %s, tax_certexpires = NULL

@@ -280,25 +280,38 @@ def test_25_trial_run_failure_and_policy_change(api):
 
 
 # ── 6) 결재자 없음 · 모두 사용중지 → 통제 없이 저장 ──────────────────────
-def test_26_no_active_approver_saves_directly(api):
+def test_26_inactive_approver_blocks_save(api):
+    """결재선에 사용중지된 결재자가 있으면 건너뛰지 않고 저장을 막는다 (전자결재 신청과 같은 규칙)."""
+    import security
     inno, key = stock_inbound(api)
     settings(api)   # 모두 켬, 결재선 = APPROVER
     execute("UPDATE user01t SET useyn = 'N' WHERE companyid = %s AND email = %s", (C, APPROVER))
-    count = scalar("SELECT COUNT(*) FROM approval_request01t WHERE companyid = %s", (C,))
-    out = direct(ok(api.post("/api/outbound-register/receipts", REQ, json=outbound_payload("2026-11-05", [outbound_line(key, 1, 100)]))))
-    rp = direct(ok(api.put(RP, REQ, json=rp_payload("2026-11-10", "RECEIPT", "C001", "매출처A", [cash(1000)]))))
-    direct(ok(api.post("/api/create", REQ, json=customer_body("E001", "결재자없음"))))
-    assert scalar("SELECT COUNT(*) FROM approval_request01t WHERE companyid = %s", (C,)) == count
-    # 결재선 2단계 중 1명만 사용중지 → 남은 사람만 결재
-    execute("UPDATE user01t SET useyn = 'Y' WHERE companyid = %s", (C,))
-    settings(api, lines={**{t: [APPROVER] for t in TARGETS}, "CUSTOMER": [APPROVER, APPROVER2]})
-    execute("UPDATE user01t SET useyn = 'N' WHERE companyid = %s AND email = %s", (C, APPROVER))
-    rq = pending(ok(api.post("/api/create", REQ, json=customer_body("E002", "한명만"))))
-    assert steps_of(rq) == [(1, APPROVER2, "WAIT")]
-    ok(api.post(f"/api/control/requests/{rq}/approve", APPROVER2))
-    assert req_row(rq)["status"] == "APPROVED"
-    execute("UPDATE user01t SET useyn = 'Y' WHERE companyid = %s", (C,))
-    assert out["receiptno"] and rp["receiptno"]
+    security.invalidate_user_access_cache(C, APPROVER)
+    try:
+        count = scalar("SELECT COUNT(*) FROM approval_request01t WHERE companyid = %s", (C,))
+        for method, path, body in (("POST", "/api/outbound-register/receipts", outbound_payload("2026-11-05", [outbound_line(key, 1, 100)])),
+                                   ("PUT", RP, rp_payload("2026-11-10", "RECEIPT", "C001", "매출처A", [cash(1000)])),
+                                   ("POST", "/api/create", customer_body("E001", "결재자없음"))):
+            response = api.call(method, path, REQ, json=body)
+            assert response.status_code == 400 and "사용할 수 없는 계정" in response.json()["detail"], (path, response.text)
+        assert scalar("SELECT COUNT(*) FROM approval_request01t WHERE companyid = %s", (C,)) == count
+        assert scalar("SELECT COUNT(*) FROM outbound01t WHERE companyid = %s", (C,)) == 0
+        # 결재선 2단계 중 1명만 사용중지여도 막음 (남은 사람만 결재하지 않음)
+        execute("UPDATE user01t SET useyn = 'Y' WHERE companyid = %s", (C,))
+        settings(api, lines={**{t: [APPROVER] for t in TARGETS}, "CUSTOMER": [APPROVER, APPROVER2]})
+        execute("UPDATE user01t SET useyn = 'N' WHERE companyid = %s AND email = %s", (C, APPROVER))
+        response = api.post("/api/create", REQ, json=customer_body("E002", "한명만"))
+        assert response.status_code == 400 and "사용할 수 없는 계정" in response.json()["detail"], response.text
+        # 결재선을 고치면(사용중지 직원을 빼면) 다시 승인요청
+        settings(api, lines={**{t: [APPROVER2] for t in TARGETS}})
+        rq = pending(ok(api.post("/api/create", REQ, json=customer_body("E003", "고친뒤"))))
+        assert steps_of(rq) == [(1, APPROVER2, "WAIT")]
+        ok(api.post(f"/api/control/requests/{rq}/approve", APPROVER2))
+        assert req_row(rq)["status"] == "APPROVED"
+    finally:
+        execute("UPDATE user01t SET useyn = 'Y' WHERE companyid = %s", (C,))
+        security.invalidate_user_access_cache(C, APPROVER)
+    settings(api)
     cleanup_docs(api)
 
 

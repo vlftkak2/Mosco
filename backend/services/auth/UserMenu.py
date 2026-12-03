@@ -164,6 +164,26 @@ def save_user_menu_permissions(data: UserMenuPermissionInput, manager_email: str
         if invalid_menuids:
             raise ValueError(f"부여할 수 없는 메뉴가 포함되어 있습니다: {', '.join(invalid_menuids)}")
 
+        # 권한 상승 방지 ③ 일반 사용자(메뉴권한관리를 받은 USER)는 '자기가 가진 메뉴'만 새로 줄 수 있다.
+        #   (계정을 새로 만들어 자기에게 없는 급여 · 세금계산서 같은 메뉴를 주고 그 계정으로 보는 우회를 막음)
+        #   대상자가 이미 가진 메뉴는 그대로 둘 수 있다 (새로 켜는 메뉴만 검사).
+        #   예외: 회사 관리자(MASTER · SUBMASTER), 모스코 최종관리자, 고객사를 지원하는 모스코 직원(다른 회사 대상).
+        actor_authority = str(actor.get("authority") or "").upper()
+        unrestricted = (actor_is_platform_admin or actor_authority in ("MASTER", "SUBMASTER")
+                        or (str(actor.get("companyid") or "") == "001" and data.companyid != "001"))
+        if not unrestricted:
+            cursor.execute(
+                """SELECT menuid FROM usermenupermission01t
+                   WHERE companyid = %s AND LOWER(useremail) = LOWER(%s) AND UPPER(COALESCE(useyn, 'N')) = 'Y'""",
+                (data.companyid, target["email"]),
+            )
+            already = {row["menuid"] for row in cursor.fetchall()}
+            own = set(actor.get("menuids") or ())
+            beyond = sorted((requested_menuids - already) - own)
+            if beyond:
+                raise PermissionError("본인에게 없는 메뉴는 줄 수 없습니다: " + ", ".join(beyond)
+                                      + ". 회사 관리자에게 요청해 주세요.")
+
         # 바뀐 메뉴만 수정일자 · 수정자를 남긴다: 해제는 '이번에 빠진 메뉴'만, 부여는 '새로 켜진 메뉴'만.
         cursor.execute(
             """UPDATE usermenupermission01t

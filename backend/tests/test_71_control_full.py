@@ -49,7 +49,7 @@ def t04():
         all_menus = [r[0] for r in cursor.fetchall()]
         for index, (email, authority, menus) in enumerate(((ADMIN, "SUBMASTER", all_menus), (APPROVER, "USER", WORK_MENUS),
                                         (REQ, "USER", WORK_MENUS), (REQ2, "USER", WORK_MENUS), (APPROVER2, "USER", WORK_MENUS))):
-            sid = secrets.token_hex(16)
+            sid = fixtures_data.SESSIONS.get(email) or secrets.token_hex(16)   # 다시 만들 때도 같은 접속 번호 (세션 전체 api 가 토큰을 기억함)
             fixtures_data.SESSIONS[email] = sid
             helpers._COMPANY_OF[email] = C
             cursor.execute("""INSERT INTO user01t (companyid, email, username, password, authority, useyn, usercode, session_id)
@@ -615,12 +615,14 @@ def test_14_inactive_approver_and_admin_actions(api, two_step):
         assert req_row(rq)["status"] == "APPROVED"
         # 사용중지 직원은 결재선에 넣을 수 없음
         settings(api, lines={"CUSTOMER": [APPROVER2]}, expect=400)
-        # 결재선 결재자가 모두 사용중지 → 통제 없이 바로 저장 (요청 안 만듦)
+        # 결재선 결재자가 사용중지 → 건너뛰지 않고 저장을 막음 (전자결재와 같은 규칙), 요청도 데이터도 안 생김
         settings(api, lines={**{t: [APPROVER] for t in TARGETS}, "CUSTOMER": [APPROVER]})
         execute("UPDATE user01t SET useyn = 'N' WHERE companyid = %s AND email = %s", (C, APPROVER))
-        body = ok(api.post("/api/create", REQ, json=customer_body("A002", "결재자없음")))
-        assert not body.get("pending_approval"), body
-        assert rows("SELECT 1 FROM customer01t WHERE companyid = %s AND customercode = 'A002'", (C,))
+        count = scalar("SELECT COUNT(*) FROM approval_request01t WHERE companyid = %s", (C,))
+        response = api.post("/api/create", REQ, json=customer_body("A002", "결재자없음"))
+        assert response.status_code == 400 and "사용할 수 없는 계정" in response.json()["detail"], response.text
+        assert not rows("SELECT 1 FROM customer01t WHERE companyid = %s AND customercode = 'A002'", (C,))
+        assert scalar("SELECT COUNT(*) FROM approval_request01t WHERE companyid = %s", (C,)) == count
     finally:
         execute("UPDATE user01t SET useyn = 'Y' WHERE companyid = %s AND email IN (%s, %s)", (C, APPROVER, APPROVER2))
     # 관리자 반려: 관리자만, 사유 필수, 지금 단계에 '관리자 반려'로 남음
@@ -705,3 +707,116 @@ def test_16_credit_line_and_inbox(api, two_step):
         ok(api.delete(f"/api/outbound-register/receipts/{outno}", REQ))
     ok(api.delete(f"/api/inbound-register/receipts/{inno}", REQ))
     assert_consistent(C, "credit line cleanup")
+
+
+# ── 17) 결재자 사용중지 경고 (계정관리) · 예전 승인자 테이블 삭제 ─────────────
+def _account(api, email, useyn, confirm=False, user=ADMIN):
+    body = {"companyid": C, "companyname": "", "original_email": email, "email": email,
+            "username": email.split("@")[0][:20], "authority": "USER", "useyn": useyn, "password": ""}
+    if confirm:
+        body["confirm_approver_deactivate"] = True
+    return api.put("/api/company-users", user, json=body)
+
+
+def _useyn(email):
+    return one("SELECT useyn FROM user01t WHERE companyid = %s AND email = %s", (C, email))["useyn"]
+
+
+def _reactivate(api, email):
+    """사용중지하면 접속(session_id)이 끊긴다 → 새 접속 번호로 되살리고 테스트 토큰도 새로 받게 한다
+    (api 는 세션 전체에서 토큰을 기억하므로, 다른 테스트 파일의 같은 사용자도 새 토큰을 쓴다)."""
+    import security
+    sid = secrets.token_hex(16)
+    fixtures_data.SESSIONS[email] = sid
+    execute("UPDATE user01t SET useyn = 'Y', session_id = %s WHERE companyid = %s AND email = %s", (sid, C, email))
+    security.invalidate_user_access_cache(C, email)
+    api._tokens.pop(email, None)
+
+
+def test_17_approver_deactivation_warning(api):
+    # 결재선: 모든 대상에 APPROVER (통제 켜짐) → 사용중지하면 그 대상들 저장이 막힘 (건너뛰지 않음)
+    settings(api, lines={**{t: [APPROVER] for t in TARGETS}, "OUTBOUND": [APPROVER, APPROVER2]})
+    rq = pending(ok(api.post("/api/create", REQ, json=customer_body("W001", "경고대기"))))   # APPROVER 차례로 대기
+    try:
+        response = _account(api, APPROVER, "N")
+        assert response.status_code == 409, response.text
+        detail = response.json()["detail"]
+        assert detail["code"] == "APPROVER_DEACTIVATE" and "거래처등록" in detail["blocking"] and "매출등록" in detail["blocking"]
+        text = " ".join(detail["items"])
+        assert "저장이 막힙니다" in text and "통제 요청 1건" in text, detail["items"]
+        assert _useyn(APPROVER) == "Y", "경고만 하고 바꾸지 않음"
+        # 확인하면 사용중지
+        ok(_account(api, APPROVER, "N", confirm=True))
+        assert _useyn(APPROVER) == "N"
+        # 실제로: 그 대상 저장이 막히고, 대기 요청은 '결재 멈춤'
+        response = api.post("/api/create", REQ, json=customer_body("W002", "막힘"))
+        assert response.status_code == 400 and "사용할 수 없는 계정" in response.json()["detail"], response.text
+        assert ok(api.get(f"/api/control/requests/{rq}", ADMIN))["stalled"]
+        # 다시 사용(경고 없음)
+        ok(_account(api, APPROVER, "Y"))
+    finally:
+        _reactivate(api, APPROVER)
+    # 결재자가 아닌 직원 사용중지는 경고 없이 바로
+    ok(_account(api, REQ2, "N"))
+    assert _useyn(REQ2) == "N"
+    ok(_account(api, REQ2, "Y"))
+    _reactivate(api, REQ2)
+    # 통제가 켜진 결재선에 있으면 다른 결재자가 있어도 저장이 막힘 (blocking) — 건너뛰지 않으므로
+    response = _account(api, APPROVER2, "N")
+    assert response.status_code == 409 and response.json()["detail"]["blocking"] == ["매출등록"]
+    # 통제가 꺼진 대상의 결재선에만 있으면 blocking 없이 안내만
+    settings(api, policies=[{"target": t} for t in TARGETS], lines={**{t: [APPROVER] for t in TARGETS}, "OUTBOUND": [APPROVER, APPROVER2]})
+    response = _account(api, APPROVER2, "N")
+    assert response.status_code == 409 and response.json()["detail"]["blocking"] == []
+    assert "통제가 꺼져 있음" in " ".join(response.json()["detail"]["items"])
+    assert _useyn(APPROVER2) == "Y"
+    # 결재자에게도 계정관리 권한이 없으면 403 (경고보다 권한 먼저)
+    assert _account(api, APPROVER2, "N", user=REQ).status_code == 403
+    cancel(api, rq)
+    settings(api)
+    # 예전 승인자 테이블은 없음
+    assert scalar("SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'control_approver01t'") == 0
+    assert one("SELECT menuname FROM menucatalog01t WHERE menuid = 'CONTROL_MANAGEMENT'")["menuname"] == "결재·통제 설정(승인 통제)"
+
+
+# ── 18) 결재·통제 설정 › 진행 문서 › [통제 승인]: 멈춘 요청이 위로, 결재자 변경 · 관리자 반려 ──
+def test_18_admin_pending_list(api):
+    import security
+    settings(api, lines={**{t: [APPROVER] for t in TARGETS}, "CUSTOMER": [APPROVER, APPROVER2]})
+    normal = pending(ok(api.post("/api/create", REQ, json=customer_body("P001", "정상"))))
+    stuck = pending(ok(api.post("/api/create", REQ, json=customer_body("P002", "멈춤"))))
+    later = pending(ok(api.post("/api/create", REQ2, json=customer_body("P003", "멈춤예정"))))
+    # 진행 문서는 통제관리 권한자만
+    for user in (REQ, APPROVER, APPROVER2):
+        assert api.get("/api/control/admin/pending", user).status_code == 403, user
+    # stuck: 1차 승인 → 2차(APPROVER2) 차례, later: 1차(APPROVER) 차례. APPROVER2 사용중지 → stuck 은 멈춤, later 는 멈춤 예정
+    ok(api.post(f"/api/control/requests/{stuck}/approve", APPROVER))
+    execute("UPDATE user01t SET useyn = 'N' WHERE companyid = %s AND email = %s", (C, APPROVER2))
+    security.invalidate_user_access_cache(C, APPROVER2)
+    try:
+        data = ok(api.get("/api/control/admin/pending", ADMIN))
+        by_no = {d["docno"]: d for d in data["docs"]}
+        assert data["docs"][0]["docno"] == stuck and data["blocked_total"] == 1, [d["docno"] for d in data["docs"]]
+        assert by_no[stuck]["blocked"] and by_no[stuck]["current_name"] and by_no[stuck]["writer"] == REQ
+        assert not by_no[later]["blocked"] and by_no[later]["warn"]
+        assert not by_no[normal]["blocked"] and by_no[normal]["warn"], "2단계 결재선 모두 APPROVER2 를 포함"
+        assert [s["problem"] for s in by_no[stuck]["steps"]] == ["", "사용 중지 계정"]
+        assert APPROVER2 not in [a["email"] for a in data["approvers"]]
+        assert by_no[stuck]["formname"] == "거래처 등록" and "멈춤" in by_no[stuck]["title"]
+        # 조건: 구분 · 검색
+        assert {d["docno"] for d in ok(api.get("/api/control/admin/pending", ADMIN, params={"target": "OUTBOUND"}))["docs"]} == set()
+        assert [d["docno"] for d in ok(api.get("/api/control/admin/pending", ADMIN, params={"q": "멈춤예정"}))["docs"]] == [later]
+        # 결재자 변경으로 풀기 → 진행 → 승인
+        ok(api.post(f"/api/control/requests/{stuck}/change-approver", ADMIN, json={"step": 2, "approver": REQ2}))
+        assert not next(d for d in ok(api.get("/api/control/admin/pending", ADMIN))["docs"] if d["docno"] == stuck)["blocked"]
+        ok(api.post(f"/api/control/requests/{stuck}/approve", REQ2))
+        assert req_row(stuck)["status"] == "APPROVED"
+        # 관리자 반려 → 목록에서 빠짐
+        ok(api.post(f"/api/control/requests/{later}/force-reject", ADMIN, json={"reason": "결재자 퇴사"}))
+        assert later not in [d["docno"] for d in ok(api.get("/api/control/admin/pending", ADMIN))["docs"]]
+    finally:
+        execute("UPDATE user01t SET useyn = 'Y' WHERE companyid = %s AND email = %s", (C, APPROVER2))
+        security.invalidate_user_access_cache(C, APPROVER2)
+    ok(api.post(f"/api/control/requests/{normal}/reject", APPROVER, json={"reason": "정리"}))
+    assert ok(api.get("/api/control/admin/pending", ADMIN))["total"] == 0
+    settings(api)

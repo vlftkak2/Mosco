@@ -11,7 +11,7 @@
 """
 import json
 from datetime import date, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 import db as _db
@@ -160,11 +160,12 @@ def _require(user: dict, menuid: str, what: str):
 
 
 def _ensure_forms(cursor, companyid: str):
-    """회사에 양식 행이 없으면 기본 3종을 만든다 (처음 쓸 때 한 번)."""
+    """회사에 양식 행이 없으면 기본 3종을 만든다 (처음 쓸 때 한 번). 처음에는 '사용 안 함' — 결재선을 정하고 켠다
+    (결재선 없이 '사용'이면 작성 목록에 보이지만 신청이 '결재선이 없습니다'로 막혀 헷갈린다)."""
     for code, name, order in FORMS:
         cursor.execute(
-            """INSERT INTO eappr_form01t (companyid, companyname, formcode, formname, sort_order)
-               VALUES (%s, (SELECT companyname FROM company01t WHERE companyid = %s), %s, %s, %s)
+            """INSERT INTO eappr_form01t (companyid, companyname, formcode, formname, useyn, sort_order)
+               VALUES (%s, (SELECT companyname FROM company01t WHERE companyid = %s), %s, %s, 'N', %s)
                ON CONFLICT (companyid, formcode) DO NOTHING""",
             (companyid, companyid, code, name, order),
         )
@@ -362,7 +363,12 @@ def _normalize(formcode: str, content: dict, strict: bool) -> tuple[dict, str]:
                "destination": _text(content, "destination", "출장지", strict, 200), "purpose": _text(content, "purpose", "출장목적", strict),
                "companions": _text(content, "companions", "동행자", False, 200), "memo": _text(content, "memo", "비고", False)}
         cost = str(content.get("cost") or "").replace(",", "").strip()
-        out["cost"] = str(Decimal(cost)) if cost else ""
+        try:
+            out["cost"] = str(Decimal(cost)) if cost else ""
+        except InvalidOperation as error:   # 숫자가 아니면 500 대신 안내 (Decimal 오류는 ValueError 가 아니다)
+            raise ValueError("출장비에는 숫자를 입력해 주세요.") from error
+        if out["cost"] and (not Decimal(out["cost"]).is_finite() or Decimal(out["cost"]) < 0):
+            raise ValueError("출장비는 0 이상 숫자로 입력해 주세요.")
         if content.get("date_from") or strict:
             start = _date(content.get("date_from"), "출장 시작일")
             end = _date(content.get("date_to") or content.get("date_from"), "출장 종료일")
@@ -537,7 +543,7 @@ def _lock_doc(cursor, companyid: str, docno: str):
 
 
 def approve(user: dict, docno: str, comment: str = "") -> dict:
-    _require(user, MENU_DOC, "전자결재")   # 권한을 회수한 결재자는 결재할 수 없다 (결재설정 › 진행 문서에서 '결재 멈춤'으로 보이는 것과 같게)
+    _require(user, MENU_DOC, "전자결재")   # 권한을 회수한 결재자는 결재할 수 없다 (결재·통제 설정 › 진행 문서에서 '결재 멈춤'으로 보이는 것과 같게)
     companyid, email = user["companyid"], user.get("email")
     with _db.connect() as connection, connection.cursor() as cursor:
         status, step, _writer = _lock_doc(cursor, companyid, docno)
@@ -700,7 +706,7 @@ def list_docs(user: dict, box: str = "mine", status: str = "", formcode: str = "
 
 
 def get_doc(user: dict, docno: str) -> dict:
-    if not (_has(user, MENU_DOC) or _has(user, MENU_FORM)):   # 전자결재 또는 결재설정(진행 문서 보기) 권한
+    if not (_has(user, MENU_DOC) or _has(user, MENU_FORM)):   # 전자결재 또는 양식·결재선(진행 문서 보기) 권한
         raise PermissionError("전자결재 권한이 없습니다.")
     companyid, email = user["companyid"], user.get("email")
     with _db.connect() as connection, connection.cursor() as cursor:
@@ -914,7 +920,12 @@ def save_admin(user: dict, forms: list[dict] | None = None, year: int | None = N
                 if value in (None, ""):
                     cursor.execute("DELETE FROM eappr_leave01t WHERE companyid = %s AND useremail = %s AND leaveyear = %s", (companyid, email, year))
                     continue
-                days = Decimal(str(value))
+                try:
+                    days = Decimal(str(value))
+                except InvalidOperation as error:   # 숫자가 아니면 500 대신 안내
+                    raise ValueError(f"{names[email]['name']}의 발생 일수를 숫자로 입력해 주세요.") from error
+                if not days.is_finite():
+                    raise ValueError(f"{names[email]['name']}의 발생 일수를 확인해 주세요 (0 ~ 99).")
                 if days < 0 or days > 99:
                     raise ValueError(f"{names[email]['name']}의 발생 일수를 확인해 주세요 (0 ~ 99).")
                 cursor.execute(

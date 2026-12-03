@@ -82,6 +82,8 @@ class UserUpdateInput(BaseModel):
     authority: str = "USER"
     useyn: str = "Y"
     password: str = Field(default="", max_length=128)
+    # 결재자 사용중지 경고를 보고 '그래도 사용중지'를 누른 경우 (경고 내용은 ApproverDeactivationWarning)
+    confirm_approver_deactivate: bool = False
 
     @field_validator("companyid", "companyname", "original_email", "email", "username", mode="before")
     @classmethod
@@ -267,8 +269,28 @@ def create_user(
         )
         created_user = dict(cursor.fetchone())
         # 새 계정은 업무 메뉴 권한 없이 시작한다 (최소 권한). 관리자가 메뉴권한관리에서 필요한 메뉴만 부여한다.
+        # 단, 고객사 관리자(SUBMASTER)는 기본 관리 메뉴(메뉴권한관리 · 계정관리)를 켜고 시작한다.
+        if data.authority == "SUBMASTER":
+            _grant_admin_menus(cursor, data.companyid, data.email, created_by)
         # 계정을 지우면 메뉴 권한도 FK(ON DELETE CASCADE)로 함께 지워져, 같은 이메일로 다시 만들어도 예전 권한이 살아나지 않는다.
         return created_user
+
+
+# 고객사 관리자(SUBMASTER)로 만들거나 올릴 때 자동으로 켜는 기본 관리 메뉴. 나머지 메뉴는 그 관리자가 메뉴권한관리에서 직접 켠다.
+SUBMASTER_DEFAULT_MENUS = ("USER_MENU_PERMISSION", "COMPANY_USER_MANAGEMENT")
+
+
+def _grant_admin_menus(cursor, companyid: str, email: str, actor: str | None) -> None:
+    """기본 관리 메뉴를 켠다. 이미 켜진 메뉴는 그대로 두고(수정일자 · 수정자 유지), 꺼져 있던 메뉴만 다시 켠다."""
+    for menuid in SUBMASTER_DEFAULT_MENUS:
+        cursor.execute(
+            """INSERT INTO usermenupermission01t (companyid, useremail, menuid, useyn, createdby)
+               VALUES (%s, %s, %s, 'Y', %s)
+               ON CONFLICT (companyid, useremail, menuid) DO UPDATE
+               SET useyn = 'Y', updatedby = EXCLUDED.createdby, updatedat = CURRENT_TIMESTAMP
+               WHERE UPPER(COALESCE(usermenupermission01t.useyn, 'N')) <> 'Y'""",
+            (companyid, email, menuid, actor or None),
+        )
 
 
 def _active_menuids(cursor, companyid: str, email: str) -> set:
@@ -283,6 +305,66 @@ def _active_menuids(cursor, companyid: str, email: str) -> set:
         (companyid, email),
     )
     return {row["menuid"] if isinstance(row, dict) else row[0] for row in cursor.fetchall()}
+
+
+class ApproverDeactivationWarning(Exception):
+    """결재자로 지정된 계정을 사용중지하려 할 때: 화면이 확인 창을 띄우고, 확인하면 confirm_approver_deactivate=True 로 다시 보낸다."""
+
+    def __init__(self, impacts: dict):
+        super().__init__(impacts["message"])
+        self.impacts = impacts
+
+
+TARGET_NAMES = {"CUSTOMER": "거래처등록", "INBOUND": "매입등록", "INBOUND_RETURN": "매입반품", "OUTBOUND": "매출등록",
+                "OUTBOUND_RETURN": "매출반품", "RECEIPT_PAYMENT": "수금/지급등록"}
+
+
+def deactivation_impacts(cursor, companyid: str, email: str) -> dict:
+    """이 계정을 사용중지하면 생기는 일 (dict 커서). items = 화면에 줄로 보일 내용, blocking = 저장 · 신청이 막히는 곳.
+      · 통제 결재선: 사용중지된 결재자가 있으면 그 대상 저장이 막힌다 (건너뛰지 않음 — Approval._request_steps).
+        통제가 켜진 대상이면 blocking, 꺼져 있으면 켤 때 막힌다는 안내만.
+      · 전자결재 양식 결재선: 그 양식 신청이 막힌다 (EApproval.submit) → blocking
+      · 진행 중인 통제 요청 · 전자결재 문서에서 이 사람 차례가 남아 있으면 '결재 멈춤' (관리자가 결재자를 바꿔야 진행)"""
+    cursor.execute(
+        """SELECT l.target,
+                  EXISTS (SELECT 1 FROM control_policy01t p
+                           WHERE p.companyid = l.companyid AND 'Y' IN (p.on_create, p.on_update, p.on_delete)
+                             AND (p.target = l.target OR (p.target = 'CREDIT' AND l.target = 'OUTBOUND'))) AS control_on
+           FROM control_line01t l
+           WHERE l.companyid = %(c)s AND LOWER(l.approver) = LOWER(%(e)s) ORDER BY l.target""",
+        {"c": companyid, "e": email},
+    )
+    lines = cursor.fetchall()
+    blocking = [TARGET_NAMES.get(r["target"], r["target"]) for r in lines if r["control_on"]]
+    idle = [TARGET_NAMES.get(r["target"], r["target"]) for r in lines if not r["control_on"]]
+    cursor.execute(
+        """SELECT
+             (SELECT COUNT(*) FROM approval_request01t q
+               WHERE q.companyid = %(c)s AND q.status = 'PENDING'
+                 AND EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(q.steps, '[]'::jsonb)) st
+                              WHERE LOWER(st->>'approver') = LOWER(%(e)s) AND st->>'status' = 'WAIT')) AS control_wait,
+             (SELECT COUNT(*) FROM eappr_step01t s JOIN eappr_doc01t d ON d.companyid = s.companyid AND d.docno = s.docno
+               WHERE s.companyid = %(c)s AND LOWER(s.approver) = LOWER(%(e)s) AND s.status = 'WAIT' AND d.status = 'PENDING') AS eappr_wait,
+             (SELECT STRING_AGG(DISTINCT COALESCE(f.formname, l.formcode), ', ')
+                FROM eappr_line01t l LEFT JOIN eappr_form01t f ON f.companyid = l.companyid AND f.formcode = l.formcode
+               WHERE l.companyid = %(c)s AND LOWER(l.approver) = LOWER(%(e)s)) AS eappr_forms""",
+        {"c": companyid, "e": email},
+    )
+    refs = cursor.fetchone()
+    items = []
+    if blocking:
+        items.append(f"통제 결재선({' · '.join(blocking)})에 있어, 사용중지하면 그 대상 저장이 막힙니다 (결재선을 고칠 때까지).")
+    if idle:
+        items.append(f"통제 결재선({' · '.join(idle)})에도 있습니다 (지금은 통제가 꺼져 있음 — 켜면 저장이 막힙니다).")
+    if refs["eappr_forms"]:
+        blocking.append(f"전자결재({refs['eappr_forms']})")
+        items.append(f"전자결재 양식 결재선({refs['eappr_forms']})에 있어, 사용중지하면 그 양식 신청이 막힙니다 (결재선을 고칠 때까지).")
+    if refs["control_wait"]:
+        items.append(f"승인 대기 중인 통제 요청 {refs['control_wait']}건이 이 직원 차례에서 멈춥니다 (관리자가 결재자를 바꿔야 진행).")
+    if refs["eappr_wait"]:
+        items.append(f"결재 대기 중인 전자결재 문서 {refs['eappr_wait']}건이 이 직원 차례에서 멈춥니다 (관리자가 결재자를 바꿔야 진행).")
+    message = "이 직원은 결재자로 지정되어 있습니다. 사용중지하기 전에 결재·통제 설정에서 결재선을 바꾸는 것을 권장합니다."
+    return {"code": "APPROVER_DEACTIVATE", "message": message, "items": items, "blocking": blocking}
 
 
 def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email: str | None = None):
@@ -370,6 +452,11 @@ def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email
             active_users = cursor.fetchone()["active_users"]
             if active_users >= int(company["licensed_seats"] or 0):
                 raise ValueError(f"라이선스 {int(company['licensed_seats'] or 0)}개를 모두 사용 중입니다.")
+        # 결재자 사용중지 경고: 결재선 · 대기 중인 결재가 있으면 먼저 알리고, 확인(confirm_approver_deactivate)해야 진행
+        if current_useyn == "Y" and next_useyn != "Y" and not data.confirm_approver_deactivate:
+            impacts = deactivation_impacts(cursor, data.companyid, data.original_email)
+            if impacts["items"]:
+                raise ApproverDeactivationWarning(impacts)
 
         cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(LOWER(%s), 0))", (data.email,))
         cursor.execute(
@@ -381,6 +468,12 @@ def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email
         )
         if cursor.fetchone():
             raise ValueError("이미 등록된 이메일입니다.")
+        # 결재자의 이메일(로그인 ID)을 바꾸면 결재선 · 대기 중인 결재가 옛 이메일을 가리켜 멈추고 통제가 꺼진다 → 막는다
+        if data.email.strip().lower() != data.original_email.strip().lower():
+            approver_refs = _approver_references(cursor, data.companyid, data.original_email)
+            if approver_refs:
+                raise ValueError(f"이 계정은 {' · '.join(approver_refs)}의 결재자로 지정되어 있어 이메일을 바꿀 수 없습니다. "
+                                 "결재자를 먼저 바꾸거나 결재선에서 뺀 뒤 바꿔 주세요.")
 
         if data.password:
             cursor.execute(
@@ -404,7 +497,32 @@ def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email
                 (data.username, data.email, data.authority, next_useyn, next_useyn, actor_email or None,
                  data.companyid, data.original_email),
             )
-        return dict(cursor.fetchone())
+        updated_user = dict(cursor.fetchone())
+        # 고객사 관리자(SUBMASTER)로 올리면 기본 관리 메뉴(메뉴권한관리 · 계정관리)를 켠다
+        if data.authority == "SUBMASTER" and current_authority != "SUBMASTER":
+            _grant_admin_menus(cursor, data.companyid, data.email, actor_email)
+        return updated_user
+
+
+def _approver_references(cursor, companyid: str, email: str) -> list[str]:
+    """이 계정이 결재자로 걸려 있는 곳 (삭제 · 이메일 변경을 막는 기준). dict 커서용."""
+    cursor.execute(
+        """SELECT
+             (SELECT COUNT(*) FROM eappr_step01t s JOIN eappr_doc01t d ON d.companyid = s.companyid AND d.docno = s.docno
+               WHERE s.companyid = %(c)s AND LOWER(s.approver) = LOWER(%(e)s) AND s.status = 'WAIT' AND d.status = 'PENDING') AS eappr_wait,
+             (SELECT COUNT(*) FROM approval_request01t q
+               WHERE q.companyid = %(c)s AND q.status = 'PENDING'
+                 AND EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(q.steps, '[]'::jsonb)) st
+                              WHERE LOWER(st->>'approver') = LOWER(%(e)s) AND st->>'status' = 'WAIT')) AS control_wait,
+             (SELECT COUNT(*) FROM eappr_line01t WHERE companyid = %(c)s AND LOWER(approver) = LOWER(%(e)s)) AS eappr_line,
+             (SELECT COUNT(*) FROM control_line01t WHERE companyid = %(c)s AND LOWER(approver) = LOWER(%(e)s)) AS control_line""",
+        {"c": companyid, "e": email},
+    )
+    refs = cursor.fetchone()
+    reasons = [label for key, label in (("eappr_wait", "결재 대기 중인 전자결재 문서"), ("control_wait", "승인 대기 중인 통제 요청"),
+                                        ("eappr_line", "전자결재 양식 결재선"), ("control_line", "통제관리 결재선"))
+               if refs[key]]
+    return reasons
 
 
 def delete_user(companyid: str, email: str, *, actor: dict | None = None):
@@ -464,6 +582,14 @@ def delete_user(companyid: str, email: str, *, actor: dict | None = None):
             )
             if cursor.fetchone()["admin_count"] == 0:
                 raise ValueError("고객사 관리자 계정은 최소 한 개 이상 사용 상태로 남아 있어야 합니다.")
+
+        # 결재자로 걸려 있는 계정은 지우지 않는다: 지우면 결재 중인 문서 · 요청이 멈추고(처리할 사람이 없음),
+        # 결재선에 지운 계정이 남아 그 양식 · 대상의 새 신청이 실패한다. 결재자를 먼저 바꾸거나 결재선에서 빼야 한다.
+        # (사용중지는 되돌릴 수 있어 막지 않는다 — 사용중지된 결재자는 결재선에서 건너뛰거나 관리자가 교체한다)
+        reasons = _approver_references(cursor, companyid, email)
+        if reasons:
+            raise ValueError(f"{target['username'] or email} 계정은 {' · '.join(reasons)}의 결재자로 지정되어 있어 삭제할 수 없습니다. "
+                             "결재자를 먼저 바꾸거나 결재선에서 뺀 뒤 삭제해 주세요. (퇴사 처리는 사용중지로 할 수 있습니다)")
 
         cursor.execute(
             "DELETE FROM user01t WHERE companyid = %s AND LOWER(email) = LOWER(%s)",

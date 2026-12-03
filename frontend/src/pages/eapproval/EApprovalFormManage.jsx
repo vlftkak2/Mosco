@@ -1,10 +1,10 @@
-// 양식관리 (메뉴: 결재 › 결재 관리 › 양식관리, 권한은 결재설정 EAPPROVAL_FORM 과 같다)
+// 양식관리 (메뉴: 결재 › 결재 관리 › 양식관리, 권한은 결재·통제 설정의 양식·결재선(EAPPROVAL_FORM)과 같다)
 // 배치 · 글자 · 입력칸: 급여등록과 같은 모양 — 왼쪽 양식 목록 / 오른쪽 선택한 양식, 아래 고정 줄에 삭제 · 저장
 //  양식 추가 · 추가 양식: 3칸 [목록 | 입력칸 · HTML 서식 탭 | 미리보기] — 고치면 미리보기가 바로 바뀐다. 기본 양식은 2칸 [목록 | 안내].
 //   항목: 양식 이름 + 항목 표(엑셀처럼 바로 입력: 항목명 · 종류 · 필수 · 보기 · 순서) + [+ 제목 · 내용 · 기간 …] 바로 넣기
 //   미리보기: 직원 작성 화면 그대로 · HTML: 서식 코드 + 아래 미리보기 (비워 두면 항목 순서대로 자동 배치)
 //  기본 양식(휴가 · 출장 · 업무보고)은 시스템에 등록된 양식이라 안내 글만 보인다.
-//  새 양식은 '사용 안 함'으로 만들어진다 → 결재설정에서 결재선을 정하고 사용을 켜면 새 문서 작성에 양식 탭으로 나온다
+//  새 양식은 '사용 안 함'으로 만들어진다 → 결재·통제 설정에서 결재선을 정하고 사용을 켜면 새 문서 작성에 양식 탭으로 나온다
 // 서버: backend/services/eapproval/EApproval.py (admin_settings · create_form · update_form · delete_form)
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
@@ -229,7 +229,7 @@ export default function EApprovalFormManage() {
         ? await axios.post('/api/eapproval/admin/forms', body, authConfig())
         : await axios.put(`/api/eapproval/admin/forms/${encodeURIComponent(selected)}`, body, authConfig());
       notifications.show({ title: adding ? '양식 추가' : '저장 완료', color: 'teal',
-        message: adding ? `${body.formname} 양식을 추가했습니다. 결재설정에서 결재선을 정하고 사용을 켜면 새 문서 작성에 나옵니다.` : `${body.formname} 양식을 저장했습니다.` });
+        message: adding ? `${body.formname} 양식을 추가했습니다. 결재·통제 설정에서 결재선을 정하고 사용을 켜면 새 문서 작성에 나옵니다.` : `${body.formname} 양식을 저장했습니다.` });
       if (result.problems?.length) notifications.show({ title: 'HTML 서식 확인', color: 'yellow', message: `항목에 없는 이름이 있습니다: ${result.problems.map((p) => `{{${p}}}`).join(', ')}` });
       setDirty(false);
       await load(result.formcode);
@@ -367,12 +367,12 @@ export default function EApprovalFormManage() {
                 {current.custom
                   ? <div><dt>입력칸</dt><dd>{(current.fields || []).map((f) => f.label).join(' · ') || '-'} <small>{(current.fields || []).length}개{current.template ? ' · HTML 서식 사용' : ''}</small></dd></div>
                   : <div><dt>항목</dt><dd>변경 불가 <small>항목 구성이 정해져 있습니다</small></dd></div>}
-                <div><dt>사용 · 결재선</dt><dd>결재설정에서 정합니다</dd></div>
+                <div><dt>사용 · 결재선</dt><dd>결재·통제 설정에서 정합니다</dd></div>
               </dl>
               {current.custom
                 ? <div className={ea.fmInfoActions}>
                   <button type="button" className={`${pc.btn} ${pc.btnGray}`} onClick={() => setDeleteOpen(true)} disabled={saving || !canDelete}
-                    title={current.doc_count ? '이 양식으로 작성한 문서가 있어 지울 수 없습니다. 결재설정에서 사용을 끄세요.' : undefined}>삭제</button>
+                    title={current.doc_count ? '이 양식으로 작성한 문서가 있어 지울 수 없습니다. 결재·통제 설정에서 사용을 끄세요.' : undefined}>삭제</button>
                   <button type="button" className={`${pc.btn} ${pc.btnRed}`} onClick={() => { setDraft(toDraft(current)); setMode('fields'); setPreviewValues({}); setDirty(false); setEditing(true); }}>수정</button>
                 </div>
                 : <p className={ea.fmInfoFoot}>다른 입력칸이 필요하면 왼쪽 위 [양식 추가]로 새 양식을 만드세요.</p>}
@@ -492,7 +492,7 @@ export default function EApprovalFormManage() {
               <div className={pc.saveActions}>
                 {(adding || dirty || editing) && <button type="button" className={`${pc.btn} ${pc.btnGray}`} onClick={cancel} disabled={saving}>취소</button>}
                 {!adding && <button type="button" className={`${pc.btn} ${pc.btnGray}`} onClick={() => setDeleteOpen(true)} disabled={saving || !canDelete}
-                  title={current?.doc_count ? '이 양식으로 작성한 문서가 있어 지울 수 없습니다. 결재설정에서 사용을 끄세요.' : undefined}>삭제</button>}
+                  title={current?.doc_count ? '이 양식으로 작성한 문서가 있어 지울 수 없습니다. 결재·통제 설정에서 사용을 끄세요.' : undefined}>삭제</button>}
                 <button type="button" className={`${pc.btn} ${pc.btnRed}`} onClick={save} disabled={saving || !canSave || (!dirty && !adding)}>{adding ? '추가' : '저장'}</button>
               </div>
             </div>

@@ -244,7 +244,7 @@ function WriteTab({ setup, draft, onSaved, onBack }) {
     } finally { setBusy(false); }
   };
 
-  if (!forms.length) return <Paper className={ea.sheetPanel} withBorder><div className={ea.empty}>사용할 수 있는 양식이 없습니다. 관리자에게 결재설정에서 양식 사용과 결재선 지정을 요청해 주세요.</div></Paper>;
+  if (!forms.length) return <Paper className={ea.sheetPanel} withBorder><div className={ea.empty}>사용할 수 있는 양식이 없습니다. 관리자에게 결재·통제 설정에서 양식 사용과 결재선 지정을 요청해 주세요.</div></Paper>;
   if (!formcode || !form) return <FormCards forms={forms} categories={setup?.categories} onPick={pick} />;
   return <div className={ea.writeWrap}>
     <Paper className={ea.sheetPanel} withBorder>

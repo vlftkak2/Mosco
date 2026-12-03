@@ -8,7 +8,7 @@ import { IconCopy, IconDeviceFloppy, IconFileSpreadsheet, IconFilter, IconPlus, 
 import ErpDateInput from '../../components/common/ErpDateInput';
 import usePageReactivated from '../../components/common/usePageReactivated';
 import { ColumnResizeHandle, useResizableColumns } from '../../components/common/PickerModal';
-import { MenuAccessContext, PageRibbonContext } from '../../components/layout/MainLayout';
+import { PageRibbonContext } from '../../components/layout/MainLayout';
 import searchClasses from '../../styles/pages/InboundSearch.module.css';
 import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import classes from '../../styles/pages/CustomerLedger.module.css';
@@ -108,8 +108,8 @@ const carryText = (ledger) => {
   const baseRecv = toNumber(ledger.opening.base_recv);
   const basePay = toNumber(ledger.opening.base_pay);
   const parts = [];
-  // 날짜는 원장 시작일을 정했을 때만 붙인다 (기초잔액이 그 날짜 기준이므로)
-  const baseLabel = ledger.ledgerstartdate ? `원장 시작일 ${dateText(ledger.ledgerstartdate)} 기준 기초잔액` : '기초잔액(거래처관리)';
+  // 날짜는 시스템 시작일을 정했을 때만 붙인다 (기초잔액이 그 날짜 기준이므로)
+  const baseLabel = ledger.ledgerstartdate ? `시스템 시작일 ${dateText(ledger.ledgerstartdate)} 기준 기초잔액` : '기초잔액(거래처관리)';
   if (baseRecv || basePay) parts.push(`${baseLabel} 미수 ${won(baseRecv)} · 미지급 ${won(basePay)}`);
   const priorRecv = toNumber(ledger.opening.recv) - baseRecv;
   const priorPay = toNumber(ledger.opening.pay) - basePay;
@@ -162,11 +162,7 @@ const LedgerTable = memo(function LedgerTable({ ledger, columns }) {
   </table>;
 });
 
-const FilterSidebar = memo(function FilterSidebar({ filterInputs, setFilterInputs, onSearch, onToggleVat, onClose, startDate, canEditStart, onSaveStart }) {
-  const [startInput, setStartInput] = useState(startDate || '');
-  const [editingStart, setEditingStart] = useState(false);
-  const [lastStart, setLastStart] = useState(startDate);
-  if (lastStart !== startDate) { setLastStart(startDate); setStartInput(startDate || ''); }
+const FilterSidebar = memo(function FilterSidebar({ filterInputs, setFilterInputs, onSearch, onToggleVat, onClose, startDate }) {
   const onKeyDown = (event) => { if (event.key === 'Enter') onSearch(); };
   return <Paper component="aside" className={searchClasses.filterSidebar} withBorder>
     <Group className={searchClasses.filterHeader} justify="space-between" align="center"><Text fw={700}>조회조건</Text>
@@ -195,18 +191,10 @@ const FilterSidebar = memo(function FilterSidebar({ filterInputs, setFilterInput
       </Box>
     </Stack>
     <div className={classes.startBox}>
-      <div className={classes.startHead}><span>원장 시작일</span>
-        {canEditStart && !editingStart && <button type="button" className={classes.startEdit} onClick={() => setEditingStart(true)}>변경</button>}</div>
-      {editingStart
-        ? <Stack gap={6} mt={6}>
-          <ErpDateInput aria-label="원장 시작일" type="date" value={startInput} onChange={(event) => setStartInput(event.currentTarget.value)} />
-          <div className={classes.startActions}>
-            <button type="button" className={classes.startCancel} onClick={() => { setStartInput(startDate || ''); setEditingStart(false); }}>취소</button>
-            <button type="button" className={classes.startSave} onClick={async () => { if (await onSaveStart(startInput || null)) setEditingStart(false); }}>저장</button>
-          </div>
-        </Stack>
-        : <div className={classes.startValue}>{startDate ? dateText(startDate) : '지정 안 됨 (첫 거래부터)'}</div>}
-      <p>이 날짜 이전 잔액은 거래처관리의 기초 미수금·미지급금으로 보고, 이 날짜부터의 전표만 원장에 쌓습니다.{canEditStart ? '' : ' 변경은 관리자만 할 수 있습니다.'}</p>
+      {/* 시스템 시작일 = 사업장관리에서 정한 값 (바꾸는 곳은 사업장관리 한 곳뿐 · 월마감 검사) */}
+      <div className={classes.startHead}><span>시스템 시작일</span></div>
+      <div className={classes.startValue}>{startDate ? dateText(startDate) : '지정 안 됨 (첫 거래부터)'}</div>
+      <p>이전 잔액은 거래처관리의 기초 미수금·미지급금으로 봅니다. 변경은 사업장관리에서 합니다.</p>
     </div>
   </Paper>;
 });
@@ -214,10 +202,6 @@ const FilterSidebar = memo(function FilterSidebar({ filterInputs, setFilterInput
 export default function CustomerLedger() {
   const ribbon = useContext(PageRibbonContext);
   const registerRibbon = ribbon?.registerPageRibbon;
-  // 원장 시작일: 관리자(MASTER · SUBMASTER)만 바꿀 수 있다 (서버도 같은 규칙 · 월마감이 있으면 서버가 거절)
-  const menuAccess = useContext(MenuAccessContext);
-  const authority = String(menuAccess?.authority || localStorage.getItem('user_authority') || '').toUpperCase();
-  const canEditStart = authority === 'MASTER' || authority === 'SUBMASTER';
 
   const [filterInputs, setFilterInputs] = useState(makeDefaultFilters);
   const [filters, setFilters] = useState(makeDefaultFilters);
@@ -289,18 +273,6 @@ export default function CustomerLedger() {
   const toggleVat = useCallback((checked) => {
     setFilterInputs((current) => ({ ...current, with_vat: checked }));
     setFilters((current) => ({ ...current, with_vat: checked }));
-  }, []);
-
-  const saveStartDate = useCallback(async (value) => {
-    try {
-      await axios.put('/api/customer-ledger/settings', { ledgerstartdate: value }, authConfig());
-      notifications.show({ title: '원장 시작일 저장', message: value ? `${value}부터 원장을 쌓습니다.` : '첫 거래부터 원장을 쌓습니다.', color: 'teal' });
-      setFilters((current) => ({ ...current })); // 같은 조건으로 다시 계산
-      return true;
-    } catch (error) {
-      notifications.show({ title: '원장 시작일 저장 실패', message: errorMessage(error, '원장 시작일을 저장하지 못했습니다.'), color: 'red' });
-      return false;
-    }
   }, []);
 
   const selectCustomer = useCallback((ckey) => setSelectedKey(ckey), []);
@@ -416,7 +388,7 @@ export default function CustomerLedger() {
         </div>
 
         {filterOpen && <FilterSidebar filterInputs={filterInputs} setFilterInputs={setFilterInputs} onSearch={runSearch} onToggleVat={toggleVat} onClose={() => setFilterOpen(false)}
-          startDate={balances.ledgerstartdate ? dateText(balances.ledgerstartdate) : ''} canEditStart={canEditStart} onSaveStart={saveStartDate} />}
+          startDate={balances.ledgerstartdate ? dateText(balances.ledgerstartdate) : ''} />}
       </Box>
     </Box>
   );
