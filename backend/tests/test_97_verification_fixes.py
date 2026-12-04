@@ -480,11 +480,12 @@ def test_c2_opening_balance_bulk_blocked_when_customer_update_controlled(api):
         # 결재선이 본인뿐인 결재자는 승인 없이 저장되는 사람 → 일괄반영 허용 (intercept 와 같은 판단)
         ok(_apply_opening(api, APPROVER, 1234))
         assert _opening() == 1234
-        # 결재선의 결재자가 모두 사용중지면 통제가 꺼진 것과 같다 (설계) → 허용
+        # 결재선에 사용중지 결재자가 있으면 건너뛰지 않고 막는다 (2026-12-03 결정 · 전자결재와 같은 규칙) → 일괄반영도 막힘
         execute("UPDATE user01t SET useyn = 'N' WHERE companyid = %s AND email = %s", (C, APPROVER))
         try:
-            ok(_apply_opening(api, REQ, 4321))
-            assert _opening() == 4321
+            response = _apply_opening(api, REQ, 4321)
+            assert response.status_code == 409 and "사용할 수 없는 계정" in response.text, response.text
+            assert _opening() == 1234
         finally:
             execute("UPDATE user01t SET useyn = 'Y' WHERE companyid = %s AND email = %s", (C, APPROVER))
     finally:
@@ -542,8 +543,8 @@ def test_c1_credit_check_vs_concurrent_approval(api, app, monkeypatch, round_):
 
         original = ledger.receivable_balance
 
-        def slow(cursor, companyid, code, exclude_docno=None):
-            value = original(cursor, companyid, code, exclude_docno)
+        def slow(cursor, companyid, code, exclude_docno=None, **kw):
+            value = original(cursor, companyid, code, exclude_docno, **kw)
             if threading.current_thread() is not threading.main_thread():   # 요청 처리 스레드에서만
                 time.sleep(1.2)   # 경쟁 창을 넓힌다 (확인이 잔액을 읽은 뒤 대기 합계를 읽기 전)
             return value
@@ -656,7 +657,7 @@ def test_b2_delete_blocked_for_eapproval_line_and_control_line(api, victim):
     execute("""INSERT INTO control_line01t (companyid, companyname, target, step, approver, created_by)
                VALUES (%s, %s, 'INBOUND', 9, %s, 'pytest')""", (C, NAME, victim))
     response = _delete_user(api, victim)
-    assert response.status_code == 409 and "통제관리 결재선" in response.text, response.text
+    assert response.status_code == 409 and "승인 통제 결재선" in response.text, response.text
     # 결재선에 있어도 사용중지(퇴사 처리)는 허용
     ok(api.put("/api/company-users", ADMIN, json={"companyid": C, "original_email": victim, "email": victim,
                                                   "username": "퇴사자", "authority": "USER", "useyn": "N", "password": "",

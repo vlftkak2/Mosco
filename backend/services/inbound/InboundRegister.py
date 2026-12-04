@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from services.closing import MonthClose as month_close_module
 from services.inventory import CurrentStock as current_stock_module
 from services.inventory import stock_cost as stock_cost_module
+from services.control import reservation as reservation_module
 
 logger = logging.getLogger(__name__)
 
@@ -291,17 +292,38 @@ def get_receipt(companyid: str, receiptno: str):
         header["expenses"] = [_row_dict(cursor, row) for row in cursor.fetchall()]
         header["delete_lock_label"], header["delete_lock"], header["delete_lock_docs"] = _delete_lock(
             cursor, companyid, receiptno, header.get("receptdate"))
+        # 담당자 칸을 잠그는 사유 (월마감 · 이 전표의 승인 대기 요청) — 서버의 담당자 수정 검사와 같은 조건. 수불 확정은 화면이 따로 잠근다
+        header["edit_lock"] = (_edit_lock(cursor, companyid, receiptno, header.get("receptdate")) or (None, None))[1]
     return header
+
+
+def _edit_lock(cursor, companyid: str, receiptno: str, receptdate) -> tuple[str, str] | None:
+    """담당자 수정 · 삭제를 모두 막는 사유 (배지 문구, 안내 문구): 월마감 / 이 전표에 대기 중인 승인요청.
+    서버 검사와 같은 조건 — 담당자 수정 = month_close.ensure_open + Approval.ensure_no_pending, 삭제 = 같은 둘."""
+    through = month_close_module.closed_through(cursor, companyid)
+    day = month_close_module._to_date(receptdate)
+    if through and day and day <= through:
+        return "월마감 · 수정 불가", (f"{through:%Y-%m}월까지 마감되어 {day:%Y-%m-%d} 일자 전표는 수정 · 삭제할 수 없습니다. "
+                                    "월마감 관리에서 마감을 취소한 뒤 다시 시도해 주세요.")
+    cursor.execute(
+        """SELECT requestno FROM approval_request01t
+           WHERE companyid = %s AND target = 'INBOUND' AND ref_no = %s AND status IN ('PENDING', 'PROCESSING')
+           ORDER BY createdat LIMIT 1""",
+        (companyid, receiptno),
+    )
+    pending = cursor.fetchone()
+    if pending:
+        return ("승인 대기 · 수정 불가",
+                f"승인 대기 중인 요청({pending[0]})이 있어 수정 · 삭제할 수 없습니다. 요청이 처리된 뒤 다시 시도해 주세요.")
+    return None
 
 
 def _delete_lock(cursor, companyid: str, receiptno: str, receptdate) -> tuple[str | None, str | None, list[dict]]:
     """삭제를 막는 사유 (배지 문구, 삭제 창 문구, 막는 전표 목록) — delete_receipt 와 같은 조건. 수불 확정은 화면이 따로 표시한다.
     막는 전표 목록 = [{"kind": "매출", "nos": [...최대 20건], "count": 전체 건수}, ...] (화면이 배지를 누르면 보여 준다)"""
-    through = month_close_module.closed_through(cursor, companyid)
-    day = month_close_module._to_date(receptdate)
-    if through and day and day <= through:
-        return "월마감 · 삭제 불가", (f"{through:%Y-%m}월까지 마감되어 {day:%Y-%m-%d} 일자 전표는 삭제할 수 없습니다. "
-                                    "월마감 관리에서 마감을 취소한 뒤 삭제해 주세요."), []
+    locked = _edit_lock(cursor, companyid, receiptno, receptdate)
+    if locked:
+        return locked[0], locked[1], []
 
     def docs(kind: str, sql: str) -> dict | None:
         cursor.execute(f"SELECT no, COUNT(*) OVER () FROM ({sql}) AS t ORDER BY no LIMIT 20", (companyid, receiptno))
@@ -325,7 +347,25 @@ def _delete_lock(cursor, companyid: str, receiptno: str, receptdate) -> tuple[st
         names = "·".join(found["kind"] for found in used)
         return (f"{names} 사용 · 삭제 불가",
                 f"입고 재고가 {names}에 사용되어 입고전표를 삭제할 수 없습니다. {names} 전표를 먼저 삭제해 주세요.", used)
+    # 다른 승인요청(매입반품 등록 · 매출 등)이 이 입고 재고를 예약했으면 삭제를 막는다 (delete_receipt 와 같은 조건)
+    reserved = _reserving_requests(cursor, companyid, receiptno)
+    if reserved:
+        return ("승인 대기 · 삭제 불가",
+                f"이 입고 재고가 승인 대기 중인 요청({', '.join(reserved[:3])}{' 외' if len(reserved) > 3 else ''})에 예약되어 "
+                "입고전표를 삭제할 수 없습니다. 요청이 처리된 뒤 다시 시도해 주세요.",
+                [{"kind": "승인요청", "nos": reserved[:20], "count": len(reserved)}])
     return None, None, []
+
+
+def _reserving_requests(cursor, companyid: str, receiptno: str) -> list[str]:
+    """이 입고의 재고(LOT)를 예약한 대기 중 승인요청 번호 (승인 실행 중인 요청 자신은 제외)."""
+    cursor.execute(
+        "SELECT lineno FROM Inbound02t WHERE companyid = %s AND receiptno = %s",
+        (companyid, receiptno),
+    )
+    keys = [("INBOUND", receiptno, int(row[0] or 0)) for row in cursor.fetchall()]
+    taken = reservation_module.reserved_by_others(cursor, companyid, keys)
+    return sorted({no.strip() for requests in taken.values() for no in requests.split(",") if no.strip()})
 
 
 def _next_receiptno(cursor, companyid: str) -> str:
@@ -809,6 +849,10 @@ def delete_receipt(companyid: str, receiptno: str):
         )
         if cursor.fetchone()[0]:
             raise ValueError("입고 재고가 출고·가공·재고이전에 사용되어 입고전표를 삭제할 수 없습니다.")
+        reserved = _reserving_requests(cursor, companyid, receiptno)
+        if reserved:
+            raise ValueError(f"이 입고 재고가 승인 대기 중인 요청({', '.join(reserved[:3])}{' 외' if len(reserved) > 3 else ''})에 "
+                             "예약되어 입고전표를 삭제할 수 없습니다. 요청이 처리된 뒤 다시 시도해 주세요.")
         current_stock_module.reverse_document(cursor, companyid, "IN", receiptno)
         cursor.execute("DELETE FROM Inbound02t WHERE companyid = %s AND receiptno = %s", (companyid, receiptno))
         cursor.execute("DELETE FROM Inbound01t WHERE companyid = %s AND receiptno = %s", (companyid, receiptno))

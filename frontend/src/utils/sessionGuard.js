@@ -5,6 +5,7 @@ import { clearAllDirty } from './dirtyRegistry';
 export const SESSION_REPLACED_MESSAGE = '다른 곳에서 같은 계정으로 로그인하여 접속이 종료되었습니다.';
 export const SESSION_ENDED_MESSAGE = '접속이 종료되었습니다. 다시 로그인해 주세요.';
 export const SESSION_EXPIRED_MESSAGE = '로그인이 만료되었습니다. 다시 로그인해 주세요.';
+export const SESSION_RETIRED_PREFIX = '퇴직 처리된 계정입니다';   // 서버 security.RETIRED_PREFIX
 export const LOGIN_NOTICE_KEY = 'login_notice';
 
 export const AUTH_KEYS = ['access_token', 'user_name', 'user_email', 'user_company', 'user_companyname', 'user_authority'];
@@ -28,6 +29,7 @@ function isApiUrl(url) {
 
 function noticeFor(detail) {
   if (detail === SESSION_REPLACED_MESSAGE || detail === SESSION_ENDED_MESSAGE) return detail;
+  if (detail.startsWith(SESSION_RETIRED_PREFIX)) return detail;   // 퇴직 처리로 접속 종료
   return SESSION_EXPIRED_MESSAGE;
 }
 

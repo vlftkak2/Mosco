@@ -369,17 +369,17 @@ def _gross_profit_violations(companyid: str) -> list[str]:
     return problems
 
 
-# Independent ledger: receivable / payable per customer code (supply amount basis, all dates).
+# Independent ledger: receivable / payable per customer code (all dates). %(v)s = with VAT (여신 통제 기준), else supply amount basis.
 LEDGER_SQL = """
 WITH moves AS (
-    SELECT h.customcode code, d.supplyamt recv, 0::numeric pay FROM outbound02t d JOIN outbound01t h USING (companyid, receiptno) WHERE d.companyid = %(c)s
-    UNION ALL SELECT h.customcode, x.supplyamt, 0 FROM outbound03t x JOIN outbound01t h USING (companyid, receiptno)
+    SELECT h.customcode code, (d.supplyamt + CASE WHEN %(v)s THEN COALESCE(d.vat, 0) ELSE 0 END) recv, 0::numeric pay FROM outbound02t d JOIN outbound01t h USING (companyid, receiptno) WHERE d.companyid = %(c)s
+    UNION ALL SELECT h.customcode, (CASE WHEN %(v)s THEN x.totalamt ELSE x.supplyamt END), 0 FROM outbound03t x JOIN outbound01t h USING (companyid, receiptno)
               WHERE x.companyid = %(c)s AND x.purchaseyn <> 'Y'
-    UNION ALL SELECT x.customcode, 0, x.supplyamt FROM outbound03t x WHERE x.companyid = %(c)s AND x.purchaseyn = 'Y'
-    UNION ALL SELECT h.customcode, 0, d.supplyamt FROM inbound02t d JOIN inbound01t h USING (companyid, receiptno) WHERE d.companyid = %(c)s
-    UNION ALL SELECT COALESCE(NULLIF(BTRIM(x.customcode), ''), h.customcode), 0, x.supplyamt
+    UNION ALL SELECT x.customcode, 0, (CASE WHEN %(v)s THEN x.totalamt ELSE x.supplyamt END) FROM outbound03t x WHERE x.companyid = %(c)s AND x.purchaseyn = 'Y'
+    UNION ALL SELECT h.customcode, 0, (d.supplyamt + CASE WHEN %(v)s THEN COALESCE(d.vat, 0) ELSE 0 END) FROM inbound02t d JOIN inbound01t h USING (companyid, receiptno) WHERE d.companyid = %(c)s
+    UNION ALL SELECT COALESCE(NULLIF(BTRIM(x.customcode), ''), h.customcode), 0, (CASE WHEN %(v)s THEN x.totalamt ELSE x.supplyamt END)
               FROM inbound03t x JOIN inbound01t h USING (companyid, receiptno) WHERE x.companyid = %(c)s
-    UNION ALL SELECT h.customcode, 0, d.supplyamt FROM process02t d JOIN process01t h USING (companyid, processno) WHERE d.companyid = %(c)s
+    UNION ALL SELECT h.customcode, 0, (d.supplyamt + CASE WHEN %(v)s THEN COALESCE(d.vat, 0) ELSE 0 END) FROM process02t d JOIN process01t h USING (companyid, processno) WHERE d.companyid = %(c)s
     UNION ALL SELECT h.customcode,
                      CASE WHEN h.transactiontype = 'RECEIPT' THEN -(d.totalamt + d.offsetamt + d.lossamt - d.chargeamt) ELSE -d.offsetamt END,
                      CASE WHEN h.transactiontype = 'PAYMENT' THEN -(d.totalamt + d.offsetamt - d.lossamt + d.chargeamt) ELSE -d.offsetamt END
@@ -389,9 +389,9 @@ WITH moves AS (
                      CASE WHEN h.transactiontype = 'PAYMENT' THEN d.instrumentamt ELSE 0 END
               FROM receiptpayment02t d JOIN receiptpayment01t h USING (companyid, receiptno)
               WHERE d.companyid = %(c)s AND d.instrumentstatus = 'DISHONORED' AND d.processdate IS NOT NULL AND d.instrumentamt > 0
-    UNION ALL SELECT h.customcode, -d.supplyamt, 0 FROM outboundreturn02t d JOIN outboundreturn01t h USING (companyid, receiptno)
+    UNION ALL SELECT h.customcode, -(d.supplyamt + CASE WHEN %(v)s THEN COALESCE(d.vat, 0) ELSE 0 END), 0 FROM outboundreturn02t d JOIN outboundreturn01t h USING (companyid, receiptno)
               WHERE d.companyid = %(c)s
-    UNION ALL SELECT h.customcode, 0, -d.supplyamt FROM inboundreturn02t d JOIN inboundreturn01t h USING (companyid, receiptno)
+    UNION ALL SELECT h.customcode, 0, -(d.supplyamt + CASE WHEN %(v)s THEN COALESCE(d.vat, 0) ELSE 0 END) FROM inboundreturn02t d JOIN inboundreturn01t h USING (companyid, receiptno)
               WHERE d.companyid = %(c)s
     UNION ALL SELECT customercode, openingreceivable, openingpayable FROM customer01t WHERE companyid = %(c)s
 )
@@ -399,9 +399,9 @@ SELECT code, SUM(recv) recv, SUM(pay) pay FROM moves GROUP BY code
 """
 
 
-def expected_ledger(companyid: str) -> dict[str, tuple[Decimal, Decimal]]:
+def expected_ledger(companyid: str, with_vat: bool = False) -> dict[str, tuple[Decimal, Decimal]]:
     with db.connect() as connection, connection.cursor() as cursor:
-        cursor.execute(LEDGER_SQL, {"c": companyid})
+        cursor.execute(LEDGER_SQL, {"c": companyid, "v": bool(with_vat)})
         return {code: (Decimal(recv or 0), Decimal(pay or 0)) for code, recv, pay in cursor.fetchall()}
 
 
@@ -410,6 +410,7 @@ def _ledger_violations(companyid: str) -> list[str]:
 
     problems = []
     expected = expected_ledger(companyid)
+    expected_vat = expected_ledger(companyid, with_vat=True)
     with db.connect() as connection, connection.cursor() as cursor:
         cursor.execute("SELECT ledgerstartdate FROM company01t WHERE companyid = %s", (companyid,))
         start = cursor.fetchone()[0]
@@ -428,8 +429,12 @@ def _ledger_violations(companyid: str) -> list[str]:
                 problems.append(f"ledger single {code}: expected recv={recv} pay={pay}, got {closing}")
         with db.connect() as connection, connection.cursor() as cursor:
             credit = Decimal(ledger.receivable_balance(cursor, companyid, code))
+            credit_vat = Decimal(ledger.receivable_balance(cursor, companyid, code, with_vat=True))
         if abs(credit - recv) > TOL:
             problems.append(f"credit-control receivable {code}: expected {recv}, got {credit}")
+        want_vat = expected_vat.get(code, (ZERO, ZERO))[0]
+        if abs(credit_vat - want_vat) > TOL:
+            problems.append(f"credit-control receivable with VAT {code}: expected {want_vat}, got {credit_vat}")
     for code in listed:
         if code not in expected:
             problems.append(f"ledger lists unknown customer {code}: {listed[code]}")

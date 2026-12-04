@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Loader, Modal } from '@mantine/core';
 import classes from '../../styles/pages/StockCostHistoryModal.module.css';
 import { apiErrorMessage } from '../../utils/apiError';
+import LotFlowDiagram, { flowKey } from './LotFlowDiagram';
 import { ColumnResizeHandle, pickerClasses, useResizableColumns } from '../../components/common/PickerModal';   // 머리글 오른쪽 끝을 끌어 칸 너비 조절
 
 // 현재고 > 행 더블클릭: 재고 원가 이력.
@@ -76,6 +77,20 @@ export default function StockCostHistoryModal({ lot, onClose }) {
   const stepCols = useResizableColumns(STEP_COLUMNS);
   const [state, setState] = useState({ key: '', data: null, error: '' });
   const key = lot ? `${lot.sourcetype}:${lot.sourceno}:${lot.sourceline}` : '';
+  // 로트 족보 ↔ 표: 고른 줄 (다른 재고를 열면 자동으로 풀림)
+  const [focus, setFocus] = useState({ lot: '', key: '' });
+  const focusKey = focus.lot === key ? focus.key : '';
+  const bodyRef = useRef(null);
+  const pick = (target, scroll) => {
+    setFocus({ lot: key, key: target });
+    if (!scroll) return;
+    // 창 본문만 스크롤 (scrollIntoView 는 창 바깥까지 밀어 올려 머리 · 닫기 버튼이 잘린다)
+    const body = bodyRef.current;
+    const row = body?.querySelector(`[data-flow-key="${CSS.escape(target)}"]`);
+    if (!row) return;
+    const offset = row.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    body.scrollTo({ top: body.scrollTop + offset - (body.clientHeight - row.offsetHeight) / 2, behavior: 'smooth' });
+  };
 
   useEffect(() => {
     if (!lot) return undefined;
@@ -120,7 +135,7 @@ export default function StockCostHistoryModal({ lot, onClose }) {
 
       {!ready ? <div className={classes.message}><Loader color="red" size="sm" />불러오는 중</div>
         : (state.error || !data) ? <div className={classes.message}>{state.error || '원가 이력이 없습니다.'}</div>
-          : <div className={classes.body}>
+          : <div className={classes.body} ref={bodyRef}>
             {/* 요약: 입고원가 − 출고원가 = 재고금액 (+ kg당 원가) · 아래 중량 막대 */}
             <section className={classes.summary}>
               <div className={classes.equation}>
@@ -136,13 +151,22 @@ export default function StockCostHistoryModal({ lot, onClose }) {
 
             <section className={classes.section}>
               <div className={classes.sectionHead}>
+                <h3>로트 족보</h3>
+                <p>원 전표에서 나뉜 모든 흐름입니다.</p>
+              </div>
+              <LotFlowDiagram tree={data.tree} truncated={data.tree_truncated} origin={data.origin} steps={steps}
+                focusKey={focusKey} onPick={(target) => pick(target, true)} />
+            </section>
+
+            <section className={classes.section}>
+              <div className={classes.sectionHead}>
                 <h3>원가 구성</h3>
-                <p>원 전표부터 이 재고가 만들어지기까지 원가가 어떻게 정해졌는지 순서대로 보여줍니다.</p>
               </div>
               {/* 원 전표 → … → 현재 재고: 한 줄씩 (번호 · 구분 · 일자 · 전표 · 중량 · 금액, 아래 산식) */}
               <ol className={classes.rows}>
-                {data.origin.map((entry, index) => <li key={`${entry.is_out ? 'out' : 'lot'}:${entry.receiptno}:${entry.lineno}`}
-                  className={`${classes.row} ${entry.is_out ? classes.stepOut : ''} ${entry.is_this ? classes.stepThis : ''}`}>
+                {data.origin.map((entry, index) => { const rowKey = flowKey(entry.is_out ? 'out' : 'lot', entry.receiptno, entry.lineno); return <li key={rowKey}
+                  data-flow-key={rowKey} onClick={() => pick(rowKey, false)}
+                  className={`${classes.row} ${entry.is_out ? classes.stepOut : ''} ${entry.is_this ? classes.stepThis : ''} ${focusKey === rowKey ? classes.focused : ''}`}>
                   <span className={classes.stepNum}>{index + 1}</span>
                   <div className={classes.rowBody}>
                     <div className={classes.rowMain}>
@@ -158,7 +182,7 @@ export default function StockCostHistoryModal({ lot, onClose }) {
                     </div>
                     {originDetail(entry) && <div className={classes.stepDetail}>{originDetail(entry)}</div>}
                   </div>
-                </li>)}
+                </li>; })}
               </ol>
             </section>
 
@@ -172,7 +196,8 @@ export default function StockCostHistoryModal({ lot, onClose }) {
                   <colgroup>{STEP_COLUMNS.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: column.fill && stepCols.widthOf(column) === column.width ? undefined : stepCols.widthOf(column) }} />)}</colgroup>
                   <thead><tr>{STEP_COLUMNS.map((column) => <th key={column.key} className={`${column.right ? classes.r : ''} ${pickerClasses.resizableHead}`}>
                     {column.label}<ColumnResizeHandle column={column} columns={stepCols} /></th>)}</tr></thead>
-                  <tbody>{steps.map((step) => { const formula = stepFormula(step); return <tr key={`${step.receiptno}:${step.lineno}`}>
+                  <tbody>{steps.map((step) => { const formula = stepFormula(step); const rowKey = flowKey('step', step.receiptno, step.lineno); return <tr key={rowKey}
+                    data-flow-key={rowKey} onClick={() => pick(rowKey, false)} className={focusKey === rowKey ? classes.focused : ''}>
                     <td>{day(step.iniodate)}</td>
                     <td>{step.kindname}</td>
                     <td className={classes.mono}>{docNo(step.receiptno, step.lineno)}</td>

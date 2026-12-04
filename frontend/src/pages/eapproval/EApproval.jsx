@@ -1,4 +1,4 @@
-// 전자결재 (메뉴: EAPPROVAL) — 신규작성 · 임시저장함 · 신청내역 · 결재함
+// 전자결재 (메뉴: EAPPROVAL) — 새 문서 작성 · 임시저장함 · 내 결재현황 · 결재함
 // 양식(휴가신청서 · 출장신청서 · 업무보고서)을 작성해 신청하면 양식별 기본 결재선(결재양식관리에서 고정)대로 1차 → 2차 … 승인.
 // 서버: backend/services/eapproval/EApproval.py
 import { Fragment, memo, useCallback, useContext, useEffect, useEffectEvent, useRef, useState } from 'react';
@@ -20,7 +20,7 @@ import { apiErrorMessage } from '../../utils/apiError';
 import { CustomFields, CustomRead } from './CustomFormView';
 import StampGrid from './StampGrid';
 import { MenuAccessContext } from '../../components/layout/MainLayout';
-import { ControlRequestsTab, loadControlSummary, peekControlSummary } from '../system/ControlManagement';
+import { ControlRequestDetail } from '../system/ControlManagement';
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } });
 const errorText = (error, fallback = '처리하지 못했습니다.') => apiErrorMessage(error, fallback);
@@ -43,7 +43,7 @@ const StatusPill = ({ status, label }) => <span className={`${own.pill} ${STATUS
 const FORM_OPTIONS = [{ value: '', label: '전체 양식' }, { value: 'LEAVE', label: '휴가신청서' }, { value: 'TRIP', label: '출장신청서' }, { value: 'REPORT', label: '업무보고서' }];
 // 필터 드롭다운: 입력칸보다 좁아지지 않고 글자가 한 줄에 들어가게
 const FILTER_DROPDOWN = { width: 150, position: 'bottom-start' };
-const STATUS_OPTIONS = [{ value: '', label: '전체 상태' }, { value: 'PENDING', label: '결재중' }, { value: 'APPROVED', label: '완료' }, { value: 'REJECTED', label: '반려' }];
+const STATUS_OPTIONS = [{ value: '', label: '전체 상태' }, { value: 'PENDING', label: '진행중' }, { value: 'APPROVED', label: '완료' }, { value: 'REJECTED', label: '반려' }];
 // 하루 안에서 시간으로 쓰는 휴가 (반차 0.5일 · 반반차 0.25일)
 const PART_DAYS = { HALF_AM: 0.5, HALF_PM: 0.5, QUARTER: 0.25 };
 const isPart = (kind) => kind in PART_DAYS;
@@ -74,13 +74,13 @@ function LeaveBox({ leave, requestDays }) {
   return <div>
     <span className={ea.label}>연차 현황 ({leave.year}년)</span>
     <table className={ea.leaveTable}>
-      <thead><tr><th>발생</th><th>사용</th><th>결재중</th><th>잔여</th><th>신청 후 잔여</th></tr></thead>
+      <thead><tr><th>발생</th><th>사용</th><th>진행중</th><th>잔여</th><th>신청 후 잔여</th></tr></thead>
       <tbody><tr>
         <td>{num(leave.granted)}</td><td>{num(leave.used)}</td><td>{num(leave.pending)}</td><td>{num(leave.remain)}</td>
         <td className={after < 0 ? ea.over : ea.after}>{num(after)}{after < 0 ? ' (초과)' : ''}</td>
       </tr></tbody>
     </table>
-    {!leave.registered && <div className={ea.hint}>올해 연차 발생 일수가 아직 등록되지 않았습니다. (결재양식관리 › 연차 관리)</div>}
+    {!leave.registered && <div className={ea.hint}>올해 연차 발생 일수가 등록되지 않았습니다. 인사 › 휴가설정 › 연차 관리에서 등록할 수 있습니다.</div>}
   </div>;
 }
 
@@ -229,7 +229,7 @@ function WriteTab({ setup, draft, onSaved, onBack }) {
       window.dispatchEvent(new Event('eapproval-changed'));
       onSaved?.(kind, data.docno);
     } catch (error) {
-      notifications.show({ title: kind === 'submit' ? '신청할 수 없습니다' : '임시저장 실패', message: errorText(error), color: 'red' });
+      notifications.show({ title: kind === 'submit' ? '신청하지 못했습니다' : '임시저장하지 못했습니다', message: errorText(error), color: 'red' });
     } finally { setBusy(false); }
   };
   const remove = async () => {
@@ -240,7 +240,7 @@ function WriteTab({ setup, draft, onSaved, onBack }) {
       notifications.show({ title: '삭제했습니다', message: docno, color: 'teal' });
       onSaved?.('delete', docno);
     } catch (error) {
-      notifications.show({ title: '삭제 실패', message: errorText(error), color: 'red' });
+      notifications.show({ title: '삭제하지 못했습니다', message: errorText(error), color: 'red' });
     } finally { setBusy(false); }
   };
 
@@ -248,7 +248,7 @@ function WriteTab({ setup, draft, onSaved, onBack }) {
   if (!formcode || !form) return <FormCards forms={forms} categories={setup?.categories} onPick={pick} />;
   return <div className={ea.writeWrap}>
     <Paper className={ea.sheetPanel} withBorder>
-      <button type="button" className={ea.backLink} onClick={goBack}>‹ 뒤로가기</button>
+      <button type="button" className={ea.backLink} onClick={goBack}>{onBack ? '‹ 임시저장함' : '‹ 양식 선택'}</button>
       <div className={ea.docHead}>
         <div>
           <h2 className={ea.docTitle}>{form?.formname || ''}</h2>
@@ -276,7 +276,7 @@ function WriteTab({ setup, draft, onSaved, onBack }) {
         <div className={ea.sideTitle}>신청 안내</div>
         <ul className={ea.guide} style={{ marginTop: 6 }}>
           <li>결재선은 회사에서 양식별로 지정한 순서에 따라 진행됩니다.</li>
-          <li>결재가 시작되기 전이라면 신청내역에서 신청을 회수할 수 있습니다.</li>
+          <li>첫 결재 전까지는 내 결재현황에서 회수할 수 있습니다.</li>
           <li>결재자 중 한 명이라도 반려하면 결재가 종료됩니다.</li>
           {formcode === 'LEAVE' && <li>연차 · 반차(0.5일) · 반반차(0.25일)는 연차에서 차감됩니다. 주말은 제외됩니다.</li>}
         </ul>
@@ -285,7 +285,7 @@ function WriteTab({ setup, draft, onSaved, onBack }) {
     <ConfirmDeleteModal opened={deleteOpen} onClose={() => setDeleteOpen(false)} onConfirm={remove} loading={busy}
       title="임시저장 문서를 삭제할까요?" target={docno} message="작성한 내용이 모두 삭제되며" note="삭제한 문서는 복구할 수 없습니다." />
     <ConfirmDeleteModal opened={leaveAsk} onClose={() => setLeaveAsk(false)} onConfirm={() => { setLeaveAsk(false); setTouched(false); setFormcode(null); }}
-      showIcon={false} title="작성 중인 내용이 있습니다" target={form?.formname} message="양식 선택으로 돌아가면 입력한 내용이 사라집니다." note="필요하면 먼저 [임시저장]하세요." confirmLabel="돌아가기" />
+      showIcon={false} title="작성 중인 내용이 있습니다" target={form?.formname} message="양식 선택으로 돌아가면 입력한 내용이 사라집니다." note="내용을 유지하려면 먼저 임시저장하세요." confirmLabel="돌아가기" />
   </div>;
 }
 
@@ -303,7 +303,7 @@ function DocDetail({ docno, setup, onChanged, onRewrite, onWithdrawn }) {
       const { data } = await axios.get(`/api/eapproval/docs/${encodeURIComponent(docno)}`, authConfig());
       if (current.current === docno) setDoc(data);
     } catch (error) {
-      notifications.show({ title: '문서 조회 실패', message: errorText(error), color: 'red' });
+      notifications.show({ title: '문서를 불러오지 못했습니다', message: errorText(error), color: 'red' });
     }
   }, [docno]);
   const runLoad = useEffectEvent(() => { void load(); });
@@ -314,28 +314,35 @@ function DocDetail({ docno, setup, onChanged, onRewrite, onWithdrawn }) {
     try {
       const body = kind === 'withdraw' ? {} : { comment };
       await axios.post(`/api/eapproval/docs/${encodeURIComponent(docno)}/${kind}`, body, authConfig());
-      notifications.show({ title: { approve: '승인했습니다', reject: '반려했습니다', withdraw: '회수했습니다. 임시저장함에서 수정할 수 있습니다.' }[kind], message: docno, color: 'teal' });
+      notifications.show({ title: { approve: '승인했습니다', reject: '반려했습니다', withdraw: '회수했습니다' }[kind],
+        message: kind === 'withdraw' ? `${docno} · 임시저장함에서 수정한 뒤 다시 신청할 수 있습니다.` : docno, color: 'teal' });
       window.dispatchEvent(new Event('eapproval-changed'));
       if (kind === 'withdraw' && onWithdrawn) { onWithdrawn(docno); return; }
       setComment(''); setRejecting(false);
       await load();
       onChanged?.();
     } catch (error) {
-      notifications.show({ title: '처리할 수 없습니다', message: errorText(error), color: 'red', autoClose: 8000 });
+      notifications.show({ title: '처리하지 못했습니다', message: errorText(error), color: 'red', autoClose: 8000 });
     } finally { setBusy(false); }
   };
 
   if (!docno) return <div className={own.empty}>목록에서 문서를 선택하세요.</div>;
   const view = doc?.docno === docno ? doc : null;
   if (!view) return <div className={own.detail}><div className={own.loadingRow}><Loader size="xs" color="red" /></div></div>;
+  // 결재가 끝난 문서: 마지막으로 처리한 단계 (승인 = 마지막 단계, 반려 = 반려한 단계)
+  const decided = view.status === 'APPROVED' || view.status === 'REJECTED'
+    ? [...view.steps].reverse().find((x) => x.status === view.status && x.acted_at) : null;
   return <div key={view.docno} className={`${own.detail} ${own.detailFade}`}>
-    <div className={ea.docHead}>
-      <div>
-        <Group gap={8}><h2 className={ea.docTitle} style={{ fontSize: 19 }}>{view.formname}</h2><StatusPill status={view.status} label={view.status_label} /></Group>
-        <div className={ea.docMeta}>{view.docno} · {view.writer_name}{view.writer_team ? ` (${view.writer_team})` : ''} · 신청 {kst(view.submitted_at) || '-'}</div>
-      </div>
-      <StampGrid writer={{ name: view.writer_name, team: view.writer_team }} steps={view.steps} currentStep={view.current_step} status={view.status} submittedAt={view.submitted_at} />
+    {/* 머리: 통제 요청 상세와 같은 배치 — [양식 · 상태 ······ 번호] / 누가 · 언제 / 결재선 */}
+    <div className={own.detailHead}>
+      <div className={own.detailTitle}><span className={own.kind}>{view.formname}</span><StatusPill status={view.status} label={view.status_label} /></div>
+      <span className={own.reqNo}>{view.docno}</span>
     </div>
+    <div className={own.metaLine}>
+      <span><b>{view.writer_name}</b>{view.writer_team ? ` (${view.writer_team})` : ''} 신청 · {kst(view.submitted_at) || '-'}</span>
+      {decided && <span><b>{decided.acted_name || decided.name}</b> {decided.status === 'REJECTED' ? '반려' : '승인'} · {kst(decided.acted_at)}</span>}
+    </div>
+    <StampGrid writer={{ name: view.writer_name, team: view.writer_team }} steps={view.steps} currentStep={view.current_step} status={view.status} submittedAt={view.submitted_at} />
     {view.content?._form ? <CustomRead content={view.content} /> : <div className={ea.readGrid}>
       {readRows(view, setup).map(([label, value]) => <Fragment key={label}><div>{label}</div><div>{value || '-'}</div></Fragment>)}
     </div>}
@@ -347,17 +354,17 @@ function DocDetail({ docno, setup, onChanged, onRewrite, onWithdrawn }) {
     </div>)}
     {view.my_wait_step && <div className={ea.waitNote}>
       <b>{view.my_wait_step}차 결재 대기</b>
-      <span>{(view.steps.find((x) => x.step === view.current_step) || {}).name || '앞 결재자'}님의 {view.current_step}차 결재가 끝난 뒤 결재할 수 있습니다.</span>
+      <span>{(view.steps.find((x) => x.step === view.current_step) || {}).name || '앞 결재자'}님의 {view.current_step}차 결재가 완료되면 결재할 수 있습니다.</span>
     </div>}
-    {(view.can_approve || view.can_withdraw || view.status === 'REJECTED') && <div className={own.actions}>
+    {(view.can_approve || view.can_withdraw || (view.status === 'REJECTED' && view.writer === localStorage.getItem('user_email'))) && <div className={own.actions}>
       {view.can_approve && (rejecting ? <>
-        <Textarea className={own.reasonInput} placeholder="반려 사유" autosize minRows={2} maxLength={500} data-autofocus value={comment} onChange={(event) => setComment(event.currentTarget.value)} />
+        <Textarea className={own.reasonInput} placeholder="반려 사유를 입력하세요 (필수)" autosize minRows={2} maxLength={500} data-autofocus value={comment} onChange={(event) => setComment(event.currentTarget.value)} />
         <Group gap={6} justify="flex-end">
-          <button type="button" className={`${own.btn} ${own.gray}`} disabled={busy} onClick={() => setRejecting(false)}>닫기</button>
+          <button type="button" className={`${own.btn} ${own.gray}`} disabled={busy} onClick={() => setRejecting(false)}>취소</button>
           <button type="button" className={`${own.btn} ${own.navy}`} disabled={busy || !comment.trim()} onClick={() => act('reject')}>반려</button>
         </Group>
       </> : <>
-        <TextInput className={own.reasonInput} placeholder="의견 (선택)" maxLength={500} value={comment} onChange={(event) => setComment(event.currentTarget.value)} />
+        <TextInput className={own.reasonInput} placeholder="결재 의견 (선택)" maxLength={500} value={comment} onChange={(event) => setComment(event.currentTarget.value)} />
         <Group gap={6} justify="flex-end">
           <button type="button" className={`${own.btn} ${own.navy}`} disabled={busy} onClick={() => setRejecting(true)}>반려</button>
           <button type="button" className={`${own.btn} ${own.red}`} disabled={busy} onClick={() => act('approve')}>승인</button>
@@ -427,7 +434,7 @@ function ListTab({ box: initialBox, setup, reloadKey, onOpenDraft, onRewrite, on
       if (id !== requestId.current) return;
       setResult(data); setPage(nextPage);
     } catch (error) {
-      if (id === requestId.current) notifications.show({ title: '목록 조회 실패', message: errorText(error), color: 'red' });
+      if (id === requestId.current) notifications.show({ title: '목록을 불러오지 못했습니다', message: errorText(error), color: 'red' });
     } finally { if (id === requestId.current) setLoading(false); }
   }, []);
   const runLoad = useEffectEvent((p, qy, b) => { void load(p, qy, b); });
@@ -448,8 +455,8 @@ function ListTab({ box: initialBox, setup, reloadKey, onOpenDraft, onRewrite, on
     <Paper className={`${sharedClasses.panel} ${own.listPanel}`} withBorder style={box === 'drafts' ? { flex: 1 } : undefined}>
       <div className={own.filterRow}>
         {(initialBox === 'todo' || initialBox === 'done') && <div className={own.seg} role="radiogroup" aria-label="결재함 구분" style={{ marginRight: 4 }}>
-          <button type="button" role="radio" aria-checked={box === 'todo'} className={box === 'todo' ? own.segOn : ''} onClick={() => { setBox('todo'); setSelected(null); }}>결재할 문서</button>
-          <button type="button" role="radio" aria-checked={box === 'done'} className={box === 'done' ? own.segOn : ''} onClick={() => { setBox('done'); setSelected(null); }}>결재한 문서</button>
+          <button type="button" role="radio" aria-checked={box === 'todo'} className={box === 'todo' ? own.segOn : ''} onClick={() => { setBox('todo'); setSelected(null); }}>결재 대기</button>
+          <button type="button" role="radio" aria-checked={box === 'done'} className={box === 'done' ? own.segOn : ''} onClick={() => { setBox('done'); setSelected(null); }}>결재 완료</button>
         </div>}
         {box !== 'todo' && <div className={own.period}>
           <ErpDateInput aria-label="시작일" value={filters.date_from} onChange={(event) => { const next = { ...filters, date_from: event.currentTarget.value }; setFilters(next); if (next.date_from) setQuery(next); }} />
@@ -460,7 +467,7 @@ function ListTab({ box: initialBox, setup, reloadKey, onOpenDraft, onRewrite, on
           onChange={(value) => { const next = { ...filters, status: value || '' }; setFilters(next); setQuery(next); }} />}
         <Select className={own.smallSelect} data={[...FORM_OPTIONS, ...(setup?.forms || []).filter((f) => f.custom).map((f) => ({ value: f.formcode, label: f.formname }))]} value={filters.formcode} allowDeselect={false} aria-label="양식" comboboxProps={FILTER_DROPDOWN}
           onChange={(value) => { const next = { ...filters, formcode: value || '' }; setFilters(next); setQuery(next); }} />
-        <TextInput className={own.search} placeholder="문서번호 · 제목 · 신청자 (Enter)" value={filters.q}
+        <TextInput className={own.search} placeholder="문서번호, 제목, 신청자 검색" value={filters.q}
           onChange={(event) => { const value = event.currentTarget.value; setFilters((current) => ({ ...current, q: value })); }}
           onKeyDown={(event) => { if (event.key === 'Enter') setQuery({ ...filters }); }} />
         {loading && <Loader size={12} color="red" />}
@@ -474,7 +481,7 @@ function ListTab({ box: initialBox, setup, reloadKey, onOpenDraft, onRewrite, on
           <tbody>
             {result.items.map((row) => <DocRow key={row.docno} row={row} box={box} selected={selected?.docno === row.docno} onSelect={select} />)}
             {!result.items.length && <tr><td colSpan={columns.length} className={own.center} style={{ height: 120, color: 'var(--dk-tx-9aa3af, #9aa3af)' }}>
-              {loading ? '조회 중' : { drafts: '임시저장한 문서가 없습니다', mine: '신청한 문서가 없습니다', todo: '결재할 문서가 없습니다', done: '결재한 문서가 없습니다' }[box]}
+              {loading ? '불러오는 중…' : { drafts: '임시저장한 문서가 없습니다.', mine: '신청한 문서가 없습니다.', todo: '결재할 문서가 없습니다.', done: '결재한 문서가 없습니다.' }[box]}
             </td></tr>}
           </tbody>
         </table>
@@ -497,19 +504,161 @@ export const EAPPROVAL_BOXES = {
   inbox: { path: '/EApprovalInbox', label: '결재함' },
 };
 
-// 결재함 · 내 결재현황은 [결재 문서 | 통제] 두 갈래. 통제는 통제관리(승인 통제)의 요청 목록 · 상세를 그대로 쓴다 (칸도 통제 그대로).
-//  결재 문서: 메뉴권한 '전자결재'
-//  통제 승인(결재함): 통제 설정에서 지정한 승인자 · 통제관리 권한자
-//  통제 요청(내 결재현황): 통제를 쓰는 회사의 직원 (서버 요약 active — 통제가 켜져 있거나 내 요청 · 승인자 지정이 있음)
-// 권한은 목록 · 상세 · 승인 API 가 서버에서 다시 확인한다.
-const KIND_TABS = {
-  inbox: [{ key: 'doc', label: '결재 문서' }, { key: 'control', label: '통제 승인' }],
-  mine: [{ key: 'doc', label: '결재 문서' }, { key: 'control', label: '통제 요청' }],
+// ── 결재함 · 내 결재현황: 결재 문서 + 통제 승인요청 한 목록 (서버: services/eapproval/ApprovalBox.py) ──
+//  결재함: [결재 대기 | 결재 완료] — 내가 결재선에 있는 것만 (회사 전체 통제 관리는 결재·통제 설정 › 진행 문서)
+//  내 결재현황: 내가 신청한 문서 · 내가 요청한 통제 건
+//  오른쪽 상세는 고른 줄의 종류대로 기존 상세(문서 상세 · 통제 상세)를 그대로 쓴다. 권한은 목록 · 상세 · 결재 API 가 다시 확인한다.
+const BOX_STATUS = [{ value: '', label: '전체 상태' }, { value: 'PENDING', label: '진행중' }, { value: 'APPROVED', label: '완료' },
+  { value: 'REJECTED', label: '반려' }, { value: 'CANCELED', label: '회수' }];
+const CONTROL_TARGETS = [['CUSTOMER', '거래처'], ['INBOUND', '매입'], ['INBOUND_RETURN', '매입반품'], ['OUTBOUND', '매출'], ['OUTBOUND_RETURN', '매출반품'], ['RECEIPT_PAYMENT', '수금/지급']];
+const BOX_STATUS_CLASS = { PENDING: own.wait, PROCESSING: own.wait, APPROVED: own.ok, REJECTED: own.no, CANCELED: own.muted };
+const BCOL = {
+  status: { key: 'status', label: '상태', width: 70, minWidth: 60, align: 'center' },
+  turn: { key: 'turn', label: '내 결재', width: 72, minWidth: 60, align: 'center' },
+  no: { key: 'no', label: '번호', width: 124, minWidth: 110 },
+  category: { key: 'category', label: '구분', width: 104, minWidth: 80 },
+  writer: { key: 'writer', label: '신청자', width: 62, minWidth: 56, align: 'center' },
+  title: { key: 'title', label: '제목', width: 260, minWidth: 120 },
+  progress: { key: 'progress', label: '결재 진행', width: 76, minWidth: 64, align: 'center' },
+  at: { key: 'at', label: '신청일시', width: 100, minWidth: 90, align: 'center' },
 };
-export const controlBoxAccess = (summary) => ({
-  inbox: Boolean(summary?.can_manage || summary?.is_approver),
-  mine: Boolean(summary?.active || summary?.can_manage),
+const BOX_COLUMNS = {
+  todo: [BCOL.turn, BCOL.no, BCOL.category, BCOL.writer, BCOL.title, BCOL.progress, BCOL.at],
+  done: [BCOL.status, BCOL.no, BCOL.category, BCOL.writer, BCOL.title, BCOL.progress, BCOL.at],
+  mine: [BCOL.status, BCOL.no, BCOL.category, BCOL.writer, BCOL.title, BCOL.progress, BCOL.at],
+};
+const BOX_EMPTY = { todo: '결재할 항목이 없습니다.', done: '결재한 항목이 없습니다.', mine: '신청한 항목이 없습니다.' };
+const rowKey = (row) => `${row.kind}:${row.no}`;
+const BOX_PAGE_SIZES = [{ value: '15', label: '15개씩' }, { value: '50', label: '50개씩' }, { value: '100', label: '100개씩' }, { value: '200', label: '200개씩' }];
+// 결재 진행: 진행 중이면 지금 결재자 이름 (끝난 건은 앞 칸 상태로 충분 — 비워 둔다). 자세한 단계는 마우스를 올리면 보인다
+function BoxProgress({ row }) {
+  const total = row.step_total || 0;
+  const pending = row.status === 'PENDING' || row.status === 'PROCESSING';
+  if (!total || !pending) return null;
+  if (row.stalled) return <span className={`${own.pill} ${own.no}`} title="현재 결재자의 계정을 사용할 수 없어 결재가 진행되지 않습니다">결재 멈춤</span>;
+  const title = `${total}단계 중 ${row.step_done || 0}단계 완료${row.current_approver_name ? ` · 현재 ${row.current_approver_name}` : ''}`;
+  return <>
+    <span title={title}>{row.current_approver_name}</span>
+    {row.warn && <span className={`${own.pill} ${own.wait}`} style={{ marginLeft: 6 }} title="다음 단계 결재자의 계정이 사용중지 상태여서 해당 단계에서 결재가 멈춥니다">멈춤 예정</span>}
+  </>;
+}
+// 신청일시: 올해는 월-일 시:분, 지난해 이전은 날짜만 (칸을 좁게)
+const boxTime = (value) => {
+  const text = listTime(value);
+  if (!text) return '';
+  return text.slice(0, 4) === kst(new Date().toISOString()).slice(0, 4) ? text.slice(5) : text.slice(0, 10);
+};
+const BoxRow = memo(function BoxRow({ row, box, selected, onSelect }) {
+  return <tr className={`${own.clickRow} ${selected ? own.selected : ''}`} onClick={() => onSelect(row)} tabIndex={0}
+    onKeyDown={(event) => { if (event.key === 'Enter') onSelect(row); }}>
+    {box === 'todo'
+      ? <td className={own.center}>{row.my_turn ? <span className={`${own.pill} ${own.no}`}>내 차례</span>
+        : <span className={`${own.pill} ${own.muted}`} title="이전 단계의 결재를 기다리고 있습니다">{row.my_step ? `${row.my_step}차 대기` : '대기'}</span>}</td>
+      : <td className={own.center}><span className={`${own.pill} ${BOX_STATUS_CLASS[row.status] || own.muted}`}>{row.status_label}</span></td>}
+    <td className={`${own.mono} ${own.ellipsis}`} title={row.no}>{row.no}</td>
+    {/* 구분: 종류(승인통제 · 전자결재)는 번호(CA · EA)로 보이니 뒤쪽만 */}
+    <td className={own.ellipsis} title={row.category}>{String(row.category || '').replace(/^(승인통제|전자결재) · /, '')}</td>
+    <td className={`${own.center} ${own.ellipsis}`}>{row.writer_name}</td>
+    <td className={own.ellipsis} title={row.title}>{row.title}</td>
+    <td className={`${own.center} ${own.ellipsis}`}><BoxProgress row={row} /></td>
+    <td className={`${own.mono} ${own.center}`} title={listTime(row.at)}>{boxTime(row.at)}</td>
+  </tr>;
 });
+
+function BoxTab({ box: initialBox, setup, hasDoc, reloadKey, onRewrite, onWithdrawn, initial }) {
+  const [box, setBox] = useState(initialBox);
+  const [filters, setFilters] = useState(() => ({ ...(initial ? { date_from: '', date_to: '' } : thisMonth()), status: '', category: '', q: '' }));
+  const [query, setQuery] = useState(filters);
+  const [result, setResult] = useState({ items: [], total: 0 });
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);   // 매입등록과 같은 15 · 50 · 100 · 200개씩
+  const [loading, setLoading] = useState(false);
+  const [selected, setSelected] = useState(initial || null);
+  const requestId = useRef(0);
+  const load = useCallback(async (nextPage, nextQuery, nextBox, nextSize) => {
+    const id = ++requestId.current;
+    setLoading(true);
+    try {
+      // 결재 대기는 기간 · 상태 없이 전부 (진행 중인 것만이라). 서버는 한 페이지 분량만 읽어 보낸다
+      const params = { box: nextBox, page: nextPage, page_size: nextSize, category: nextQuery.category, q: nextQuery.q.trim(),
+        ...(nextBox === 'todo' ? {} : { status: nextQuery.status, date_from: nextQuery.date_from || undefined, date_to: nextQuery.date_to || undefined }) };
+      const { data } = await axios.get('/api/eapproval/box', { ...authConfig(), params });
+      if (id !== requestId.current) return;
+      setResult(data); setPage(nextPage);
+      // 고른 줄의 상태가 바뀌었으면 상세도 따라가게 목록 행으로 바꿔 끼운다
+      setSelected((current) => (current ? data.items.find((row) => rowKey(row) === rowKey(current)) || current : current));
+    } catch (error) {
+      if (id === requestId.current) notifications.show({ title: '목록을 불러오지 못했습니다', message: errorText(error), color: 'red' });
+    } finally { if (id === requestId.current) setLoading(false); }
+  }, []);
+  const runLoad = useEffectEvent((p, qy, b) => { void load(p, qy, b, pageSize); });
+  useEffect(() => { runLoad(1, query, box); }, [query, box, reloadKey]);
+  const refresh = useEffectEvent(() => { void load(page, query, box, pageSize); });
+  usePageReactivated(() => { void load(page, query, box, pageSize); });
+  useEffect(() => {
+    const onChanged = () => refresh();
+    window.addEventListener('eapproval-changed', onChanged);   // 결재 문서 처리
+    window.addEventListener('approval-changed', onChanged);    // 통제 요청 처리
+    return () => { window.removeEventListener('eapproval-changed', onChanged); window.removeEventListener('approval-changed', onChanged); };
+  }, []);
+  const select = useCallback((row) => setSelected(row), []);
+  const columns = BOX_COLUMNS[box];
+  const resizable = useResizableColumns(columns);
+  const categoryOptions = [{ value: '', label: '전체 구분' },
+    ...(hasDoc ? [{ value: 'DOC', label: '전자결재 전체' }, ...(setup?.forms || []).map((f) => ({ value: `DOC:${f.formcode}`, label: `· ${f.formname}` }))] : []),
+    { value: 'CONTROL', label: '승인통제 전체' }, ...CONTROL_TARGETS.map(([code, label]) => ({ value: `CONTROL:${code}`, label: `· ${label}` }))];
+  const setFilter = (patch, apply = true) => { const next = { ...filters, ...patch }; setFilters(next); if (apply) setQuery(next); };
+
+  return <div className={own.split}>
+    <Paper className={`${sharedClasses.panel} ${own.listPanel}`} withBorder>
+      <div className={own.filterRow}>
+        {initialBox !== 'mine' && <div className={own.seg} role="radiogroup" aria-label="결재함 구분" style={{ marginRight: 4 }}>
+          <button type="button" role="radio" aria-checked={box === 'todo'} className={box === 'todo' ? own.segOn : ''} onClick={() => { setBox('todo'); setSelected(null); }}>결재 대기</button>
+          <button type="button" role="radio" aria-checked={box === 'done'} className={box === 'done' ? own.segOn : ''} onClick={() => { setBox('done'); setSelected(null); }}>결재 완료</button>
+        </div>}
+        {box !== 'todo' && <div className={own.period}>
+          <ErpDateInput aria-label="시작일" value={filters.date_from} onChange={(event) => { const v = event.currentTarget.value; setFilter({ date_from: v }, Boolean(v)); }} />
+          <span>~</span>
+          <ErpDateInput aria-label="종료일" value={filters.date_to} onChange={(event) => { const v = event.currentTarget.value; setFilter({ date_to: v }, Boolean(v)); }} />
+        </div>}
+        {box !== 'todo' && <Select className={own.smallSelect} data={BOX_STATUS} value={filters.status} allowDeselect={false} aria-label="상태" comboboxProps={FILTER_DROPDOWN}
+          onChange={(value) => setFilter({ status: value || '' })} />}
+        <Select className={own.smallSelect} data={categoryOptions} value={filters.category} allowDeselect={false} aria-label="구분" comboboxProps={{ ...FILTER_DROPDOWN, width: 190 }}
+          onChange={(value) => setFilter({ category: value || '' })} />
+        <TextInput className={own.search} placeholder="번호, 제목, 거래처, 신청자 검색" value={filters.q}
+          onChange={(event) => { const value = event.currentTarget.value; setFilters((current) => ({ ...current, q: value })); }}
+          onKeyDown={(event) => { if (event.key === 'Enter') setQuery({ ...filters }); }} />
+        {loading && <Loader size={12} color="red" />}
+      </div>
+      <div className={own.listScroll}>
+        <table className={own.table} style={{ width: `max(100%, ${resizable.tableWidth}px)` }}>
+          <colgroup>{columns.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: resizable.widthOf(column) }} />)}</colgroup>
+          <thead><tr>{columns.map((column) => <th key={column.key} className={`${pickerClasses.resizableHead} ${column.align === 'center' ? own.center : ''}`}>
+            {column.label}<ColumnResizeHandle column={column} columns={resizable} />
+          </th>)}</tr></thead>
+          <tbody>
+            {result.items.map((row) => <BoxRow key={rowKey(row)} row={row} box={box} selected={selected ? rowKey(selected) === rowKey(row) : false} onSelect={select} />)}
+            {!result.items.length && <tr><td colSpan={columns.length} className={own.center} style={{ height: 120, color: 'var(--dk-tx-9aa3af, #9aa3af)' }}>
+              {loading ? '불러오는 중…' : BOX_EMPTY[box]}</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      <div className={`${own.pager} ${own.pagerSplit}`}>
+        <Select aria-label="페이지당 표시 건수" data={BOX_PAGE_SIZES} value={String(pageSize)} w={96} size="xs" allowDeselect={false} comboboxProps={FILTER_DROPDOWN}
+          onChange={(value) => { if (value) { const next = Number(value); setPageSize(next); void load(1, query, box, next); } }} />
+        <span className={own.pagerTotal}>총 {Number(result.total || 0).toLocaleString()}건</span>
+        <Pagination size="sm" color="red" withEdges total={Math.max(1, Math.ceil((result.total || 0) / pageSize))} value={page}
+          disabled={!result.total} onChange={(next) => load(next, query, box, pageSize)} />
+      </div>
+    </Paper>
+    <Paper className={`${sharedClasses.panel} ${own.detailPanel}`} withBorder>
+      {!selected ? <div className={own.empty}>목록에서 항목을 선택하면 상세 내용이 표시됩니다.</div>
+        : selected.kind === 'control'
+          ? <ControlRequestDetail key={`c:${selected.no}`} preview={selected.item || { requestno: selected.no }} />   /* 처리하면 'approval-changed' 로 목록도 새로고침 */
+          : <DocDetail key={`d:${selected.no}`} docno={selected.no} setup={setup} onRewrite={onRewrite} onWithdrawn={onWithdrawn} />}
+    </Paper>
+  </div>;
+}
 
 export default function EApproval({ box = 'write' }) {
   const location = useLocation();
@@ -517,23 +666,10 @@ export default function EApproval({ box = 'write' }) {
   const tab = EAPPROVAL_BOXES[box] ? box : 'write';
   const access = useContext(MenuAccessContext);
   const hasDoc = (access.companyid === '001' && access.authority === 'MASTER') || (access.menuids || []).includes('EAPPROVAL');
-  const withControl = tab === 'inbox' || tab === 'mine';
-  const [control, setControl] = useState(() => (withControl ? peekControlSummary() : null));
-  const [controlLoaded, setControlLoaded] = useState(false);
-  const loadControl = useCallback(async () => {
-    try { setControl(await loadControlSummary()); } catch { /* 통제 갈래만 못 보임 */ } finally { setControlLoaded(true); }
-  }, []);
-  const runControl = useEffectEvent(() => { if (withControl) void loadControl(); });
-  useEffect(() => {
-    runControl();
-    const onChanged = () => runControl();
-    window.addEventListener('approval-changed', onChanged);
-    return () => window.removeEventListener('approval-changed', onChanged);
-  }, []);
-  const hasControl = withControl && controlBoxAccess(control)[tab];
-  // 처음 갈래: 주소 ?kind=control 이나 통제 요청을 들고 오면 통제, 아니면 결재 문서 (전자결재 권한이 없으면 통제)
-  const [kind, setKind] = useState(() => (new URLSearchParams(location.search).get('kind') === 'control' || location.state?.request ? 'control' : 'doc'));
-  const shownKind = !hasDoc ? 'control' : kind === 'control' && (hasControl || (!controlLoaded && !control)) ? 'control' : 'doc';
+  const withBox = tab === 'inbox' || tab === 'mine';   // 결재 문서 + 통제 한 목록
+  // 다른 화면(알림 · 승인요청 안내)에서 골라 온 것: 문서 { doc } · 통제 요청 { request }
+  const initialPick = location.state?.request?.requestno ? { kind: 'control', no: location.state.request.requestno, item: location.state.request }
+    : location.state?.doc?.docno ? { kind: 'doc', no: location.state.doc.docno } : null;
   const [setup, setSetup] = useState(null);
   const [draft, setDraft] = useState(() => location.state?.rewrite || null);   // 새 문서 작성에 채울 내용 (내 결재현황 → 다시 작성)
   const [editDraft, setEditDraft] = useState(null);  // 임시저장함에서 고치는 문서
@@ -551,8 +687,8 @@ export default function EApproval({ box = 'write' }) {
   // 양식 · 결재선은 전자결재 권한이 있을 때만 읽는다 (통제만 보는 직원은 부르지 않음)
   const runSetup = useEffectEvent(() => { if (hasDoc) void loadSetup(); });
   useEffect(() => { runSetup(); }, [hasDoc]);
-  usePageReactivated(() => { if (hasDoc) void loadSetup(); if (withControl) void loadControl(); });
-  useErpPageRibbon({ onSearch: () => { setReloadKey((v) => v + 1); if (hasDoc) void loadSetup(); if (withControl) void loadControl(); } });
+  usePageReactivated(() => { if (hasDoc) void loadSetup(); });
+  useErpPageRibbon({ onSearch: () => { setReloadKey((v) => v + 1); if (hasDoc) void loadSetup(); } });
 
   const goBox = (key, state) => navigate(EAPPROVAL_BOXES[key].path, state ? { state } : undefined);
   const openWrite = (next) => goBox('write', { rewrite: next });
@@ -562,7 +698,7 @@ export default function EApproval({ box = 'write' }) {
       const { data } = await axios.get(`/api/eapproval/docs/${encodeURIComponent(docno)}`, authConfig());
       setEditDraft({ docno: data.docno, formcode: data.formcode, content: data.content });
     } catch (error) {
-      notifications.show({ title: '문서 조회 실패', message: errorText(error), color: 'red' });
+      notifications.show({ title: '문서를 불러오지 못했습니다', message: errorText(error), color: 'red' });
     }
   };
   // 새 문서 작성: 신청 → 내 결재현황, 임시저장 → 임시저장함 (작성 칸은 비운다)
@@ -590,29 +726,16 @@ export default function EApproval({ box = 'write' }) {
         {tab === 'drafts' && editDraft && <><Text component="span" className={classes.breadcrumbChevron}>›</Text><Text component="span" className={classes.breadcrumbCurrent}>{editDraft.docno}</Text></>}
       </Group>
     </Box>
-    {withControl && hasDoc && hasControl && <div className={own.tabs} role="tablist" aria-label="결재 구분">
-      {KIND_TABS[tab].map((item) => {
-        const count = item.key === 'control' ? (tab === 'inbox' ? control?.pending : control?.my_pending) || 0 : 0;
-        return <button key={item.key} type="button" role="tab" aria-selected={shownKind === item.key}
-          className={`${own.tab} ${shownKind === item.key ? own.tabOn : ''}`} onClick={() => setKind(item.key)}>
-          {item.label}{count > 0 && <span className={own.badge}>{count > 99 ? '99+' : count}</span>}
-        </button>;
-      })}
-    </div>}
     <div className={own.body}>
-      {withControl && shownKind === 'control'
-        ? (hasControl
-          ? <ControlRequestsTab key={`control-${tab}`} scope={tab} reloadKey={reloadKey} initialRequest={location.state?.request || null} />
-          : !controlLoaded ? <div className={own.empty}><Loader size="sm" color="red" /></div>
-            : <div className={own.empty}>{tab === 'inbox' ? '승인할 통제 요청이 없습니다' : '통제 요청 내역이 없습니다'}</div>)
+      {withBox
+        ? (hasDoc && !setup ? <div className={own.empty}><Loader size="sm" color="red" /></div>
+          : <BoxTab key={initialPick ? `${tab}:${location.key}` : tab} box={tab === 'inbox' ? 'todo' : 'mine'}   /* 알림 · 팝업에서 골라 오면 그 건을 선택한 채 다시 연다 */ setup={setup} hasDoc={hasDoc} reloadKey={reloadKey} onWithdrawn={onWithdrawn}
+            onRewrite={(doc) => openWrite({ formcode: doc.formcode, content: doc.content })} initial={initialPick} />)
         : !setup ? <div className={own.empty}><Loader size="sm" color="red" /></div> : <>
         {tab === 'write' && <WriteTab key={writeKey} setup={setup} draft={draft} onSaved={onSaved} />}
         {tab === 'drafts' && (editDraft
           ? <WriteTab key={editDraft.docno} setup={setup} draft={editDraft} onSaved={onDraftSaved} onBack={() => setEditDraft(null)} />
           : <ListTab key="drafts" box="drafts" setup={setup} reloadKey={reloadKey} onOpenDraft={openDraft} />)}
-        {tab === 'mine' && <ListTab key="mine" box="mine" setup={setup} reloadKey={reloadKey} onWithdrawn={onWithdrawn}
-          onRewrite={(doc) => openWrite({ formcode: doc.formcode, content: doc.content })} />}
-        {tab === 'inbox' && <ListTab key="inbox" box="todo" setup={setup} reloadKey={reloadKey} onWithdrawn={onWithdrawn} initialDoc={location.state?.doc || null} />}
       </>}
     </div>
   </Box>;

@@ -106,7 +106,7 @@ def test_receipt_request_and_credit_check(api):
     assert one("SELECT created_by FROM receiptpayment01t WHERE companyid = %s AND receiptno = %s", (C, rpno))["created_by"] == T03_USER
     assert_consistent(C, "approved receipt")
 
-    # 여신 통제: 한도를 넘는 매출 요청에 기록된 미수 잔액 == 원장 잔액
+    # 여신 통제: 한도를 넘는 매출 요청에 기록된 미수 잔액 == 원장 잔액 (부가세 포함)
     execute("UPDATE customer01t SET creditlimit = 200000 WHERE companyid = %s AND customercode = 'C001'", (C,))
     execute("""INSERT INTO control_policy01t (companyid, companyname, target, on_create, created_by)
                VALUES (%s, 'T03', 'CREDIT', 'Y', 'pytest') ON CONFLICT (companyid, target) DO UPDATE SET on_create = 'Y'""", (C,))
@@ -115,9 +115,9 @@ def test_receipt_request_and_credit_check(api):
         assert body.get("pending_approval") is True and body["reason"] == "CREDIT", body
         payload = request_row(body["requestno"])["payload"]
         payload = payload if isinstance(payload, dict) else json.loads(payload)
-        ledger_recv = expected_ledger(C)["C001"][0]
+        ledger_recv = expected_ledger(C, with_vat=True)["C001"][0]
         assert D(payload["credit"]["balance"]) == ledger_recv.quantize(D(1)), (payload["credit"], ledger_recv)
-        assert D(payload["credit"]["this"]) == D(100000)
+        assert D(payload["credit"]["this"]) == D(110000)   # 공급가 10만 + 부가세 1만
         ok(api.post(f"/api/control/requests/{body['requestno']}/reject", T03_APPROVER, json={"reason": "한도"}))
     finally:
         execute("DELETE FROM control_policy01t WHERE companyid = %s AND target = 'CREDIT'", (C,))

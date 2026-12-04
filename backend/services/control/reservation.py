@@ -5,6 +5,8 @@
 통제를 쓰지 않는 고객사는 예약이 없으므로 결과가 지금과 같다.
 """
 
+from validation_messages import josa
+
 _ACTIVE_SQL = "('PENDING', 'PROCESSING')"
 _RECORD = "jsonb_to_recordset(q.reservations) AS r(sourcetype varchar, sourceno varchar, sourceline integer, qty numeric, weight numeric)"
 
@@ -59,4 +61,4 @@ def ensure_not_reserved(cursor, companyid: str, demands: dict, own: dict | None 
         qty, weight = demands.get(key, (0, 0))
         own_qty, own_weight = own.get(key, (0, 0))
         if float(qty) > float(own_qty) + 0.0005 or float(weight) > float(own_weight) + 0.0005:
-            raise ValueError(f"재고 {key[1]} / 순번 {key[2]}은(는) 승인 대기 중인 요청({requests})에 예약되어 있어 선택할 수 없습니다.")
+            raise ValueError(f"재고 {key[1]} / 순번 {josa(key[2], '은는')} 승인 대기 중인 요청({requests})에 예약되어 있어 선택할 수 없습니다.")

@@ -68,3 +68,26 @@ async def validation_exception_handler(_request: Request, exc: RequestValidation
         item["msg"] = korean_message(error)
         details.append(item)
     return JSONResponse(status_code=422, content={"detail": jsonable_encoder(details)})
+
+
+# ── 조사: '제목을(를)' 대신 받침에 맞춰 '제목을' · '분류를' ─────────────────────
+_PAIRS = {"을를": ("을", "를"), "은는": ("은", "는"), "이가": ("이", "가"), "과와": ("과", "와")}
+_DIGIT_FINAL = set("0136781")   # 영 일 삼 육 칠 팔 → 받침 있음 (1 일 · 3 삼 · 6 육 · 7 칠 · 8 팔 · 0 영)
+
+
+def _has_final(word: str) -> bool:
+    text = str(word or "").rstrip(" )]'\"")
+    if not text:
+        return False
+    last = text[-1]
+    if "가" <= last <= "힣":
+        return (ord(last) - 0xAC00) % 28 != 0
+    if last.isdigit():
+        return last in _DIGIT_FINAL
+    return last.lower() in "lmnr"
+
+
+def josa(word, pair: str) -> str:
+    """josa('제목', '을를') → '제목을', josa('분류', '을를') → '분류를'. pair: 을를 · 은는 · 이가 · 과와"""
+    with_final, without = _PAIRS[pair]
+    return f"{word}{with_final if _has_final(word) else without}"

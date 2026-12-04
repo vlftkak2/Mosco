@@ -288,6 +288,18 @@ def save_group(companyid: str, companyname: str, groupcode: str, items: list[dic
                     ACTIVE_VALUE if item.get("use", True) else INACTIVE_VALUE, item.get("description") or None,
                 )
 
+            # 단위 · 은행: 전표에 쓰인 코드는 이름을 바꾸지 않는다 (CodeUsage.common_code_rename_error)
+            if update_rows:
+                cursor.execute(
+                    "SELECT code, code_name FROM CodeMaster01t WHERE companyid = %s AND groupcode = %s AND code = ANY(%s)",
+                    (companyid, groupcode, list(update_rows)),
+                )
+                current_names = {row[0]: (row[1] or "").strip() for row in cursor.fetchall()}
+                renames = {code: (row[1] or "").strip() for code, row in update_rows.items()
+                           if (row[1] or "").strip() != current_names.get(code, "")}
+                rename_error = code_usage_module.common_code_rename_error(cursor, companyid, groupcode, renames)
+                if rename_error:
+                    raise CodeMasterConflictError(rename_error)
             _insert_codes(cursor, insert_rows,
                           lambda row: f"코드 {row[4]}가 이미 등록되어 있습니다. 다시 조회해 주세요.")
             if update_rows:

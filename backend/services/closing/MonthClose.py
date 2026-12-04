@@ -191,7 +191,7 @@ def _ensure_no_pending_requests(cursor, companyid: str, through: date) -> None:
     cursor.execute(_PENDING_IN_PERIOD_SQL, {"companyid": companyid, "through": through})
     rows = [row[0] for row in cursor.fetchall()]
     if rows:
-        raise ValueError(f"승인 대기 {len(rows)}건을 먼저 처리해 주세요. (결재함 › 통제 승인:{', '.join(rows[:3])}{' 외' if len(rows) > 3 else ''})")
+        raise ValueError(f"승인 대기 {len(rows)}건을 먼저 처리해 주세요. (결재·통제 설정 › 진행 문서 › 통제 승인:{', '.join(rows[:3])}{' 외' if len(rows) > 3 else ''})")
 
 
 def close_month(companyid: str, companyname: str, month: str, actor: str | None) -> dict:

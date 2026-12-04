@@ -23,6 +23,8 @@
 .count { display: inline-flex; min-width: 44px; flex: none; justify-content: flex-end; color: var(--dk-tx-8b95a3, #8b95a3); font-size: 12px; font-variant-numeric: tabular-nums; }
 .listScroll { min-height: 0; flex: 1 1 0; overflow: auto; }
 .pager { display: flex; flex: 0 0 auto; justify-content: flex-end; padding: 8px 12px; border-top: 1px solid var(--dk-ln-eef0f3, #eef0f3); }
+.pagerSplit { align-items: center; gap: 10px; }
+.pagerTotal { margin-right: auto; color: var(--dk-tx-8b95a3, #8b95a3); font-size: 12px; font-variant-numeric: tabular-nums; }
 
 /* 표 (세로줄 · 칸 너비 조절) */
 .tableWrap { overflow-x: auto; border: 1px solid var(--dk-ln-e3e8ef, #e3e8ef); border-radius: 6px; }
@@ -145,7 +147,7 @@
 .factCard { display: flex; flex-direction: column; gap: 14px; padding: 16px 18px; border-radius: 10px; background: var(--dk-bg-f7f8fa, #f7f8fa); }
 .factAmount { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--dk-ln-e8ebef, #e8ebef); }
 .factAmount span { color: var(--dk-tx-6b7280, #6b7280); font-size: 12.5px; font-weight: 700; }
-.factAmount b { color: var(--dk-tx-111827, #111827); font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -.5px; }
+.factAmount b { color: var(--dk-tx-111827, #111827); font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -.5px; }
 .factGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 12px 16px; }
 .fact { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
 .fact span { color: var(--dk-tx-9aa3af, #9aa3af); font-size: 11.5px; font-weight: 600; }
@@ -177,6 +179,7 @@
 .creditHead b { color: var(--dk-tx-111827, #111827); font-size: 13.5px; font-weight: 800; }
 .creditHead span { color: var(--dk-tx-c4363f, #c4363f); font-size: 13px; font-weight: 700; }
 .creditHead .creditOk { color: var(--dk-tx-15803d, #15803d); }
+.creditHead small { color: var(--dk-tx-6b7280, #6b7280); font-size: 12px; font-weight: 500; }
 .creditGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px 14px; }
 .creditRule { display: flex; max-width: 1080px; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 16px; border: 1px solid var(--dk-ln-e8ebef, #e8ebef); border-radius: 10px; background: var(--dk-bg-fafbfc, #fafbfc); cursor: pointer; user-select: none; }
 .creditRuleText { color: var(--dk-tx-6b7280, #6b7280); font-size: 12.5px; }
@@ -191,9 +194,9 @@
 .lineItem { display: flex; flex-direction: column; gap: 4px; padding: 11px 14px; }
 .lineItem + .lineItem { border-top: 1px solid var(--dk-ln-f0f2f5, #f0f2f5); }
 .lineTop { display: flex; min-width: 0; align-items: baseline; gap: 10px; }
-.lineName { overflow: hidden; flex: none; max-width: 45%; color: var(--dk-tx-111827, #111827); font-size: 14px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.lineName { overflow: hidden; flex: none; max-width: 45%; color: var(--dk-tx-111827, #111827); font-size: 13.5px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .lineSpec { overflow: hidden; min-width: 0; color: var(--dk-tx-4b5563, #4b5563); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.lineAmount { flex: none; margin-left: auto; color: var(--dk-tx-111827, #111827); font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.lineAmount { flex: none; margin-left: auto; color: var(--dk-tx-111827, #111827); font-size: 13.5px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .lineSub { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--dk-tx-6b7280, #6b7280); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .lineSource { margin-left: auto; color: var(--dk-tx-9aa3af, #9aa3af); }
 
@@ -255,7 +258,7 @@ button.cellText:hover .cellEdit { color: var(--dk-tx-e0434b, #e0434b); }
 .alert_danger { border-color: #e0434b; background: var(--dk-bg-fdf1f1, #fdf1f1); color: var(--dk-tx-8f2a31, #8f2a31); }
 .alert_warn { border-color: #e0a43b; background: var(--dk-bg-fff8ec, #fff8ec); color: var(--dk-tx-7a5212, #7a5212); }
 .alert_muted { border-color: var(--dk-ln-c5cbd3, #c5cbd3); background: var(--dk-bg-f5f6f8, #f5f6f8); color: var(--dk-tx-4b5563, #4b5563); }
-.heroText { overflow: hidden; max-width: 70%; font-size: 20px !important; text-overflow: ellipsis; white-space: nowrap; }
+.heroText { overflow: hidden; max-width: 75%; font-size: 14px !important; font-weight: 700 !important; letter-spacing: 0 !important; text-overflow: ellipsis; white-space: nowrap; }
 /* 승인 · 반려 줄이 창 아래에 잘리지 않게 붙인다 */
 .detail .actions { bottom: 0; }
 /* 여신 금액이 잘리지 않게 칸을 넓힌다 */

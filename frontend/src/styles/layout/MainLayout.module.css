@@ -357,21 +357,52 @@
 .bellHead { display: flex; align-items: center; gap: 6px; color: var(--sh-t1); font-size: 13px; font-weight: 700; }
 .bellHead em { background: var(--sh-apb); color: var(--sh-ap); }
 .bellList { max-height: 340px; overflow-y: auto; scrollbar-width: thin; }
-.bellItem { display: flex; width: 100%; align-items: flex-start; gap: 10px; padding: 12px 16px; border: 0; border-bottom: 1px solid var(--sh-ln); border-radius: 0; background: none; font: inherit; text-align: left; cursor: pointer; }
+.bellItem { display: flex; width: 100%; align-items: flex-start; gap: 10px; padding: 10px 16px; border: 0; border-bottom: 1px solid var(--sh-ln); border-radius: 0; background: none; font: inherit; text-align: left; cursor: pointer; }
 .bellItem:hover { filter: brightness(.97); }
 [data-steel-theme='dark'] .bellItem:hover { filter: brightness(1.25); }
-.bellDot { width: 8px; height: 8px; flex: none; margin-top: 5px; border-radius: 50%; background: transparent; }
+.bellDot { width: 6px; height: 6px; flex: none; margin-top: 7px; border-radius: 50%; background: transparent; }
 .bellItemA.bellUnread { background: var(--sh-pop); } .bellItemA.bellUnread .bellDot { background: var(--sh-ap); }
 .bellItemC.bellUnread { background: var(--sh-pop); } .bellItemC.bellUnread .bellDot { background: var(--sh-ct); }
 .bellBody { display: flex; min-width: 0; flex: 1; flex-direction: column; }
-.bellTitle { display: flex; min-width: 0; align-items: center; gap: 7px; color: var(--sh-t1); font-size: 13.5px; font-weight: 700; }
-.bellTitle > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bellTitle { overflow: hidden; color: var(--sh-t1); font-size: 13px; font-weight: 600; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 /* 구분 태그: 결재 = 파랑, 통제 = 빨강 (탭 숫자 배지와 같은 색) */
-.bellTag { flex: none; height: 19px; padding: 0 6px; border-radius: 4px; font-size: 11px; font-style: normal; font-weight: 700; line-height: 19px; white-space: nowrap; }
+.bellTag { flex: none; padding: 0 5px; border-radius: 3px; font-size: 10.5px; font-style: normal; font-weight: 600; line-height: 17px; white-space: nowrap; }
 .bellItemA .bellTag { background: var(--sh-apb); color: var(--sh-ap); }
 .bellItemC .bellTag { background: var(--sh-ctb); color: var(--sh-ct); }
 .bellRead .bellTitle { color: var(--sh-t2); font-weight: 500; }
-.bellSub { overflow: hidden; margin-top: 3px; color: var(--sh-t3); font-size: 11.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.bellSub { display: flex; min-width: 0; align-items: center; gap: 6px; margin-top: 2px; color: var(--sh-t3); font-size: 11.5px; line-height: 17px; white-space: nowrap; }
+.bellSub > span, .bellSub > b { overflow: hidden; text-overflow: ellipsis; }
+.bellSub > b { color: var(--sh-t2); font-weight: 600; }
+.bellSub > b.bellRejected { color: var(--sh-red); }
+.bellTime { flex: none; margin-left: auto; }
 .bellEmpty { padding: 32px 16px; color: var(--sh-t3); font-size: 12px; text-align: center; }
 .bellFoot { display: flex; width: 100%; height: 38px; align-items: center; justify-content: center; border: 0; background: none; color: var(--sh-t3); font: inherit; font-size: 12px; cursor: pointer; }
 .bellFoot:hover { background: var(--sh-pill); color: var(--sh-t1); }
+
+/* ── 결재 알림 팝업: 헤더 알림(종) 바로 아래, 새로 생긴 결재 요청 · 내 건 결과 ── */
+.apToastStack { position: fixed; top: 62px; right: 16px; z-index: 450; display: flex; width: 352px; flex-direction: column; gap: 10px; pointer-events: none; }
+.apToast { --ap-c: var(--sh-red); position: relative; display: flex; gap: 12px; overflow: hidden; padding: 14px 16px 14px 14px; border: 1px solid var(--sh-ln); border-radius: 14px; background: var(--sh-pop); box-shadow: 0 12px 32px rgba(15, 23, 42, .14), 0 2px 6px rgba(15, 23, 42, .06); pointer-events: auto; animation: apToastIn .28s cubic-bezier(.2, .9, .3, 1.2); }
+.apToast::before { position: absolute; top: 0; bottom: 0; left: 0; width: 3px; background: var(--ap-c); content: ''; }
+.apToast_rejected { --ap-c: #e8590c; }
+.apToast_approved { --ap-c: #2f9e44; }
+@keyframes apToastIn { from { opacity: 0; transform: translateX(16px) scale(.98); } to { opacity: 1; transform: none; } }
+.apToastAvatar { display: grid; width: 36px; height: 36px; flex: none; place-items: center; border-radius: 50%; background: color-mix(in srgb, var(--ap-c) 12%, transparent); color: var(--ap-c); font-size: 14px; font-weight: 700; }
+.apToastBody { display: flex; min-width: 0; flex: 1; flex-direction: column; }
+.apToastHead { display: flex; align-items: center; gap: 6px; padding-right: 22px; line-height: 18px; }
+.apToastKind { color: var(--ap-c); font-size: 12px; font-weight: 700; }
+.apToastTime { color: var(--sh-t3); font-size: 11.5px; }
+.apToastTime::before { margin-right: 6px; content: '·'; }
+.apToastTitle { overflow: hidden; margin-top: 3px; color: var(--sh-t1); font-size: 14px; font-weight: 700; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.apToastMeta { overflow: hidden; margin-top: 1px; color: var(--sh-t3); font-size: 12px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.apToastFoot { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
+.apToastLater, .apToastGo { height: 28px; padding: 0 12px; border: 0; border-radius: 7px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.apToastLater { background: none; color: var(--sh-t3); }
+.apToastLater:hover { background: var(--sh-pill); color: var(--sh-t1); }
+.apToastGo { background: var(--ap-c); color: #fff; }
+.apToastGo:hover { filter: brightness(1.08); }
+.apToastClose { position: absolute; top: 10px; right: 10px; display: grid; width: 22px; height: 22px; place-items: center; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--sh-t3); font-size: 13px; line-height: 1; cursor: pointer; }
+.apToastClose:hover { background: var(--sh-pill); color: var(--sh-t1); }
+.apToastLife { position: absolute; right: 0; bottom: 0; left: 0; height: 2px; background: var(--ap-c); opacity: .45; transform-origin: left; animation: apToastLife linear forwards; }
+.apToast:hover .apToastLife { animation-play-state: paused; }
+@keyframes apToastLife { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .apToast, .apToastLife { animation: none; } }

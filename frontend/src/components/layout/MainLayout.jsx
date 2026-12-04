@@ -6,7 +6,7 @@ import ConfirmDeleteModal from '../common/ConfirmDeleteModal';
 import UnsavedConfirmModal from '../common/UnsavedConfirmModal';
 import '../../styles/layout/shellTheme.css';
 import classes from '../../styles/layout/MainLayout.module.css';
-import { Suspense, createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import usePointerSort from './usePointerSort';
 import { useNavigate, useLocation, useOutlet, UNSAFE_LocationContext as LocationContext } from 'react-router-dom';
@@ -273,6 +273,7 @@ function findMenuLabel(items, path) {
     '/inboundsearch': '매입현황',
     '/board': '상담게시판',
     '/processmap': '업무 흐름',
+    '/mockideas': '새 기능 미리보기', // MOCK (확인 후 삭제)
   };
 
 
@@ -459,6 +460,32 @@ export default function MainLayout({ children }) {
       document.removeEventListener('visibilitychange', onVisible);
       window.clearInterval(timer);
     };
+  }, []);
+
+  // 결재 알림 빠른 확인: 5초마다 '바뀐 것이 있나'만 묻고(시각 · 건수 한 줄), 달라졌을 때만 위 두 요약을 다시 받는다
+  // → 상대가 결재를 올리거나 처리하면 5초 안에 알림 · 팝업이 뜬다. 다른 탭을 보거나 창을 내려 두면 묻지 않는다.
+  useEffect(() => {
+    if (!localStorage.getItem('access_token')) return undefined;
+    let last = null;
+    let busy = false;
+    const check = () => {
+      if (busy || document.visibilityState === 'hidden') return;
+      busy = true;
+      axios.get('/api/eapproval/notify-stamp', { headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } })
+        .then(({ data }) => {
+          const stamp = data?.stamp ?? null;
+          if (last !== null && stamp !== last) {
+            window.dispatchEvent(new Event('eapproval-changed'));
+            window.dispatchEvent(new Event('approval-changed'));
+          }
+          last = stamp;
+        })
+        .catch(() => { /* 다음 확인 때 다시 */ })
+        .finally(() => { busy = false; });
+    };
+    check();
+    const timer = window.setInterval(check, 5 * 1000);
+    return () => window.clearInterval(timer);
   }, []);
 
   // 승인 통제: 사용 여부 · 승인자 여부 · 대기 건수 (헤더 알림 · 통제관리 메뉴 표시)
@@ -724,7 +751,7 @@ const isPlatformMaster = currentCompanyId === '001' && currentAuthority === 'MAS
 // AI 업무비서: 지금은 모스코(001) 직원 중 메뉴권한(AI_ASSISTANT)이 있는 사람만 (서버도 같은 조건으로 막는다)
 const canUseAssistant = currentCompanyId === '001' && (isPlatformMaster || (myPermissionsLoaded && myPermissions.includes('AI_ASSISTANT')));
 // 결재함 · 내 결재현황: 전자결재 권한이 없어도 통제 승인(승인자 · 통제관리 권한자) / 통제 요청(통제를 쓰는 회사 직원)이 있으면 열린다
-const controlBoxes = { inbox: Boolean(controlSummary?.can_manage || controlSummary?.is_approver), mine: Boolean(controlSummary?.active || controlSummary?.can_manage) };
+const controlBoxes = { inbox: Boolean(controlSummary?.is_approver), mine: Boolean(controlSummary?.active) };   // 결재함 = 결재선에 있는 직원, 내 결재현황 = 통제를 쓰는 회사 직원 (회사 전체 관리는 결재·통제 설정 › 진행 문서)
 const canSeeMenu = (link) => {
   // 모든 메뉴는 메뉴권한으로 (모스코 전용 메뉴는 모스코 직원만 받을 수 있다 — 서버가 막음). 모스코 MASTER 는 전체.
   if (link.link === '/EApprovalInbox' && controlBoxes.inbox) return true;
@@ -882,8 +909,15 @@ const menuAccessContextValue = useMemo(() => ({
           <span className={classes.hsep} aria-hidden="true" />
           <ShortcutHelp opened={helpOpen} onChange={setHelpOpen} />
           {(controlSummary?.active || eapprSummary?.enabled) && <ApprovalBell summary={controlSummary?.active ? controlSummary : null} eappr={eapprSummary?.enabled ? eapprSummary : null}
-            onOpen={(item) => navigate(`${controlBoxes.inbox ? '/EApprovalInbox' : '/EApprovalMine'}?kind=control`, { state: { request: item || null } })}
-            onOpenEappr={(item) => navigate('/EApprovalInbox', { state: { doc: item || null } })} />}
+            onOpen={(item) => navigate(item?.mine || !controlBoxes.inbox ? '/EApprovalMine' : '/EApprovalInbox', { state: { request: item || null } })}
+            onOpenEappr={(item, mine) => navigate(mine ? '/EApprovalMine' : '/EApprovalInbox', { state: { doc: item || null } })} />}
+          {/* 결재 알림 팝업: 켜 둔 동안 새로 생긴 결재 요청 · 내 건 결과 (어느 메뉴에서든 헤더 알림 아래에 뜬다) */}
+          <ApprovalToasts eappr={eapprSummary?.enabled ? eapprSummary : null} control={controlSummary?.active ? controlSummary : null}
+            onGo={(go) => {
+              if (go.box) { navigate(go.box === 'inbox' ? '/EApprovalInbox' : '/EApprovalMine'); return; }
+              const path = go.mine ? '/EApprovalMine' : '/EApprovalInbox';
+              navigate(path, { state: go.request ? { request: go.request } : { doc: go.doc } });
+            }} />
           <Menu position="bottom-end" offset={8} width={248} shadow="md" withinPortal classNames={{ dropdown: classes.umenu }}>
             <Menu.Target>
               <button type="button" className={classes.ubtn} aria-label="사용자 메뉴">
@@ -918,11 +952,11 @@ const menuAccessContextValue = useMemo(() => ({
           onConfirm={() => {   // 내 결재현황 › 통제 요청을 열고 방금 올린 요청을 골라 둔다
             const requestno = approvalNotice?.requestno;
             setApprovalNotice(null);
-            navigate('/EApprovalMine?kind=control', { state: { request: requestno ? { requestno } : null } });
+            navigate('/EApprovalMine', { state: { request: requestno ? { requestno } : null } });
           }}
           icon={<IconHourglass size={24} stroke={1.8} />} title={`${approvalNotice?.label ? `${approvalNotice.label} ` : ''}승인을 요청했습니다`}
           target={approvalNotice?.requestno} message={approvalNotice?.reason_text ? `${approvalNotice.reason_text} 승인 후 자동으로 반영됩니다.` : "승인 후 자동으로 반영됩니다."}
-          note="진행 상황은 내 결재현황 › 통제 요청에서 확인할 수 있습니다." cancelLabel="닫기" confirmLabel="내 요청 보기" />
+          note="진행 상황은 결재 › 내 결재현황에서 확인할 수 있습니다." cancelLabel="닫기" confirmLabel="내 요청 보기" />
 
         <Modal opened={pwModalOpened} onClose={closePwModal} centered size={380} withCloseButton={false} padding={0} radius={16}
           overlayProps={{ backgroundOpacity: 0.2 }} classNames={{ content: classes.pwModal }}>
@@ -1060,13 +1094,15 @@ const menuAccessContextValue = useMemo(() => ({
 
 
 // ── 헤더 알림 (종) — 시안 '헤더 알림' 기준 ─────────────────────────
-// 한 목록으로 보인다: 내가 결재할 전자결재 문서 + 통제(승인자는 대기 중 요청 / 담당자는 최근 2주 내 내 요청 결과). 줄 색 · 태그로 구분.
-// 처리해야 할 줄(결재할 문서 · 승인 대기 · 반려된 내 요청)은 안 읽은 줄처럼 색 바탕 + 점. 줄을 누르면 그 화면에서 연다.
-const BELL_RESULT = { APPROVED: '승인되었습니다', REJECTED: '반려되었습니다', CANCELED: '취소되었습니다' };
+// 한 목록으로 보인다 (전자결재 · 통제 공통 규칙, 줄 색 · 태그로 구분):
+//  내 차례인 결재 요청 · 반려된 내 건(최근 2주) = 처리할 일 → 색 바탕 + 점, 숫자에 포함
+//  최종 승인된 내 건(최근 7일) = 결과 안내 → 회색 줄, 숫자에서 제외
+//  진행 중인 내 건 · 내가 회수한 건은 알리지 않는다 (내 결재현황에서 확인). 줄을 누르면 그 화면에서 연다.
+const BELL_RESULT = { APPROVED: '승인', REJECTED: '반려' };
 const KST_PARTS = (value) => Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 }).formatToParts(value).map((part) => [part.type, part.value]));
-// 오늘 오전 09:12 · 어제 오후 04:40 · 11월 27일 오전 11:08 (한국 시간)
+// 오늘은 시간만 (오후 4:40) · 어제 · 11월 27일 (한국 시간)
 const bellTime = (value) => {
   if (!value) return '';
   const date = new Date(value);
@@ -1076,49 +1112,140 @@ const bellTime = (value) => {
   const yesterday = KST_PARTS(new Date(Date.now() - 24 * 60 * 60 * 1000));
   const sameDay = (a, b) => a.year === b.year && a.month === b.month && a.day === b.day;
   const hour = Number(at.hour);
-  const clock = `${hour < 12 ? '오전' : '오후'} ${String(hour % 12 || 12).padStart(2, '0')}:${at.minute}`;
-  const day = sameDay(at, now) ? '오늘' : sameDay(at, yesterday) ? '어제' : `${Number(at.month)}월 ${Number(at.day)}일`;
-  return `${day} ${clock}`;
+  if (sameDay(at, now)) return `${hour < 12 ? '오전' : '오후'} ${hour % 12 || 12}:${at.minute}`;
+  return sameDay(at, yesterday) ? '어제' : `${Number(at.month)}월 ${Number(at.day)}일`;
 };
+
+// ── 결재 알림 팝업 (헤더 알림 바로 아래) ─────────────────────────────
+// ERP 를 켜 둔 동안 '내가 결재할 차례'가 새로 생겼을 때만 띄운다 (결재자 전용).
+// 요청자에게는 띄우지 않는다 — 내 건의 반려 · 승인 결과는 종 알림 · 내 결재현황에서 본다.
+// 헤더 알림 자료(전자결재 · 통제 요약)를 그대로 쓴다 — 5초 빠른 확인에서 바뀐 것이 있을 때 새로 받는다.
+// 처음 받은 목록은 기준으로만 기억한다 (로그인 · 새로고침 전에 쌓여 있던 건은 종 알림에서 본다).
+const TOAST_MS = 8000;
+const TOAST_BADGE = { todo: '결', rejected: '반', approved: '승' };
+const TOAST_HEAD = {
+  todo: (n) => (n > 1 ? `새 결재 요청 ${n}건` : '새 결재 요청'),
+  rejected: (n) => (n > 1 ? `반려된 내 건 ${n}건` : '반려되었습니다'),
+  approved: (n) => (n > 1 ? `승인된 내 건 ${n}건` : '승인되었습니다'),
+};
+function toastEvents(source, data) {
+  if (!data) return null;
+  const events = [];
+  if (source === 'a') {
+    (data.items || []).forEach((d) => events.push({ key: `t:${d.docno}:${d.current_step}:${d.submitted_at}`, type: 'todo', who: d.writer_name, tag: d.formname, text: d.title, target: { doc: d } }));
+    return events;
+  }
+  (data.items || []).forEach((q) => {
+    const tag = `${q.target_label} ${q.action_label}`;
+    if (!q.mine && q.my_turn) events.push({ key: `t:${q.requestno}:${q.current_step}`, type: 'todo', who: q.requested_name, tag, text: q.party, target: { request: q } });
+  });
+  return events;
+}
+// 같은 종류가 한 번에 여러 건이면 카드 한 장으로 묶는다
+function toastCards(events) {
+  return ['todo', 'rejected', 'approved'].flatMap((type) => {
+    const list = events.filter((e) => e.type === type);
+    if (!list.length) return [];
+    const one = list.length === 1;
+    const first = list[0];
+    return [{
+      id: `${type}:${first.key}:${Date.now()}`, type, head: TOAST_HEAD[type](list.length),
+      // 동그라미: 보낸 사람 성 한 글자 (여러 명 · 결과 알림이면 건수 · 종류 글자)
+      badge: one ? (first.who || '').trim().charAt(0) || TOAST_BADGE[type] : String(list.length),
+      title: `${first.text || first.tag || ''}${one ? '' : ` 외 ${list.length - 1}건`}`,
+      meta: one ? [first.who, first.tag].filter(Boolean).join(' · ')
+        : [...new Set(list.map((e) => e.who || e.tag).filter(Boolean))].slice(0, 3).join(', '),
+      go: one ? first.target : { box: type === 'todo' ? 'inbox' : 'mine' },
+      action: type === 'todo' ? (one ? '결재하기' : '결재함 열기') : (one ? '확인하기' : '내 결재현황 열기'),
+    }];
+  });
+}
+
+// 마우스를 올리면 멈추고(아래 남은 시간 막대도 멈춤), 떼면 처음부터 다시 센다
+function ApprovalToastCard({ toast, onClose, onGo }) {
+  const timer = useRef(null);
+  const [round, setRound] = useState(0);
+  const start = useCallback(() => { window.clearTimeout(timer.current); timer.current = window.setTimeout(() => onClose(toast.id), TOAST_MS); }, [onClose, toast.id]);
+  useEffect(() => { start(); return () => window.clearTimeout(timer.current); }, [start]);
+  const leave = () => { setRound((n) => n + 1); start(); };
+  return <div role="status" className={`${classes.apToast} ${classes[`apToast_${toast.type}`] || ''}`}
+    onMouseEnter={() => window.clearTimeout(timer.current)} onMouseLeave={leave}>
+    <span className={classes.apToastAvatar} aria-hidden="true">{toast.badge}</span>
+    <div className={classes.apToastBody}>
+      <div className={classes.apToastHead}><span className={classes.apToastKind}>{toast.head}</span><span className={classes.apToastTime}>지금</span></div>
+      {toast.title && <div className={classes.apToastTitle} title={toast.title}>{toast.title}</div>}
+      {toast.meta && <div className={classes.apToastMeta} title={toast.meta}>{toast.meta}</div>}
+      <div className={classes.apToastFoot}>
+        <button type="button" className={classes.apToastLater} onClick={() => onClose(toast.id)}>닫기</button>
+        <button type="button" className={classes.apToastGo} onClick={() => { onClose(toast.id); onGo(toast.go); }}>{toast.action}</button>
+      </div>
+    </div>
+    <button type="button" className={classes.apToastClose} aria-label="알림 닫기" onClick={() => onClose(toast.id)}>✕</button>
+    <span key={round} className={classes.apToastLife} style={{ animationDuration: `${TOAST_MS}ms` }} aria-hidden="true" />
+  </div>;
+}
+
+function ApprovalToasts({ eappr, control, onGo }) {
+  const seen = useRef({ a: null, c: null });
+  const [toasts, setToasts] = useState([]);
+  const take = useEffectEvent((source, data) => {
+    const events = toastEvents(source, data);
+    if (!events) return;
+    const prev = seen.current[source];
+    if (!prev) { seen.current[source] = new Set(events.map((e) => e.key)); return; }
+    const fresh = events.filter((e) => !prev.has(e.key));
+    events.forEach((e) => prev.add(e.key));
+    if (fresh.length) setToasts((current) => [...toastCards(fresh), ...current].slice(0, 4));
+  });
+  useEffect(() => { take('a', eappr); }, [eappr]);
+  useEffect(() => { take('c', control); }, [control]);
+  const close = useCallback((id) => setToasts((current) => current.filter((t) => t.id !== id)), []);
+  if (!toasts.length) return null;
+  return createPortal(<div className={classes.apToastStack} aria-live="polite">
+    {toasts.map((toast) => <ApprovalToastCard key={toast.id} toast={toast} onClose={close} onGo={onGo} />)}
+  </div>, document.body);
+}
 
 function ApprovalBell({ summary, eappr, onOpen, onOpenEappr }) {
   const [opened, setOpened] = useState(false);
-  const approverView = Boolean(summary && (summary.can_manage || summary.is_approver));
-  const controlCount = summary ? (approverView ? summary.pending : summary.my_rejected) : 0;
-  const eapprCount = eappr ? (eappr.todo || 0) : 0;
-  const count = controlCount + eapprCount;
-  const label = [eappr && `결재할 문서 ${eapprCount}건`, summary && (approverView ? `승인 대기 ${summary.pending}건` : `최근 반려 ${summary.my_rejected}건`)].filter(Boolean).join(' · ');
+  // 알림 숫자 = 내가 처리할 것(결재 대기 문서 · 내 차례 통제 요청) + 최근 반려된 내 것(문서 · 통제 요청)
+  const controlTodo = summary ? (summary.pending || 0) : 0;
+  const controlRejected = summary ? (summary.my_rejected || 0) : 0;
+  const eapprTodo = eappr ? (eappr.todo || 0) : 0;
+  const eapprRejected = eappr ? (eappr.my_rejected || 0) : 0;
+  const count = controlTodo + controlRejected + eapprTodo + eapprRejected;
+  const label = [(eapprTodo || controlTodo) && `결재 대기 ${eapprTodo + controlTodo}건`,
+    (eapprRejected || controlRejected) && `최근 반려 ${eapprRejected + controlRejected}건`].filter(Boolean).join(' · ') || '알림 없음';
   const toggle = () => setOpened((value) => !value);
   const open = (item) => { setOpened(false); onOpen(item); };
-  const openEappr = (item) => { setOpened(false); onOpenEappr(item); };
+  const openEappr = (item, mine = false) => { setOpened(false); onOpenEappr(item, mine); };
 
-  const eapprRows = (eappr?.items || []).map((item) => ({
-    key: item.docno, kind: 'a', pending: true,
-    tag: item.formname,
-    title: `${item.writer_name || ''}${item.title ? ` · ${item.title}` : ''}`,
-    at: item.submitted_at,
-    sub: bellTime(item.submitted_at),
-    onClick: () => openEappr(item),
-  }));
-  const controlRows = (summary?.items || []).map((item) => {
+  const eapprRows = [
+    ...(eappr?.items || []).map((item) => ({
+      key: item.docno, kind: 'a', pending: true, tag: item.formname, title: item.title || item.formname,
+      who: item.writer_name, at: item.submitted_at, onClick: () => openEappr(item),
+    })),
+    ...(eappr?.rejected_items || []).map((item) => ({
+      key: `r:${item.docno}`, kind: 'a', pending: true, tag: item.formname, title: item.title || item.formname,
+      result: 'REJECTED', at: item.completed_at, onClick: () => openEappr(item, true),
+    })),
+  ];
+  // 종 목록에는 처리할 것만: 내 차례인 요청 · 내 건의 반려 (승인 완료는 할 일이 없어 빠진다 — 승인된 순간 팝업으로만 알림)
+  const controlRows = (summary?.items || []).filter((item) => !item.mine || item.status === 'REJECTED').map((item) => {
     const kindLabel = `${item.target_label} ${item.action_label}`;
-    const pending = approverView ? ['PENDING', 'PROCESSING'].includes(item.status) : item.status === 'REJECTED';
-    // 내용(거래처 · 전표번호 등)은 빼고 사람만: 승인자에게는 요청자, 요청한 사람에게는 처리한 사람
-    const title = approverView
-      ? `승인 요청${item.requested_name ? ` · ${item.requested_name}` : ''}`
-      : `${BELL_RESULT[item.status] || '승인 대기 중입니다'}${item.decided_name ? ` · ${item.decided_name}` : ''}`;
+    // 줄마다: 내가 올린 요청이면 결과(처리한 사람), 아니면 내 차례인 결재 요청(요청자)
+    const pending = item.mine ? item.status === 'REJECTED' : Boolean(item.my_turn);
     return {
-      key: item.requestno, kind: 'c', pending, tag: kindLabel, title,
-      at: item.decided_at || item.requested_at,
-      sub: bellTime(item.decided_at || item.requested_at),   // 시간만
-      onClick: () => open(item),
+      key: item.requestno, kind: 'c', pending, tag: kindLabel, title: item.party || kindLabel,
+      who: item.mine ? null : item.requested_name, result: item.mine ? item.status : null,
+      at: item.decided_at || item.requested_at, onClick: () => open(item),
     };
   });
   // 한 목록: 처리할 줄이 먼저, 그다음 최근 순 (결재 문서 · 통제 요청은 줄 색과 태그로 구분)
   const rows = [...eapprRows, ...controlRows].sort((a, b) => (Number(b.pending) - Number(a.pending))
     || (new Date(b.at || 0).getTime() - new Date(a.at || 0).getTime()));
-  // 모두 보기: 결재할 문서가 있거나 통제 알림이 없으면 결재함(결재 문서), 아니면 통제 쪽
-  const footToDoc = Boolean(eappr) && (eapprCount > 0 || !summary || controlCount === 0);
+  // 모두 보기: 처리할 것이 있으면 결재함, 아니면 내 결재현황
+  const footToInbox = eapprTodo + controlTodo > 0 || (Boolean(eappr) && !summary);
 
   return <Popover opened={opened} onChange={setOpened} position="bottom-end" offset={6} width={360} shadow="none" withinPortal>
     <Popover.Target>
@@ -1129,20 +1256,24 @@ function ApprovalBell({ summary, eappr, onOpen, onOpenEappr }) {
     </Popover.Target>
     <Popover.Dropdown className={classes.bellPanel}>
       <div className={classes.bellTabs}>
-        <span className={classes.bellHead}>결재 · 승인 <em>{count}</em></span>
+        <span className={classes.bellHead}>결재 알림 <em>{count}</em></span>
       </div>
       {rows.length ? <div className={classes.bellList}>
         {rows.map((row) => <button key={row.key} type="button" onClick={row.onClick}
           className={`${classes.bellItem} ${row.kind === 'a' ? classes.bellItemA : classes.bellItemC} ${row.pending ? classes.bellUnread : classes.bellRead}`}>
           <span className={classes.bellDot} aria-hidden="true" />
           <span className={classes.bellBody}>
-            <span className={classes.bellTitle}>{row.tag && <em className={classes.bellTag}>{row.tag}</em>}<span>{row.title}</span></span>
-            <span className={classes.bellSub}>{row.sub}</span>
+            <span className={classes.bellTitle} title={row.title}>{row.title}</span>
+            <span className={classes.bellSub}>
+              {row.tag && <em className={classes.bellTag}>{row.tag}</em>}
+              {row.result ? <b className={row.result === 'REJECTED' ? classes.bellRejected : undefined}>{BELL_RESULT[row.result]}</b> : row.who && <span>{row.who}</span>}
+              <span className={classes.bellTime}>{bellTime(row.at)}</span>
+            </span>
           </span>
         </button>)}
-      </div> : <div className={classes.bellEmpty}>알림이 없습니다</div>}
-      <button type="button" className={classes.bellFoot} onClick={() => (footToDoc ? openEappr(null) : open(null))}>
-        {footToDoc || approverView ? '결재함에서 모두 보기 ›' : '내 결재현황에서 모두 보기 ›'}
+      </div> : <div className={classes.bellEmpty}>새 알림이 없습니다.</div>}
+      <button type="button" className={classes.bellFoot} onClick={() => (footToInbox ? openEappr(null) : openEappr(null, true))}>
+        {footToInbox ? '결재함에서 모두 보기 ›' : '내 결재현황에서 모두 보기 ›'}
       </button>
     </Popover.Dropdown>
   </Popover>;

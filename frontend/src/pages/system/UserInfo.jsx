@@ -1,12 +1,14 @@
 // 사용자관리 (메뉴: USER_MANAGEMENT) — 자기 회사 사용자의 인사 기본정보(사원번호 · 근무유형 · 부서 · 직급 · 생년월일 · 연락처 · 입퇴사일 · 사진)를 입력한다.
 // backend: routes/system/User_routes.py · services/system/User.py
-// 계정 등록 · 삭제 · 권한 · 비밀번호 · 사용여부는 어드민 > 고객사관리에서 한다. 이름 · 아이디(이메일)는 보기만 한다.
+// 계정 등록 · 삭제 · 권한 · 비밀번호 · 사용여부는 관리 › 계정관리에서 한다. 이름 · 아이디(이메일)는 보기만 한다.
 // 화면 골격은 고객사관리(User.jsx)와 같고(왼쪽 직원 목록 · 오른쪽 기본정보), 모양은 파로스형 간결 디자인.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { apiErrorMessage } from '../../utils/apiError';
 import { Box, Group, Pagination, Paper, ScrollArea, Select, Table, Text, TextInput } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
+import { IconUserOff } from '@tabler/icons-react';
+import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
 import usePageReactivated from '../../components/common/usePageReactivated';
 import useErpPageRibbon from '../../components/common/useErpPageRibbon';
 import sharedClasses from '../../styles/pages/ManagementShared.module.css';
@@ -153,7 +155,10 @@ export default function UserInfo() {
   };
   const removePhoto = () => { setDraft((current) => ({ ...current, photo: '' })); setPhotoChanged(true); };
 
-  const handleSave = useCallback(async () => {
+  // 퇴사 처리 확인 (서버 409 RETIRE_DEACTIVATE): 사용 중인 계정에 퇴사일을 저장하면 즉시 비활성 · 세션 종료 → 확인하면 confirm_retire 로 다시 저장
+  const [retireConfirm, setRetireConfirm] = useState(null);
+  const handleSave = useCallback(async (options) => {
+    const confirmRetire = options?.confirmRetire === true;   // 리본 [저장]은 이벤트를 넘기므로 true 일 때만
     if (!detail || !draft) return;
     const mobileParts = draft.mobile.map((part) => part.trim());
     const filled = mobileParts.filter(Boolean).length;
@@ -174,12 +179,23 @@ export default function UserInfo() {
         hiredate: draft.hiredate || null,
         retiredate: draft.retiredate || null,
         ...(photoChanged ? { photo: draft.photo } : {}),
+        ...(confirmRetire ? { confirm_retire: true } : {}),
       };
       const { data } = await axios.put('/api/users', payload, authConfig());
-      notifications.show({ title: '저장 완료', message: `${data.item.username} 님의 정보를 저장했습니다.`, color: 'teal' });
+      notifications.show({
+        title: data.item.deactivated ? '퇴직 처리 완료' : '저장 완료',
+        message: data.item.notice || `${data.item.username} 님의 정보를 저장했습니다.`,
+        color: data.item.deactivated ? 'orange' : 'teal',
+        autoClose: data.item.notice ? 8000 : undefined,
+      });
       await load(data.item.email);
     } catch (error) {
-      notifications.show({ title: '저장 실패', message: errorMessage(error, '사용자 정보를 저장하지 못했습니다.'), color: 'red' });
+      const detailBody = error?.response?.data?.detail;
+      if (error?.response?.status === 409 && detailBody?.code === 'RETIRE_DEACTIVATE') {
+        setRetireConfirm(detailBody);   // 퇴사 처리 → 확인 창
+      } else {
+        notifications.show({ title: '저장 실패', message: errorMessage(error, '사용자 정보를 저장하지 못했습니다.'), color: 'red' });
+      }
     } finally {
       setSaving(false);
     }
@@ -292,7 +308,7 @@ export default function UserInfo() {
         <Paper className={classes.formPanel} withBorder>
           <div className={own.detailHead}>
             <h3>기본정보</h3>
-            <span>이름 · 아이디 · 계정사용은 고객사관리에서 관리합니다.</span>
+            <span>이름 · 아이디 · 계정사용: 관리 › 계정관리</span>
           </div>
           <ScrollArea className={own.detailBody} type="auto">
             {!selectedEmail && <div className={own.placeholder}>왼쪽 목록에서 직원을 선택하세요.</div>}
@@ -354,6 +370,13 @@ export default function UserInfo() {
           </ScrollArea>
         </Paper>
       </div>
+      {/* 퇴사 처리 확인: 저장 즉시 계정 비활성 · 세션 종료 (결재자면 결재선 영향도 함께 표시) */}
+      <ConfirmDeleteModal opened={Boolean(retireConfirm)} onClose={() => setRetireConfirm(null)} loading={saving}
+        onConfirm={() => { setRetireConfirm(null); void handleSave({ confirmRetire: true }); }}
+        title="퇴직 처리" icon={<IconUserOff size={24} stroke={1.8} />}
+        target={detail ? `${detail.username} (${detail.email})` : ''} confirmLabel="퇴직 처리" cancelLabel="취소"
+        message={<>{retireConfirm?.message}{(retireConfirm?.items || []).map((line) => <span key={line} style={{ display: 'block', marginTop: 6, textAlign: 'left' }}>· {line}</span>)}</>}
+        note="되살리기: 퇴사일 삭제 → 관리 › 계정관리 '사용'" />
     </Box>
   );
 }

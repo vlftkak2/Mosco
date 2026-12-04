@@ -65,6 +65,10 @@ def update_company_user(data: user_module.UserUpdateInput, user: dict = Depends(
     try:
         if _other_company(user, data.companyid):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="자기 회사 계정만 수정할 수 있습니다.")
+        # 본인 비밀번호는 현재 비밀번호를 확인하는 '비밀번호 변경'에서만 (토큰만 가진 사람이 계정을 빼앗지 못하게)
+        if data.password and data.companyid == user.get("companyid")                 and data.original_email.strip().lower() == str(user.get("email") or "").strip().lower():
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                                detail="본인 비밀번호는 우측 상단 계정 메뉴 › 비밀번호 변경에서 바꿉니다 (현재 비밀번호 확인).")
         item = user_module.update_user(data, actor=user if _limited(user) else None, actor_email=user.get("email"))
         security_module.invalidate_user_access_cache(data.companyid, data.original_email)
         security_module.invalidate_user_access_cache(data.companyid, data.email)

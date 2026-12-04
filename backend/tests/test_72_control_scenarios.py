@@ -176,20 +176,20 @@ def test_24_credit_cases(api):
     settings(api, policies=OFF, credit_on=True)
     base = credit_balance(api, key)
 
-    # 매출 수정: 기존 10만 → 30만, 한도 = 잔액(이 전표 빼고) + 20만 → 수정은 여신 초과
+    # 매출 수정: 기존 10만 → 30만, 한도 = 잔액(이 전표 빼고) + 20만 → 수정은 여신 초과 (여신 금액은 부가세 포함: × 1.1)
     execute("UPDATE customer01t SET creditlimit = NULL WHERE companyid = %s", (C,))
     outno = direct(ok(api.post("/api/outbound-register/receipts", REQ, json=outbound_payload("2026-11-05", [outbound_line(key, 1, 100, unitprice="1000")]))))["receiptno"]
     execute("UPDATE customer01t SET creditlimit = %s WHERE companyid = %s AND customercode = 'C001'", (base + 200_000, C))
     direct(ok(api.put("/api/outbound-register/receipts", REQ, json=outbound_payload("2026-11-05", [outbound_line(key, 2, 150, unitprice="1000")],
-                                                                                    receiptno=outno, is_new=False))))   # 15만 ≤ 한도
+                                                                                    receiptno=outno, is_new=False))))   # 16.5만 ≤ 한도
     body = ok(api.put("/api/outbound-register/receipts", REQ, json=outbound_payload("2026-11-05", [outbound_line(key, 3, 300, unitprice="1000")],
                                                                                     receiptno=outno, is_new=False)))
     assert body.get("pending_approval") and body["reason"] == "CREDIT", body
     credit = req_row(body["requestno"])["payload"]["credit"]
-    assert D(credit["this"]) == 300_000 and D(credit["delta"]) == 150_000 and D(credit["balance"]) == base, credit
+    assert D(credit["this"]) == 330_000 and D(credit["delta"]) == 165_000 and D(credit["balance"]) == base, credit
     reject(api, body["requestno"])
 
-    # 단가 수정으로 한도 초과 (150kg × 2,000 = 30만)
+    # 단가 수정으로 한도 초과 (150kg × 2,000 = 30만, 부가세 포함 33만)
     body = ok(api.patch(f"/api/outbound-register/receipts/{outno}/sales-fields", REQ, json={"prices": [{"lineno": 1, "unitprice": "2000"}]}))
     assert body.get("pending_approval") and body["reason"] == "CREDIT", body
     approve(api, body["requestno"])
@@ -200,14 +200,14 @@ def test_24_credit_cases(api):
     now = credit_balance(api, key)
     execute("UPDATE customer01t SET creditlimit = %s WHERE companyid = %s AND customercode = 'C001'", (now + 150_000, C))
     first = pending(ok(api.post("/api/outbound-register/receipts", REQ, json=outbound_payload("2026-11-06", [outbound_line(key, 1, 100, unitprice="1000")]))))
-    assert req_row(first)["payload"]["reasons"] == ["AMOUNT"]   # 10만: 한도 안, 금액 기준만
+    assert req_row(first)["payload"]["reasons"] == ["AMOUNT"]   # 11만(부가세 포함): 한도 안, 금액 기준만
     # 같은 로트는 대기 요청이 통째로 예약하므로(일부만 써도) 다른 로트로
     assert api.post("/api/outbound-register/receipts", REQ, json=outbound_payload("2026-11-06", [outbound_line(key, 1, 100, unitprice="1000")])).status_code == 400
     _inno2, key2 = stock_inbound(api, qty="10", weight="1000")
     second = ok(api.post("/api/outbound-register/receipts", REQ, json=outbound_payload("2026-11-06", [outbound_line(key2, 1, 100, unitprice="1000")])))
     reasons = req_row(pending(second))["payload"]["reasons"]
-    assert reasons == ["AMOUNT", "CREDIT"], reasons   # 대기 10만 + 이번 10만 > 15만
-    assert D(req_row(second["requestno"])["payload"]["credit"]["pending"]) == 100_000
+    assert reasons == ["AMOUNT", "CREDIT"], reasons   # 대기 11만 + 이번 11만 > 15만
+    assert D(req_row(second["requestno"])["payload"]["credit"]["pending"]) == 110_000
     cancel(api, first)
     cancel(api, second["requestno"])
 

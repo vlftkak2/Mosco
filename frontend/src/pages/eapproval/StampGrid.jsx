@@ -39,7 +39,7 @@ export default function StampGrid({ writer = {}, steps = [], currentStep, status
     return {
       key: s.step, role: `${s.step}차`, name: s.name, sub: [s.team, s.position].filter(Boolean).join(' · '), tone,
       // problem: 대기 단계 결재자가 사용중지 (결재 멈춤)
-      label: s.problem ? `결재 멈춤 · ${s.problem}` : { ok: '승인', no: '반려', now: '진행중', wait: '대기' }[tone],
+      label: s.problem ? `결재 멈춤 · ${s.problem}` : tone === 'wait' && status !== 'PENDING' ? '미결재' : { ok: '승인', no: '반려', now: '결재 차례', wait: '대기' }[tone],
       time: tone === 'ok' || tone === 'no' ? shortTime(s.acted_at) : '',
       note: s.acted_name && s.acted_by !== s.approver ? `${s.acted_name} 처리` : '',
       comment: s.comment || '',

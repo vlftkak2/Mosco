@@ -88,6 +88,40 @@
 .empty strong { color: var(--ch-sub); font-size: 13px; font-weight: 700; }
 .empty span { color: var(--ch-mute); font-size: 12px; }
 
+/* ── 로트 족보 (원가 이력 데이터를 그림으로만) ── */
+.flowScroll { overflow-x: auto; padding-bottom: 2px; }
+.flowSvg { display: block; margin: 0 auto; }
+.flowSvg text { font-family: Pretendard, 'Malgun Gothic', sans-serif; }
+.flowLine { fill: none; stroke: var(--ch-out); stroke-width: 1.5; }
+.flowLinePath { fill: none; stroke: var(--ch-red); stroke-width: 2; }
+.flowNote { margin: 8px 0 0; color: var(--ch-mute); font-size: 12px; }
+.flowNode { cursor: pointer; outline: none; }
+.flowCardBg { fill: var(--ch-card); }
+.flowCardLine { fill: none; stroke: var(--ch-line); stroke-width: 1; transition: stroke .12s; }
+.flowNode:hover .flowCardLine { stroke: var(--ch-mute); }
+.flowNode:focus-visible .flowCardLine { stroke: var(--ch-red); }
+.flowNodeThis .flowCardBg { fill: var(--ch-red-soft); }
+.flowNodeThis .flowCardLine { stroke: var(--ch-red-line); }
+.flowNodeOn .flowCardBg { filter: drop-shadow(0 2px 6px rgba(224, 67, 75, .2)); }
+.flowNodeOn .flowCardLine { stroke: var(--ch-red) !important; stroke-width: 1.25; }
+.flowKind { font-size: 11px; font-weight: 800; }
+.flowThis { fill: var(--ch-red); font-size: 10.5px; font-weight: 800; }
+.flowCustom { fill: var(--ch-sub); font-size: 10.5px; font-weight: 600; }
+.flowDoc { fill: var(--ch-ink); font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.flowSub { fill: var(--ch-sub); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.flowChip { cursor: pointer; outline: none; }
+.flowChip rect { fill: var(--ch-card); stroke: var(--ch-line); }
+.flowChip text { fill: var(--ch-sub); font-size: 11px; font-weight: 700; }
+.flowChip:hover rect, .flowChipOn rect { stroke: var(--ch-red); }
+.flowChipOn text { fill: var(--ch-red-ink); }
+.flowMore rect { fill: var(--ch-soft); stroke: var(--ch-line); stroke-dasharray: 4 3; }
+.flowMore text { fill: var(--ch-sub); font-size: 12px; font-weight: 600; }
+/* 그림에서 고른 줄 (원가 구성 · 출고 표) */
+.row.focused { background: var(--ch-red-soft); box-shadow: inset 3px 0 0 var(--ch-red); }
+.table tbody tr.focused td { background: var(--ch-red-soft); }
+.table tbody tr.focused td:first-child { box-shadow: inset 3px 0 0 var(--ch-red); }
+.rows .row, .table tbody tr { cursor: pointer; }
+
 @media (max-width: 900px) {
   .rowMain { grid-template-columns: 70px 80px minmax(0, 1fr); }
   .stepDetail { margin-left: 0; }

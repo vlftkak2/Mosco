@@ -28,6 +28,8 @@ LOGIN_LIMITER_MAX_KEYS = 20000
 LOGIN_LOCKED_MESSAGE = "로그인 실패가 너무 많습니다. 10분 후 다시 시도해 주세요."
 LICENSE_EXPIRED_MESSAGE = "이용 기간(라이선스)이 종료되었습니다. 관리자에게 문의해 주세요."
 LOGIN_FAILED_MESSAGE = "계정 정보가 일치하지 않거나 회사 이용 상태를 확인할 수 없습니다."
+RETIRED_MESSAGE = ("인증 거부: 퇴직 처리된 계정입니다 (퇴사일 {date}, 계정 비활성). "
+                   "계정 상태는 회사 관리자가 인사 › 인사기록부 등록 · 관리 › 계정관리에서 관리합니다.")
 
 
 class LoginRateLimiter:
@@ -124,11 +126,13 @@ def process_login(item: LoginRequest, client_ip: str = ""):
         cursor.execute(
             """SELECT u.companyid, c.companyname, u.username, u.email, u.password, u.authority,
                       (c.companyid <> '001' AND c.license_end IS NOT NULL
-                       AND c.license_end < (now() AT TIME ZONE 'Asia/Seoul')::date) AS license_expired
+                       AND c.license_end < (now() AT TIME ZONE 'Asia/Seoul')::date) AS license_expired,
+                      UPPER(COALESCE(u.useyn, 'N')) = 'Y' AS active, u.retiredate
                FROM user01t u
                JOIN company01t c ON c.companyid = u.companyid
                WHERE LOWER(u.email) = LOWER(%s)
-                 AND UPPER(COALESCE(u.useyn, 'N')) = 'Y'
+                 -- 사용 중 계정 + 퇴사 처리로 비활성된 계정(비밀번호가 맞으면 퇴직 안내). 그 밖의 비활성 계정은 일반 실패와 같게
+                 AND (UPPER(COALESCE(u.useyn, 'N')) = 'Y' OR u.retiredate IS NOT NULL)
                  AND UPPER(COALESCE(c.company_status, '')) = 'ACTIVE'
                ORDER BY u.companyid
                LIMIT 2""",
@@ -141,6 +145,9 @@ def process_login(item: LoginRequest, client_ip: str = ""):
 
         user = matches[0]
         if user_module.verify_password(item.password, user[4]):
+            if not user[7]:
+                # 퇴사 처리된 계정: 비밀번호가 맞은 경우에만 사유를 알려 준다 (계정 존재 여부 노출 방지)
+                return {"success": False, "message": RETIRED_MESSAGE.format(date=user[8].isoformat())}
             if user[6]:
                 # 비밀번호가 맞은 경우에만 사유를 알려 준다 (계정 존재 여부 노출 방지)
                 return {"success": False, "message": LICENSE_EXPIRED_MESSAGE}

@@ -364,7 +364,18 @@ def deactivation_impacts(cursor, companyid: str, email: str) -> dict:
     if refs["eappr_wait"]:
         items.append(f"결재 대기 중인 전자결재 문서 {refs['eappr_wait']}건이 이 직원 차례에서 멈춥니다 (관리자가 결재자를 바꿔야 진행).")
     message = "이 직원은 결재자로 지정되어 있습니다. 사용중지하기 전에 결재·통제 설정에서 결재선을 바꾸는 것을 권장합니다."
-    return {"code": "APPROVER_DEACTIVATE", "message": message, "items": items, "blocking": blocking}
+    # 퇴직 확인창용 한 줄 요약 (예: "통제 매입등록 · 대기 통제 1건 · 대기 결재 1건")
+    brief = [f"통제 {' · '.join(TARGET_NAMES.get(r['target'], r['target']) for r in lines)}" if lines else "",
+             f"전자결재 {refs['eappr_forms']}" if refs["eappr_forms"] else "",
+             f"대기 통제 {refs['control_wait']}건" if refs["control_wait"] else "",
+             f"대기 결재 {refs['eappr_wait']}건" if refs["eappr_wait"] else ""]
+    waits = " · ".join(x for x in (f"대기 통제 {refs['control_wait']}건" if refs["control_wait"] else "",
+                                  f"대기 결재 {refs['eappr_wait']}건" if refs["eappr_wait"] else "") if x)
+    short = [line for line in (f"저장 · 신청 막힘: {' · '.join(blocking)}" if blocking else "",
+                               f"통제 켜면 막힘: {' · '.join(idle)}" if idle else "",
+                               f"결재 멈춤: {waits}" if waits else "") if line]
+    return {"code": "APPROVER_DEACTIVATE", "message": message, "items": items, "blocking": blocking,
+            "brief": " · ".join(b for b in brief if b), "short": short}
 
 
 def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email: str | None = None):
@@ -442,6 +453,12 @@ def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email
             if cursor.fetchone()["master_count"] == 0:
                 raise ValueError("최종관리자 계정은 최소 한 개 이상 활성 상태로 유지해야 합니다.")
         if next_useyn == "Y" and current_useyn != "Y":
+            cursor.execute("SELECT retiredate FROM user01t WHERE companyid = %s AND LOWER(email) = LOWER(%s)",
+                           (data.companyid, data.original_email))
+            retired = cursor.fetchone()["retiredate"]
+            if retired:
+                raise ValueError(f"활성화 불가: 퇴사일({retired.isoformat()})이 등록된 퇴직 계정입니다. "
+                                 "인사 › 인사기록부 등록에서 퇴사일을 삭제한 뒤 사용으로 바꾸세요.")
             if str(company["company_status"] or "").upper() != "ACTIVE":
                 raise ValueError("이용 상태가 ACTIVE인 고객사에서만 계정을 활성화할 수 있습니다.")
             cursor.execute(
@@ -498,10 +515,63 @@ def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email
                  data.companyid, data.original_email),
             )
         updated_user = dict(cursor.fetchone())
+        if data.email.strip().lower() != data.original_email.strip().lower():
+            _carry_user_email(cursor, data.companyid, data.original_email, updated_user["email"])
         # 고객사 관리자(SUBMASTER)로 올리면 기본 관리 메뉴(메뉴권한관리 · 계정관리)를 켠다
         if data.authority == "SUBMASTER" and current_authority != "SUBMASTER":
             _grant_admin_menus(cursor, data.companyid, data.email, actor_email)
         return updated_user
+
+
+# 이메일(로그인 ID)로 '그 사람 것'을 가리키는 업무 기록: 이메일을 바꾸면 같이 옮긴다 (usermenupermission01t 은 FK ON UPDATE CASCADE).
+# access_log01t · 각 테이블의 created_by/updated_by 감사 칸은 '그때 누가 했는지' 이력이라 옮기지 않는다
+# (단, 결재 문서 · 통제 요청의 created_by 는 신청자 = 소유자로 쓰이므로 옮긴다).
+_OWNED_BY_EMAIL = (
+    ("pay_slip01t", "useremail", "급여"),
+    ("eappr_leave01t", "useremail", "연차 발생일수"),
+    ("eappr_doc01t", "created_by", "전자결재 문서"),
+    ("eappr_step01t", "approver", None),
+    ("approval_request01t", "created_by", "통제 승인요청"),
+    ("usermenufavorite01t", "useremail", None),
+    ("aiorder01t", "useremail", None),
+    ("aiorderanalysis01t", "useremail", None),
+    ("aichatusage01t", "user_email", None),
+)
+
+
+def _carry_user_email(cursor, companyid: str, old: str, new: str) -> None:
+    """계정 이메일 변경을 업무 기록에 반영한다 (같은 트랜잭션). 새 이메일로 남은 기록(예전에 지운 계정)이 있으면 섞이지 않게 막는다."""
+    for table, column, label in _OWNED_BY_EMAIL:
+        if label:
+            cursor.execute(f"SELECT COUNT(*) AS n FROM {table} WHERE companyid = %s AND LOWER({column}) = LOWER(%s)", (companyid, new))
+            if cursor.fetchone()["n"]:
+                raise ValueError(f"{new} 로 남아 있는 {label} 기록이 있어(이전에 삭제된 계정의 기록) 이 이메일로 바꿀 수 없습니다. "
+                                 "다른 이메일을 쓰거나 관리자에게 기록 정리를 요청해 주세요.")
+    for table, column, _label in _OWNED_BY_EMAIL:
+        cursor.execute(f"UPDATE {table} SET {column} = %s WHERE companyid = %s AND LOWER({column}) = LOWER(%s)", (new, companyid, old))
+    # 통제 요청 결재 이력(steps jsonb)의 결재자 이메일 (진행 중인 결재자는 이메일 변경 자체가 막혀 있음 — 끝난 이력만)
+    cursor.execute(
+        """UPDATE approval_request01t q
+              SET steps = (SELECT jsonb_agg(CASE WHEN LOWER(st->>'approver') = LOWER(%(old)s)
+                                                 THEN jsonb_set(st, '{approver}', to_jsonb(%(new)s::text)) ELSE st END ORDER BY ord)
+                             FROM jsonb_array_elements(q.steps) WITH ORDINALITY AS e(st, ord))
+            WHERE q.companyid = %(c)s AND jsonb_typeof(q.steps) = 'array'
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements(q.steps) st WHERE LOWER(st->>'approver') = LOWER(%(old)s))""",
+        {"c": companyid, "old": old, "new": new},
+    )
+
+
+def _work_records(cursor, companyid: str, email: str) -> list[str]:
+    """계정에 딸린 업무 기록 (있으면 계정을 지우지 않는다 — 같은 이메일로 새 계정을 만들면 그 사람에게 붙기 때문)."""
+    found = []
+    for table, column, label in _OWNED_BY_EMAIL:
+        if not label:
+            continue
+        cursor.execute(f"SELECT COUNT(*) AS n FROM {table} WHERE companyid = %s AND LOWER({column}) = LOWER(%s)", (companyid, email))
+        count = cursor.fetchone()["n"]
+        if count:
+            found.append(f"{label} {count:,}건")
+    return found
 
 
 def _approver_references(cursor, companyid: str, email: str) -> list[str]:
@@ -520,7 +590,7 @@ def _approver_references(cursor, companyid: str, email: str) -> list[str]:
     )
     refs = cursor.fetchone()
     reasons = [label for key, label in (("eappr_wait", "결재 대기 중인 전자결재 문서"), ("control_wait", "승인 대기 중인 통제 요청"),
-                                        ("eappr_line", "전자결재 양식 결재선"), ("control_line", "통제관리 결재선"))
+                                        ("eappr_line", "전자결재 양식 결재선"), ("control_line", "승인 통제 결재선"))
                if refs[key]]
     return reasons
 
@@ -590,6 +660,12 @@ def delete_user(companyid: str, email: str, *, actor: dict | None = None):
         if reasons:
             raise ValueError(f"{target['username'] or email} 계정은 {' · '.join(reasons)}의 결재자로 지정되어 있어 삭제할 수 없습니다. "
                              "결재자를 먼저 바꾸거나 결재선에서 뺀 뒤 삭제해 주세요. (퇴사 처리는 사용중지로 할 수 있습니다)")
+        # 업무 기록(급여 · 연차 · 결재 문서)이 있는 계정은 지우지 않는다: 기록은 이메일로 연결돼 있어,
+        # 같은 이메일로 새 계정을 만들면 지운 직원의 급여 · 연차가 새 사람에게 보인다 → 사용중지로 처리
+        records = _work_records(cursor, companyid, email)
+        if records:
+            raise ValueError(f"삭제 불가: {target['username'] or email} 계정에 업무 기록({', '.join(records)})이 연결되어 있습니다. "
+                             "기록 보존을 위해 계정은 사용중지(퇴사자는 인사 › 인사기록부 등록에서 퇴사일 저장)로 처리하세요.")
 
         cursor.execute(
             "DELETE FROM user01t WHERE companyid = %s AND LOWER(email) = LOWER(%s)",

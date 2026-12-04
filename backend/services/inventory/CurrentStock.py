@@ -1006,6 +1006,58 @@ def _parent_of(cursor, companyid: str, lot: dict, created: dict | None):
     return None
 
 
+_FLOW_LOT_TYPES = ["INBOUND", "OPENING", "PROCESS", "TRANSFER"]
+_FLOW_NODE_LIMIT = 200   # 한 그림에 그릴 로트 수 상한 (넘으면 tree_truncated)
+
+
+def _flow_children(cursor, companyid: str, step: dict) -> list[tuple]:
+    """이동출고 · 가공투입 한 단계로 새로 생긴 로트 키 [(sourceno, sourceline)] — 저장 규칙과 같은 번호 규칙."""
+    if step["kind"] == "MOVE_OUT":   # 재고이전: 이동출고 = 순번 × 2 − 1, 이동입고(새 로트) = 순번 × 2
+        return [(step["receiptno"], int(step["lineno"]) + 1)]
+    if step["kind"] == "PROCESS_OUT":   # 가공: 이 원소재 행 아래 최종 가공품마다 로트 하나
+        cursor.execute(stock_cost_module._PROCESS_LINE_SQL, (companyid, [step["receiptno"]]))
+        for source, nodes in stock_cost_module._process_trees(cursor.fetchall()):
+            if int(source[1]) != int(step["lineno"]):
+                continue
+            parents = {node["parent"] for node in nodes}
+            return [(step["receiptno"], int(node["id"])) for node in nodes if node["id"] not in parents]
+    return []
+
+
+def _flow_tree(cursor, companyid: str, root: dict, this_key: tuple) -> tuple[dict, bool]:
+    """원 로트에서 앞으로: 로트 → 출고 · 반품 단계 → (이동 · 가공이면) 새 로트 … 읽기만 한다 (원가 이력 그림용)."""
+    budget = [_FLOW_NODE_LIMIT]
+    truncated = [False]
+
+    def node_of(lot: dict, depth: int) -> dict:
+        budget[0] -= 1
+        created = _lot_created(cursor, companyid, lot)
+        kind = (created or {}).get("kind") or ""
+        node = {
+            "receiptno": lot["sourceno"], "lineno": lot["sourceline"], "kind": kind,
+            "kindname": _HISTORY_KIND_NAMES.get(kind, stock_cost_module.stock_kind_label(lot["stockkind"])),
+            "iniodate": (created or {}).get("iniodate") or lot["receiptdate"], "customname": (created or {}).get("customname"),
+            "warehousecodename": lot["warehousecodename"], "weight": _dec0(lot["originalweight"]),
+            "costamt": _dec0((created or lot)["costamt"]), "stock_weight": _dec0(lot["weight"]),
+            "is_this": (lot["sourceno"], int(lot["sourceline"])) == this_key, "steps": [],
+        }
+        for step in _lot_steps(cursor, companyid, lot, created):
+            item = {key: step[key] for key in ("iniodate", "kind", "kindname", "receiptno", "lineno", "customname",
+                                               "weight", "costamt", "restore")}
+            item["next"] = []
+            for no, line in _flow_children(cursor, companyid, step):
+                if budget[0] <= 0 or depth >= 20:
+                    truncated[0] = True
+                    break
+                child = _load_lot(cursor, companyid, _FLOW_LOT_TYPES, no, line)
+                if child:
+                    item["next"].append(node_of(child, depth + 1))
+            node["steps"].append(item)
+        return node
+
+    return node_of(root, 0), truncated[0]
+
+
 def get_lot_cost_history(companyid: str, sourcetype: str, sourceno: str, sourceline: int):
     with _connect() as connection, connection.cursor() as cursor:
         lot = _load_lot(cursor, companyid, [sourcetype], sourceno, sourceline)
@@ -1054,6 +1106,8 @@ def get_lot_cost_history(companyid: str, sourcetype: str, sourceno: str, sourcel
                 origin.append({**out_step, "is_out": True})
             current, current_created = parent_lot, parent_created
         origin.reverse()
+        # 로트 족보: 거꾸로 올라간 맨 앞 로트(current)에서 다시 앞으로 (형제 가공품 · 다음 흐름까지)
+        tree, tree_truncated = _flow_tree(cursor, companyid, current, (lot["sourceno"], int(lot["sourceline"])))
 
     start_cost = _dec0((created or lot)["costamt"])
     consumed = sum((-step["costamt"] if step.get("restore") else step["costamt"] for step in steps), Decimal("0"))
@@ -1062,6 +1116,7 @@ def get_lot_cost_history(companyid: str, sourcetype: str, sourceno: str, sourcel
         "lot": {**lot, "kindname": stock_cost_module.stock_kind_label(lot["stockkind"])},
         "origin": origin,
         "steps": steps,
+        "tree": tree, "tree_truncated": tree_truncated,
         "summary": {
             "in_cost": start_cost, "in_weight": _dec0(lot["originalweight"]),
             "out_cost": consumed, "out_weight": _dec0(lot["originalweight"]) - _dec0(lot["weight"]),

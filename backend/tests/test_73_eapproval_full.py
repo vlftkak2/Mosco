@@ -301,8 +301,9 @@ def test_06_snapshot_and_pending_admin(api):
     row = one("SELECT status, comment FROM eappr_step01t WHERE companyid = %s AND docno = %s AND step = 2", (C, no))
     assert doc(no)["status"] == "REJECTED" and row["status"] == "REJECTED" and row["comment"].startswith("[관리자 반려")
     assert api.post(f"{BASE}/admin/docs/{no}/reject", FM, json={"comment": "again"}).status_code == 400
-    # 양식 관리자는 진행 문서를 볼 수 있고(상세), 결재는 못 함
-    assert api.get(f"{BASE}/docs/{no}", FM).status_code == 200
+    # 양식 관리 권한만으로는 문서 내용(휴가 사유 등)을 못 봄 — 작성자 · 결재선만
+    assert api.get(f"{BASE}/docs/{no}", FM).status_code == 403
+    assert api.get(f"{BASE}/docs/{no}", ADMIN).status_code == 403, "전자결재 권한이 있어도 결재선 밖이면 X"
     # 결재선 밖 직원은 문서를 못 봄
     assert api.get(f"{BASE}/docs/{no}", NOE).status_code == 403
 
@@ -468,3 +469,132 @@ def test_12_line_member_without_eapproval_menu(api):
     assert item["blocked"], "진행 문서에서 '결재 멈춤'으로 보임"
     ok(api.post(f"{BASE}/admin/docs/{no}/reject", ADMIN, json={"comment": "정리"}))
     assert response
+
+
+# ── 13) 본인이 신청한 문서의 결재자는 본인이 못 바꿈 (양식 관리자라도) ───────────
+def test_13_cannot_reassign_own_doc(api):
+    lines(api, REPORT=[A1, A2])
+    no = submit(api, ADMIN)["docno"]   # ADMIN 은 전자결재 + 양식 관리 권한
+    response = api.post(f"{BASE}/admin/docs/{no}/approver", ADMIN, json={"step": 1, "approver": W2})
+    assert response.status_code == 403 and "본인이 신청한" in response.json()["detail"], response.text
+    assert steps(no)[0] == (1, A1, "WAIT")
+    # 본인 문서는 관리자 반려도 X
+    response = api.post(f"{BASE}/admin/docs/{no}/reject", ADMIN, json={"comment": "본인"})
+    assert response.status_code == 403 and "본인이 신청한" in response.json()["detail"], response.text
+    # 관리자 본인을 남의 문서 결재자로 X
+    other = submit(api, W1)["docno"]
+    response = api.post(f"{BASE}/admin/docs/{other}/approver", ADMIN, json={"step": 1, "approver": ADMIN})
+    assert response.status_code == 400 and "본인을 결재자로" in response.json()["detail"], response.text
+    act(api, W1, other, "withdraw")
+    ok(api.post(f"{BASE}/admin/docs/{no}/approver", FM, json={"step": 1, "approver": W2}))   # 다른 관리자는 가능
+    ok(api.post(f"{BASE}/admin/docs/{no}/reject", FM, json={"comment": "정리"}))
+
+
+# ── 14) 임시저장함: 모든 양식 · 종류별 임시저장 → 수정 → 신청 → 결재 ─────────────
+def _draft(api, user, formcode, content, docno=None, expect=200):
+    response = api.post(f"{BASE}/docs/draft", user, json={"formcode": formcode, "content": content, "docno": docno})
+    assert response.status_code == expect, response.text[:300]
+    return response.json().get("docno") if response.status_code == 200 else response.json()
+
+
+def test_14_drafts_every_form(api):
+    from test_60_concurrency_rounding import run_parallel
+
+    fields = [{"label": "내용", "type": "textarea", "required": True}, {"label": "금액", "type": "money", "required": True},
+              {"label": "기간", "type": "period"}, {"label": "품목", "type": "table", "columns": [{"label": "품명", "type": "text"}, {"label": "수량", "type": "number"}]}]
+    custom = ok(api.post(f"{BASE}/admin/forms", FM, json={"formname": "지출결의", "fields": fields}))["formcode"]
+    stored = one("SELECT fields FROM eappr_form01t WHERE companyid = %s AND formcode = %s", (C, custom))["fields"]
+    key = {f["label"]: f["key"] for f in stored}
+    col = {c["label"]: c["key"] for c in next(f for f in stored if f["label"] == "품목")["columns"]}
+    lines(api, LEAVE=[A1], TRIP=[A1, A2], REPORT=[A1], **{custom: [A1]})
+    ok(api.put(f"{BASE}/admin", ADMIN, json={"year": 2026, "leaves": [{"email": W2, "granted": 15}]}))
+    cases = [
+        ("LEAVE", {"kind": "ANNUAL"}, {"kind": "ANNUAL", "reason": "연차", "date_from": "2026-12-14", "date_to": "2026-12-15"}),
+        ("LEAVE", {"kind": "HALF_AM", "date_from": "2026-12-16"}, {"kind": "HALF_AM", "reason": "오전", "date_from": "2026-12-16"}),
+        ("LEAVE", {"kind": "QUARTER"}, {"kind": "QUARTER", "reason": "반반", "date_from": "2026-12-17", "time_from": "09:00", "time_to": "11:00"}),
+        ("LEAVE", {"kind": "SICK"}, {"kind": "SICK", "reason": "병가", "date_from": "2026-12-18", "date_to": "2026-12-18"}),
+        ("TRIP", {"destination": "대구"}, {"title": "대구 출장", "destination": "대구", "purpose": "점검", "date_from": "2026-12-21", "date_to": "2026-12-22", "cost": "300,000"}),
+        ("REPORT", {"report_type": "MONTHLY"}, report("월간 보고", report_type="MONTHLY")),
+        (custom, {"values": {key["내용"]: "초안"}}, {"values": {key["내용"]: "비품 구매", key["금액"]: "250000", key["기간"]: {"from": "2026-12-01", "to": "2026-12-31"},
+                                                          key["품목"]: [{col["품명"]: "의자", col["수량"]: "2"}]}}),
+    ]
+    for formcode, partial, full in cases:
+        no = _draft(api, W2, formcode, partial)                       # 빈칸 있는 임시저장
+        assert doc(no)["status"] == "DRAFT" and no in box(api, W2, "drafts"), formcode
+        submit(api, W2, formcode, partial, docno=no, expect=400)       # 필수칸 없이 신청 X
+        assert _draft(api, W2, formcode, full, docno=no) == no         # 고쳐서 다시 임시저장 (같은 번호)
+        assert doc(no)["status"] == "DRAFT"
+        body = submit(api, W2, formcode, full, docno=no)               # 임시저장함에서 신청
+        assert body["docno"] == no and body["status"] == "PENDING", (formcode, body)
+        assert no not in box(api, W2, "drafts") and doc(no)["submitted_at"] is not None
+        for approver in [s[1] for s in steps(no)]:
+            act(api, approver, no, "approve")
+        assert doc(no)["status"] == "APPROVED", formcode
+    # 휴가 사용 일수: 연차 2 + 오전반차 0.5 + 반반차 0.25 (병가는 차감 안 함)
+    assert ok(api.get(f"{BASE}/leave", W2))["used"] == 2.75
+
+    # 임시저장 중 양식 바꾸기 (업무보고 → 출장)
+    no = _draft(api, W2, "REPORT", {"title": "바꿀 문서"})
+    _draft(api, W2, "TRIP", {"title": "출장으로", "destination": "부산"}, docno=no)
+    assert doc(no)["formcode"] == "TRIP"
+    # 임시저장도 날짜 순서 · 형식은 검사 (500 이 아니라 안내)
+    _draft(api, W2, "LEAVE", {"kind": "ANNUAL", "date_from": "2026-12-15", "date_to": "2026-12-14"}, docno=no, expect=400)
+    _draft(api, W2, "LEAVE", {"kind": "NOPE"}, docno=no, expect=400)
+    assert doc(no)["formcode"] == "TRIP", "실패한 저장은 그대로"
+    # 임시저장 뒤 양식을 끄면 신청 X → 다시 켜면 신청
+    trip = {"title": "출장", "destination": "부산", "purpose": "미팅", "date_from": "2026-12-23", "date_to": "2026-12-23"}
+    _draft(api, W2, "TRIP", trip, docno=no)
+    lines(api, TRIP=None)
+    assert "사용하지 않는" in submit(api, W2, "TRIP", trip, docno=no, expect=400)["detail"]
+    assert doc(no)["status"] == "DRAFT"
+    lines(api, TRIP=[A2])   # 결재선도 바뀜 → 신청 때의 결재선으로 복사
+    submit(api, W2, "TRIP", trip, docno=no)
+    assert steps(no) == [(1, A2, "WAIT")]
+    # 회수 → 임시저장함으로 → 고쳐서 다시 신청 (결재선은 그때 것)
+    act(api, W2, no, "withdraw")
+    assert doc(no)["status"] == "DRAFT" and no in box(api, W2, "drafts")
+    lines(api, TRIP=[A1])
+    submit(api, W2, "TRIP", {**trip, "purpose": "재협의"}, docno=no)
+    assert steps(no) == [(1, A1, "WAIT")] and doc(no)["content"]["purpose"] == "재협의"
+    # 반려 → 다시 작성 (화면은 같은 내용으로 새 문서) → 새 번호로 신청
+    act(api, A1, no, "reject", "기간 확인")
+    again = submit(api, W2, "TRIP", {**trip, "date_from": "2026-12-28", "date_to": "2026-12-28"})["docno"]
+    assert again != no and doc(no)["status"] == "REJECTED"
+    act(api, W2, again, "withdraw")
+    # 추가 양식: 임시저장 뒤 필수칸이 늘면 신청 때 새 기준으로 검사
+    cno = _draft(api, W2, custom, {"values": {key["내용"]: "추가양식 초안", key["금액"]: "1000"}})
+    ok(api.put(f"{BASE}/admin/forms/{custom}", FM, json={"formname": "지출결의", "fields": stored + [{"label": "거래처", "type": "text", "required": True}]}))   # 화면처럼 기존 칸 key 를 함께 보냄
+    new_key = {f["label"]: f["key"] for f in one("SELECT fields FROM eappr_form01t WHERE companyid = %s AND formcode = %s", (C, custom))["fields"]}
+    submit(api, W2, custom, {"values": {key["내용"]: "추가양식 초안", key["금액"]: "1000"}}, docno=cno, expect=400)
+    submit(api, W2, custom, {"values": {key["내용"]: "추가양식", key["금액"]: "1000", new_key["거래처"]: "A상사"}}, docno=cno)
+    assert doc(cno)["content"]["_form"]["fields"][-1]["label"] == "거래처"
+    act(api, A1, cno, "approve")
+    # 같은 임시저장을 동시에 두 번 신청 → 한 번만
+    dno = _draft(api, W2, "REPORT", report("동시 신청"))
+    results = run_parallel([lambda: api.post(f"{BASE}/docs/submit", W2, json={"formcode": "REPORT", "content": report("동시 신청"), "docno": dno}) for _ in range(3)])
+    codes = [getattr(r, "status_code", r) for r in results]
+    assert codes.count(200) == 1 and all(c in (200, 400) for c in codes), codes
+    assert len(steps(dno)) == 1 and doc(dno)["status"] == "PENDING"
+    act(api, W2, dno, "withdraw")
+    # 임시저장 삭제 · 지운 뒤 다시 지우기 · 남의 임시저장 X
+    ok(api.delete(f"{BASE}/docs/{dno}", W2))
+    assert api.delete(f"{BASE}/docs/{dno}", W2).status_code == 404
+    assert api.get(f"{BASE}/docs/{no}", W1).status_code == 403
+
+
+# ── 15) 알림: 최근 반려된 내 문서가 목록으로 온다 ─────────────────────────────
+def test_15_bell_rejected_docs(api):
+    lines(api, REPORT=[A1])
+    no = submit(api, W2, content=report("반려될 보고"))["docno"]
+    act(api, A1, no, "reject", "다시")
+    s = ok(api.get(f"{BASE}/summary", W2))
+    assert s["my_rejected"] >= 1 and no in [d["docno"] for d in s["rejected_items"]]
+    assert no not in [d["docno"] for d in ok(api.get(f"{BASE}/summary", W1))["rejected_items"]]
+    # 최종 승인된 내 문서는 approved_items 로 (숫자에는 넣지 않음), 진행 중인 내 문서는 알림에 없다
+    passed = submit(api, W2, content=report("승인될 보고"))["docno"]
+    waiting = submit(api, W2, content=report("진행 중 보고"))["docno"]
+    act(api, A1, passed, "approve")
+    s2 = ok(api.get(f"{BASE}/summary", W2))
+    assert passed in [d["docno"] for d in s2["approved_items"]] and s2["my_rejected"] == s["my_rejected"]
+    assert waiting not in [d["docno"] for d in s2["approved_items"] + s2["rejected_items"] + s2["items"]]
+    act(api, W2, waiting, "withdraw")

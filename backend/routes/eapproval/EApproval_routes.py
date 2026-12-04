@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 import security as security_module
+from services.eapproval import ApprovalBox as approval_box
 from services.eapproval import EApproval as eapproval_module
 
 router = APIRouter(prefix="/api/eapproval", tags=["eapproval"])
@@ -43,6 +44,11 @@ def summary(user: dict = Depends(security_module.get_current_user)):
     return _call(eapproval_module.summary, user)
 
 
+@router.get("/notify-stamp")
+def notify_stamp(user: dict = Depends(security_module.get_current_user)):
+    return _call(eapproval_module.notify_stamp, user)
+
+
 @router.get("/forms")
 def forms(user: dict = Depends(security_module.get_current_user)):
     return _call(eapproval_module.forms_for_writer, user)
@@ -67,6 +73,21 @@ def list_docs(
     user: dict = Depends(security_module.get_current_user),
 ):
     return _call(eapproval_module.list_docs, user, box, status, formcode, q, date_from, date_to, page, page_size)
+
+
+# 결재함 · 내 결재현황 한 목록 (결재 문서 + 통제 승인요청) — services/eapproval/ApprovalBox.py
+#  category: '' · DOC · DOC:<양식> · CONTROL · CONTROL:<통제 대상>
+@router.get("/box")
+def list_box(
+    box: str = Query("todo", pattern="^(todo|done|mine)$"),
+    status: str = Query("", max_length=12), category: str = Query("", max_length=40), q: str = Query("", max_length=100),
+    date_from: date | None = Query(None), date_to: date | None = Query(None),
+    page: int = Query(1, ge=1), page_size: int = Query(30, ge=1, le=200),
+    user: dict = Depends(security_module.get_current_user),
+):
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(status_code=422, detail="시작일은 종료일보다 뒤일 수 없습니다.")
+    return _call(approval_box.list_box, user, box, status, category, q, date_from, date_to, page, page_size)
 
 
 @router.get("/docs/{docno}")

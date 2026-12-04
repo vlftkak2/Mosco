@@ -109,8 +109,10 @@ def check_request_permissions(api, requestno, requester=REQ):
     # 목록: 승인함에 보이고(승인자 · 관리자), 요청자의 내 요청에 보이고, 다른 직원의 내 요청에는 없음
     inbox = ok(api.get("/api/control/requests", APPROVER, params={"scope": "inbox", "status": "PENDING"}))["items"]
     assert requestno in [r["requestno"] for r in inbox]
+    # 결재선 밖 승인 통제 권한자: 결재함엔 없고(본인 결재선만), 진행 문서(admin_pending)에서 본다
     inbox_admin = ok(api.get("/api/control/requests", ADMIN, params={"scope": "inbox", "status": "PENDING"}))["items"]
-    assert requestno in [r["requestno"] for r in inbox_admin]
+    assert requestno not in [r["requestno"] for r in inbox_admin]
+    assert requestno in [d["docno"] for d in ok(api.get("/api/control/admin/pending", ADMIN, params={"page_size": 200}))["docs"]]
     mine = ok(api.get("/api/control/requests", requester, params={"scope": "mine"}))["items"]
     assert requestno in [r["requestno"] for r in mine]
     others = ok(api.get("/api/control/requests", other, params={"scope": "mine"}))["items"]
@@ -169,7 +171,7 @@ def test_01_permissions_and_settings(api):
         settings(api, user=user, expect=403)
     # 켜진 대상에 결재선이 없으면 저장 불가 (저장 전체가 취소됨)
     body = settings(api, lines={t: [] for t in TARGETS}, expect=400)
-    assert "결재선 지정 필요" in body["detail"], body
+    assert "결재선을 지정해 주세요" in body["detail"], body
     assert scalar("SELECT COUNT(*) FROM control_line01t WHERE companyid = %s", (C,)) == 0
     assert scalar("SELECT COUNT(*) FROM control_policy01t WHERE companyid = %s", (C,)) == 0, "실패한 저장은 정책도 남지 않음"
     # 여신 통제만 켜도 매출 결재선 필요
@@ -250,7 +252,16 @@ def test_03_inbound_create_update_delete(api):
     # 매입 수정 = 담당자 변경 → 반려하면 그대로, 다시 요청 → 승인하면 반영
     rq = pending(ok(api.patch(f"/api/inbound-register/receipts/{inno}/manager", REQ, json={"manager": "새담당"})))
     check_request_permissions(api, rq)
+    doc = ok(api.get(f"/api/inbound-register/receipts/{inno}", REQ))["receipt"]
+    assert doc["delete_lock_label"] == "승인 대기 · 수정 불가" and rq in (doc["edit_lock"] or ""), doc   # 화면: 담당자 칸 잠금
+    # 대기 중엔 누구도(승인자도) 담당자를 바꾸거나 새 요청을 만들 수 없다
+    count = scalar("SELECT COUNT(*) FROM approval_request01t WHERE companyid = %s", (C,))
+    response = api.patch(f"/api/inbound-register/receipts/{inno}/manager", APPROVER, json={"manager": "끼어들기"})
+    assert response.status_code == 400 and rq in response.text
+    assert scalar("SELECT COUNT(*) FROM approval_request01t WHERE companyid = %s", (C,)) == count
+    assert (one("SELECT manager FROM inbound01t WHERE companyid = %s AND receiptno = %s", (C, inno))["manager"] or "") != "끼어들기"
     reject(api, rq)
+    assert ok(api.get(f"/api/inbound-register/receipts/{inno}", REQ))["receipt"]["edit_lock"] is None   # 반려되면 다시 열림
     assert (one("SELECT manager FROM inbound01t WHERE companyid = %s AND receiptno = %s", (C, inno))["manager"] or "") != "새담당"
     approve(api, pending(ok(api.patch(f"/api/inbound-register/receipts/{inno}/manager", REQ, json={"manager": "새담당"}))))
     assert one("SELECT manager FROM inbound01t WHERE companyid = %s AND receiptno = %s", (C, inno))["manager"] == "새담당"
@@ -328,6 +339,16 @@ def test_05_returns(api):
     assert not rows("SELECT 1 FROM inboundreturn01t WHERE companyid = %s AND receiptno = %s", (C, prno))
     # 매입반품 등록 → 반려
     reject(api, pending(ok(_return(api, "inbound-return", inno, REQ, 1, 100, "2026-11-04"))))
+    # 매입반품 등록 요청이 대기 중이면 원 매입에 '승인 대기' 배지 · 승인자가 바로 지워도 거부 (예약 재고가 사라지지 않게)
+    rq = pending(ok(_return(api, "inbound-return", inno, REQ, 1, 100, "2026-11-04")))
+    doc = ok(api.get(f"/api/inbound-register/receipts/{inno}", APPROVER))["receipt"]
+    assert doc["delete_lock_label"] == "승인 대기 · 삭제 불가" and doc["delete_lock_docs"][0]["nos"] == [rq], doc
+    assert doc["edit_lock"] is None, "다른 전표 요청이 재고만 예약한 경우: 삭제만 막고 담당자는 바꿀 수 있다"
+    response = api.delete(f"/api/inbound-register/receipts/{inno}", APPROVER)
+    assert response.status_code == 409 and rq in response.text
+    assert rows("SELECT 1 FROM inbound01t WHERE companyid = %s AND receiptno = %s", (C, inno))
+    cancel(api, rq)
+    assert not ok(api.get(f"/api/inbound-register/receipts/{inno}", APPROVER))["receipt"]["delete_lock_label"]
 
     # 매출반품: 원 매출은 승인자가 바로 저장
     outno = ok(api.post("/api/outbound-register/receipts", APPROVER, json=outbound_payload("2026-11-05", [outbound_line(key, 4, 400)])))["receiptno"]
@@ -595,8 +616,8 @@ def test_14_inactive_approver_and_admin_actions(api, two_step):
     try:
         # 대기 단계 결재자 사용중지 → 상세에 '결재 멈춤', 관리자만 결재자 변경 가능
         d = ok(api.get(f"/api/control/requests/{rq}", ADMIN))
-        assert d["stalled"] and d["can_admin"] and [s["problem"] for s in d["steps"]] == [None, "사용중지"]
-        assert not ok(api.get(f"/api/control/requests/{rq}", REQ))["can_admin"]
+        assert d["stalled"] and [s["problem"] for s in d["steps"]] == [None, "사용중지"]
+        assert "can_admin" not in d, "관리 버튼 정보는 상세에 없음 (진행 문서에서만)"
 
         def change(user, step, who):
             return api.post(f"/api/control/requests/{rq}/change-approver", user, json={"step": step, "approver": who})
@@ -632,7 +653,7 @@ def test_14_inactive_approver_and_admin_actions(api, two_step):
     assert api.post(f"/api/control/requests/{rq}/force-reject", ADMIN, json={"reason": ""}).status_code == 422
     ok(api.post(f"/api/control/requests/{rq}/force-reject", ADMIN, json={"reason": "중복 요청"}))
     row = req_row(rq)
-    assert row["status"] == "REJECTED" and row["decided_by"] == ADMIN and row["reject_reason"] == "[관리자 반려] 중복 요청"
+    assert row["status"] == "REJECTED" and row["decided_by"] == ADMIN and row["reject_reason"] == "[관리자 반려 · t04.admin] 중복 요청"
     assert row["steps"][0]["status"] == "REJECTED" and row["steps"][0]["acted_by"] == ADMIN
     assert api.post(f"/api/control/requests/{rq}/force-reject", ADMIN, json={"reason": "again"}).status_code == 400
 
@@ -691,11 +712,11 @@ def test_16_credit_line_and_inbox(api, two_step):
         items = ok(api.get("/api/control/requests", APPROVER, params={"scope": "inbox"}))["items"]
         assert items[0]["my_turn"] and items[0]["requestno"] == body["requestno"] and not any(i["my_turn"] for i in items[1:])
         s = ok(api.get("/api/control/summary", APPROVER))
-        assert s["my_turn"] == 1 and s["pending"] == 1 and len(s["items"]) == 1
+        assert s["my_turn"] == 1 and s["pending"] == 1 and sum(1 for i in s["items"] if i["my_turn"]) == 1   # 알림엔 본인 요청 결과도 함께
         s2 = ok(api.get("/api/control/summary", APPROVER2))
         assert s2["is_approver"] and s2["my_turn"] == 0 and s2["pending"] == 0
         sa = ok(api.get("/api/control/summary", ADMIN))   # 결재선 밖 관리자: 대기 전체
-        assert not sa["is_approver"] and sa["pending"] == sa["pending_all"] >= 1
+        assert not sa["is_approver"] and sa["pending"] == 0 and sa["pending_all"] >= 1, sa   # 결재선 밖 관리자: 알림 숫자 없음, 전체 건수만 (진행 문서용)
         for r in rows("SELECT requestno FROM approval_request01t WHERE companyid = %s AND status = 'PENDING'", (C,)):
             ok(api.post(f"/api/control/requests/{r['requestno']}/reject", APPROVER, json={"reason": "정리"}))
     finally:
@@ -783,9 +804,9 @@ def test_17_approver_deactivation_warning(api):
 def test_18_admin_pending_list(api):
     import security
     settings(api, lines={**{t: [APPROVER] for t in TARGETS}, "CUSTOMER": [APPROVER, APPROVER2]})
-    normal = pending(ok(api.post("/api/create", REQ, json=customer_body("P001", "정상"))))
-    stuck = pending(ok(api.post("/api/create", REQ, json=customer_body("P002", "멈춤"))))
-    later = pending(ok(api.post("/api/create", REQ2, json=customer_body("P003", "멈춤예정"))))
+    normal = pending(ok(api.post("/api/create", REQ, json=customer_body("Q001", "정상"))))
+    stuck = pending(ok(api.post("/api/create", REQ, json=customer_body("Q002", "멈춤"))))
+    later = pending(ok(api.post("/api/create", REQ2, json=customer_body("Q003", "멈춤예정"))))
     # 진행 문서는 통제관리 권한자만
     for user in (REQ, APPROVER, APPROVER2):
         assert api.get("/api/control/admin/pending", user).status_code == 403, user
@@ -819,4 +840,169 @@ def test_18_admin_pending_list(api):
         security.invalidate_user_access_cache(C, APPROVER2)
     ok(api.post(f"/api/control/requests/{normal}/reject", APPROVER, json={"reason": "정리"}))
     assert ok(api.get("/api/control/admin/pending", ADMIN))["total"] == 0
+    settings(api)
+
+
+# ── 19) 결재함 · 내 결재현황 한 목록 (결재 문서 + 통제 요청) ─────────────────
+def _grant(email, menuid, on=True):
+    import security
+    execute("""INSERT INTO usermenupermission01t (companyid, useremail, menuid, useyn, createdby) VALUES (%s, %s, %s, %s, 'pytest')
+               ON CONFLICT (companyid, useremail, menuid) DO UPDATE SET useyn = EXCLUDED.useyn""", (C, email, menuid, "Y" if on else "N"))
+    security.invalidate_user_access_cache(C, email)
+
+
+def _box(api, user, box, **params):
+    return ok(api.get("/api/eapproval/box", user, params={"box": box, **params}))
+
+
+def _keys(data):
+    return [(row["kind"], row["no"]) for row in data["items"]]
+
+
+def test_19_unified_box(api):
+    # 앞 테스트가 남긴 대기 요청 정리 (관리자 반려) — 결재함 목록을 정확히 비교하려고
+    for r in rows("SELECT requestno FROM approval_request01t WHERE companyid = %s AND status = 'PENDING'", (C,)):
+        ok(api.post(f"/api/control/requests/{r['requestno']}/force-reject", ADMIN, json={"reason": "테스트 정리"}))
+    for email in (APPROVER, APPROVER2, REQ):
+        _grant(email, "EAPPROVAL")
+    try:
+        ok(api.put("/api/eapproval/admin", ADMIN, json={"forms": [{"formcode": "REPORT", "useyn": True, "line": [APPROVER]}]}))
+        settings(api, lines={**{t: [APPROVER] for t in TARGETS}, "CUSTOMER": [APPROVER, APPROVER2]})
+        report = {"title": "박스보고", "report_type": "WEEKLY", "done": "실적", "date_from": "2026-12-07", "date_to": "2026-12-08"}
+        doc = ok(api.post("/api/eapproval/docs/submit", REQ, json={"formcode": "REPORT", "content": report}))["docno"]
+        ctl = pending(ok(api.post("/api/create", REQ, json=customer_body("B001", "박스거래처"))))
+
+        # 결재함 › 결재할: 결재선에 있는 것만, 두 종류가 한 목록에 (내 차례가 위로)
+        data = _box(api, APPROVER, "todo")
+        assert set(_keys(data)) == {("doc", doc), ("control", ctl)} and all(r["my_turn"] for r in data["items"]), data["items"]
+        row = next(r for r in data["items"] if r["kind"] == "control")
+        assert row["category"] == "승인통제 · 거래처 등록" and row["no"].startswith("CA-2026-") and "박스거래처" in row["title"] and row["step_total"] == 2 and row["status_label"] == "진행중"
+        assert row["item"]["requestno"] == ctl, "상세용 원래 행"
+        drow = next(r for r in data["items"] if r["kind"] == "doc")
+        assert drow["category"] == "전자결재 · 업무보고서" and drow["no"].startswith("EA-2026-") and drow["title"] == "박스보고" and drow["item"]["docno"] == doc
+        a2 = _box(api, APPROVER2, "todo")
+        assert _keys(a2) == [("control", ctl)] and not a2["items"][0]["my_turn"] and a2["items"][0]["my_step"] == 2
+        # 결재선 밖 통제관리 권한자: 결재함엔 없음 (회사 전체는 진행 문서), 알림 숫자도 없음
+        assert _box(api, ADMIN, "todo")["total"] == 0
+        s = ok(api.get("/api/control/summary", ADMIN))
+        assert s["pending"] == 0 and s["pending_all"] >= 1 and not s["is_approver"]
+        assert ctl in [d["docno"] for d in ok(api.get("/api/control/admin/pending", ADMIN))["docs"]]
+        # 내 결재현황: 내가 올린 것만
+        #  (앞 테스트의 처리 끝난 기록도 있으므로 진행중으로 좁혀 비교)
+        assert set(_keys(_box(api, REQ, "mine", status="PENDING"))) == {("doc", doc), ("control", ctl)}
+        assert _box(api, REQ2, "mine", status="PENDING")["total"] == 0 and _box(api, APPROVER, "mine", status="PENDING")["total"] == 0
+        # 구분 거르기 · 검색 · 기간 · 페이지
+        assert _keys(_box(api, APPROVER, "todo", category="DOC")) == [("doc", doc)]
+        assert _keys(_box(api, APPROVER, "todo", category="DOC:REPORT")) == [("doc", doc)]
+        assert _keys(_box(api, APPROVER, "todo", category="DOC:LEAVE")) == []
+        assert _keys(_box(api, APPROVER, "todo", category="CONTROL")) == [("control", ctl)]
+        assert _keys(_box(api, APPROVER, "todo", category="CONTROL:CUSTOMER")) == [("control", ctl)]
+        assert _keys(_box(api, APPROVER, "todo", category="CONTROL:OUTBOUND")) == []
+        assert api.get("/api/eapproval/box", APPROVER, params={"box": "todo", "category": "NOPE"}).status_code == 400
+        assert api.get("/api/eapproval/box", APPROVER, params={"box": "nope"}).status_code == 422
+        assert api.get("/api/eapproval/box", REQ, params={"box": "mine", "status": "NOPE"}).status_code == 400
+        assert api.get("/api/eapproval/box", REQ, params={"box": "mine", "date_from": "2026-12-31", "date_to": "2026-12-01"}).status_code == 422
+        assert _keys(_box(api, APPROVER, "todo", q="박스거래처")) == [("control", ctl)]
+        assert _keys(_box(api, APPROVER, "todo", q="박스보고")) == [("doc", doc)]
+        assert _keys(_box(api, APPROVER, "todo", q=ctl)) == [("control", ctl)]
+        assert _box(api, REQ, "mine", date_from="2099-01-01")["total"] == 0
+        p1, p2 = _box(api, REQ, "mine", status="PENDING", page_size=1), _box(api, REQ, "mine", status="PENDING", page_size=1, page=2)
+        assert p1["total"] == 2 and len(p1["items"]) == 1 and len(p2["items"]) == 1 and p1["items"][0]["no"] != p2["items"][0]["no"]
+        assert _box(api, REQ, "mine", status="PENDING", page_size=1, page=9)["total"] == 2
+        # 전자결재 권한이 없으면 문서는 빠지고 통제만 (403 이 아님)
+        _grant(REQ, "EAPPROVAL", False)
+        assert _keys(_box(api, REQ, "mine", status="PENDING")) == [("control", ctl)]
+        _grant(REQ, "EAPPROVAL", True)
+        # 다른 회사: 아무것도 안 보임
+        assert _box(api, T02_MASTER, "todo")["total"] == 0 and ctl not in [r["no"] for r in _box(api, T02_MASTER, "mine")["items"]]
+
+        # 결재 → 결재한으로, 다음 결재자에게 차례
+        ok(api.post(f"/api/eapproval/docs/{doc}/approve", APPROVER, json={"comment": ""}))
+        ok(api.post(f"/api/control/requests/{ctl}/approve", APPROVER))
+        assert _box(api, APPROVER, "todo")["total"] == 0
+        assert {("doc", doc), ("control", ctl)} <= set(_keys(_box(api, APPROVER, "done", page_size=200)))
+        assert _keys(_box(api, APPROVER, "done", q="박스")) and set(_keys(_box(api, APPROVER, "done", q="박스"))) == {("doc", doc), ("control", ctl)}
+        assert _box(api, APPROVER2, "todo")["items"][0]["my_turn"]
+        assert _box(api, APPROVER2, "done", q="박스거래처")["total"] == 0
+        # 상태 거르기 (내 결재현황): 문서 완료 · 통제 진행중
+        assert _keys(_box(api, REQ, "mine", status="APPROVED", category="DOC")) == [("doc", doc)]
+        assert _keys(_box(api, REQ, "mine", status="PENDING")) == [("control", ctl)]
+        mine_ctl = next(r for r in _box(api, REQ, "mine", status="PENDING")["items"] if r["kind"] == "control")
+        assert mine_ctl["step_done"] == 1 and "approver2" in mine_ctl["current_approver_name"]
+        # 관리자 반려는 결재자의 '결재한'에 들어가지 않음 (본인이 처리한 단계만)
+        ok(api.post(f"/api/control/requests/{ctl}/force-reject", ADMIN, json={"reason": "정리"}))
+        assert _box(api, APPROVER2, "done", q="박스거래처")["total"] == 0 and _box(api, APPROVER2, "todo")["total"] == 0
+        assert _keys(_box(api, REQ, "mine", status="REJECTED", q="박스거래처")) == [("control", ctl)]
+        # 취소한 요청은 '취소'로
+        c2 = pending(ok(api.post("/api/create", REQ, json=customer_body("B002", "취소건"))))
+        cancel(api, c2)
+        assert _keys(_box(api, REQ, "mine", status="CANCELED", q="취소건")) == [("control", c2)]
+        assert _box(api, REQ, "mine", status="CANCELED", category="DOC")["total"] == 0, "문서에는 취소가 없다"
+    finally:
+        for email in (APPROVER, APPROVER2, REQ):
+            _grant(email, "EAPPROVAL", False)
+        settings(api)
+
+
+# ── 20) 본인이 올린 요청의 결재자는 본인이 못 바꿈 (통제관리 권한자라도) ─────────
+def test_20_cannot_reassign_own_request(api):
+    settings(api, lines={**{t: [APPROVER] for t in TARGETS}})
+    own = pending(ok(api.post("/api/create", ADMIN, json=customer_body("S901", "본인요청"))))   # ADMIN 은 결재선 밖 → 요청
+    response = api.post(f"/api/control/requests/{own}/change-approver", ADMIN, json={"step": 1, "approver": REQ2})
+    assert response.status_code == 403 and "본인이 요청한" in response.json()["detail"], response.text
+    assert steps_of(own) == [(1, APPROVER, "WAIT")]
+    # 본인 건은 관리자 반려도 X (결재가 진행된 건을 스스로 끝내지 못하게) → 아무도 결재 전이면 회수
+    response = api.post(f"/api/control/requests/{own}/force-reject", ADMIN, json={"reason": "본인 정리"})
+    assert response.status_code == 403 and "본인이 요청한" in response.json()["detail"], response.text
+    # 관리자 본인을 남의 건 결재자로 넣기 X
+    other = pending(ok(api.post("/api/create", REQ, json=customer_body("S902", "남의요청"))))
+    response = api.post(f"/api/control/requests/{other}/change-approver", ADMIN, json={"step": 1, "approver": ADMIN})
+    assert response.status_code == 400 and "본인을 결재자로" in response.json()["detail"], response.text
+    cancel(api, other)
+    cancel(api, own, user=ADMIN)
+    settings(api)
+
+
+# ── 21) 알림: 결재자여도 본인 요청의 결과(반려 등)를 받는다 ───────────────────
+def test_21_bell_shows_own_results_for_approvers(api):
+    settings(api, lines={**{t: [APPROVER] for t in TARGETS}, "CUSTOMER": [APPROVER2]})
+    own = pending(ok(api.post("/api/create", APPROVER, json=customer_body("N701", "결재자본인요청"))))
+    turn = pending(ok(api.post("/api/create", REQ, json=customer_body("N702", "내차례"))))
+    ok(api.post(f"/api/control/requests/{own}/reject", APPROVER2, json={"reason": "반려"}))
+    s = ok(api.get("/api/control/summary", APPROVER2))
+    assert s["is_approver"] and turn in [i["requestno"] for i in s["items"] if i["my_turn"]]
+    s = ok(api.get("/api/control/summary", APPROVER))
+    mine = next(i for i in s["items"] if i["requestno"] == own)
+    assert s["is_approver"] and mine["mine"] and mine["status"] == "REJECTED" and s["my_rejected"] >= 1
+    ok(api.post(f"/api/control/requests/{turn}/reject", APPROVER2, json={"reason": "정리"}))
+    settings(api)
+
+
+def test_21b_bell_only_turns_and_results(api):
+    # 알림: 내 차례 · 내 건의 반려 · 최종 승인만. 진행 중인 내 건 · 내가 회수한 건은 알리지 않는다
+    settings(api, lines={**{t: [APPROVER] for t in TARGETS}})
+    waiting = pending(ok(api.post("/api/create", REQ, json=customer_body("N711", "알림진행중"))))
+    withdrawn = pending(ok(api.post("/api/create", REQ, json=customer_body("N712", "알림회수"))))
+    done = pending(ok(api.post("/api/create", REQ, json=customer_body("N713", "알림승인"))))
+    cancel(api, withdrawn)
+    approve(api, done)
+    items = {i["requestno"]: i for i in ok(api.get("/api/control/summary", REQ))["items"]}
+    assert waiting not in items and withdrawn not in items, items.keys()
+    assert items[done]["status"] == "APPROVED" and items[done]["mine"]
+    # 결재자에게는 진행 중인 건이 내 차례로 보인다
+    assert waiting in [i["requestno"] for i in ok(api.get("/api/control/summary", APPROVER))["items"] if i["my_turn"]]
+    cancel(api, waiting)
+    settings(api)
+
+
+# ── 22) 거래처 다음 코드: 승인 대기 중인 등록 요청의 코드는 건너뛴다 ──────────────
+def test_22_next_code_skips_pending_request_codes(api):
+    settings(api, lines={**{t: [APPROVER] for t in TARGETS}})
+    code = ok(api.get("/api/next-code", REQ))["customercode"]
+    rq = pending(ok(api.post("/api/create", REQ, json=customer_body(code, "대기코드"))))
+    following = ok(api.get("/api/next-code", REQ))["customercode"]
+    assert following != code and int(following[5:]) == int(code[5:]) + 1, (code, following)
+    # 다음 코드로는 바로 등록 · 요청이 된다 (대기 요청과 부딪히지 않음)
+    ok(api.post("/api/create", APPROVER, json=customer_body(following, "다음코드")))
+    cancel(api, rq)
     settings(api)

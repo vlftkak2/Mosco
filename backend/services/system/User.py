@@ -2,9 +2,12 @@
 
 계정 등록 · 삭제 · 권한 · 비밀번호 · 사용여부는 어드민 > 고객사관리(services/auth/User.py)에서 하고, 여기서는 다루지 않는다.
 여기서 저장하는 칸: 사원번호 · 근무유형 · 부서 · 직급 · 생년월일 · 휴대폰 · 입사일 · 퇴사일 · 사진.
-  - 쓸 수 있는 사람: 고객사 관리자(SUBMASTER) · 플랫폼 관리자(001 MASTER)는 항상, 그 밖에는 메뉴 권한을 받은 계정.
+  - 쓸 수 있는 사람: 메뉴 권한을 받은 계정 (플랫폼 관리자 001 MASTER 는 항상).
   - 자기 회사(companyid) 계정만 조회 · 수정한다.
   - 사진은 user01t.photoimage(BYTEA)에 저장하고, 화면에는 상세 조회 때만 data URL 로 내려준다 (목록에는 싣지 않는다).
+  - 퇴사 처리: 사용 중인 계정에 퇴사일을 저장하면 그 즉시 계정을 비활성화(useyn N)하고 접속(세션)을 끊는다 (퇴사일이 미래여도).
+    급여 · 연차 · 결재 기록은 그대로 남고, 급여 '전월 불러오기'는 퇴사일 기준으로 퇴사월까지 대상에 넣는다.
+    다시 쓰려면 여기서 퇴사일을 지운 뒤 관리 › 계정관리에서 '사용'으로 바꾼다 (퇴사일이 있으면 계정관리에서 활성화되지 않는다).
 """
 import base64
 import binascii
@@ -28,7 +31,7 @@ _FIELDS_SQL = """username, email, COALESCE(empno, '') AS empno, COALESCE(team, '
        COALESCE(position, '') AS position, COALESCE(worktype, 'REGULAR') AS worktype,
        birthdate, COALESCE(mobile, '') AS mobile,
        hiredate, retiredate,
-       CASE WHEN retiredate IS NOT NULL AND retiredate <= CURRENT_DATE THEN 'RETIRED' ELSE 'ACTIVE' END AS workstatus,
+       CASE WHEN retiredate IS NOT NULL THEN 'RETIRED' ELSE 'ACTIVE' END AS workstatus,
        UPPER(COALESCE(useyn, 'N')) AS useyn"""
 
 
@@ -44,6 +47,8 @@ class UserInfoInput(BaseModel):
     retiredate: date | None = None
     # 사진: None = 그대로 둔다, "" = 지운다, "data:image/...;base64,..." = 바꾼다
     photo: str | None = None
+    # 퇴사 처리 확인: 사용 중인 계정에 퇴사일을 저장하면 즉시 비활성화되므로, 409(RETIRE_DEACTIVATE) 확인 후 true 로 다시 보낸다
+    confirm_retire: bool = False
 
     @field_validator("email", "empno", "team", "position", "mobile", mode="before")
     @classmethod
@@ -137,6 +142,58 @@ def get_user(user: dict, email: str):
     return item
 
 
+class RetireConfirmRequired(Exception):
+    """사용 중인 계정에 퇴사일을 저장하려 할 때: 화면이 확인 창을 띄우고, 확인하면 confirm_retire=True 로 다시 보낸다."""
+
+    def __init__(self, detail: dict):
+        super().__init__(detail["message"])
+        self.detail = detail
+
+
+def _check_retire(cursor, user: dict, target: dict, data: "UserInfoInput") -> None:
+    """퇴사 처리(= 계정 비활성) 전 검사. 계정관리의 사용중지와 같은 보호 규칙을 따른다 (dict 커서)."""
+    from services.auth import User as account_module   # 순환 import 방지
+
+    actor_email = str(user.get("email") or "").lower()
+    actor_authority = str(user.get("authority") or "USER").upper()
+    platform_admin = user.get("companyid") == PLATFORM_COMPANY and actor_authority == "MASTER"
+    target_authority = str(target["authority"] or "USER").upper()
+    if target["email"].lower() == actor_email:
+        raise PermissionError("퇴사 처리 불가: 로그인한 본인 계정은 퇴사 처리할 수 없습니다 (처리 즉시 세션이 종료됨). 다른 관리자가 처리하세요.")
+    if target_authority == "MASTER" and not platform_admin:
+        raise PermissionError("퇴사 처리 불가: 플랫폼 관리자(MASTER) 계정은 모스코 최종관리자만 비활성화할 수 있습니다.")
+    if target_authority == "SUBMASTER" and not (platform_admin or actor_authority == "SUBMASTER"):
+        raise PermissionError("퇴사 처리 불가: 고객사 관리자(SUBMASTER) 계정은 고객사 관리자만 비활성화할 수 있습니다.")
+    if target_authority in ("SUBMASTER", "MASTER"):
+        cursor.execute(
+            """SELECT COUNT(*) AS n FROM user01t WHERE companyid = %s AND UPPER(COALESCE(authority, '')) = %s
+                 AND UPPER(COALESCE(useyn, 'N')) = 'Y' AND LOWER(email) <> LOWER(%s)""",
+            (user["companyid"], target_authority, target["email"]),
+        )
+        if cursor.fetchone()["n"] == 0:
+            raise ValueError(f"퇴사 처리 불가: 마지막 활성 {'고객사 관리자(SUBMASTER)' if target_authority == 'SUBMASTER' else '최종관리자(MASTER)'} 계정입니다. "
+                             "다른 관리자 계정을 먼저 활성화하세요.")
+    if data.confirm_retire:
+        return
+    impacts = account_module.deactivation_impacts(cursor, user["companyid"], target["email"])
+    future = data.retiredate > _today()
+    items = ["로그인 차단 (계정 비활성 · 접속 중이면 종료)", "급여 · 연차 · 결재 기록은 보존"]
+    if impacts["brief"]:
+        items.append(f"결재선 변경 필요 (결재·통제 설정): {impacts['brief']}")
+    raise RetireConfirmRequired({
+        "code": "RETIRE_DEACTIVATE",
+        "message": f"퇴사일 {data.retiredate.isoformat()}{' (미래 날짜)' if future else ''} · 저장 즉시 적용",
+        "items": items,
+        "blocking": impacts["blocking"],
+    })
+
+
+def _today() -> date:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo("Asia/Seoul")).date()
+
+
 def update_user(user: dict, data: UserInfoInput):
     photo_sql, photo_params = "", []
     if data.photo is not None:
@@ -146,19 +203,38 @@ def update_user(user: dict, data: UserInfoInput):
             content, mime = _decode_photo(data.photo)
             photo_sql, photo_params = ", photoimage = %s, photomime = %s", [content, mime]
     try:
-        with db.connect() as connection, connection.cursor() as cursor:
+        with db.connect() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute(
+                """SELECT email, username, authority, UPPER(COALESCE(useyn, 'N')) AS useyn, retiredate
+                     FROM user01t WHERE companyid = %s AND LOWER(email) = LOWER(%s) FOR UPDATE""",
+                (user["companyid"], data.email),
+            )
+            target = cursor.fetchone()
+            if not target:
+                raise LookupError("사용자 계정을 찾을 수 없습니다.")
+            # 사용 중인 계정에 퇴사일 저장 = 퇴사 처리 (즉시 비활성 · 세션 종료)
+            retiring = bool(data.retiredate) and target["useyn"] == "Y"
+            if retiring:
+                _check_retire(cursor, user, target, data)
             cursor.execute(
                 f"""UPDATE user01t
                    SET empno = NULLIF(%s, ''), team = NULLIF(%s, ''), position = NULLIF(%s, ''),
                        worktype = %s,
                        birthdate = %s, mobile = NULLIF(%s, ''), hiredate = %s, retiredate = %s{photo_sql},
+                       useyn = CASE WHEN %s THEN 'N' ELSE useyn END,
+                       session_id = CASE WHEN %s THEN NULL ELSE session_id END,
                        updatedat = CURRENT_TIMESTAMP, updated_by = %s
                    WHERE companyid = %s AND LOWER(email) = LOWER(%s)""",
                 [data.empno, data.team, data.position, data.worktype, data.birthdate, data.mobile, data.hiredate, data.retiredate, *photo_params,
-                 user.get("email"), user["companyid"], data.email],
+                 retiring, retiring, user.get("email"), user["companyid"], data.email],
             )
-            if cursor.rowcount == 0:
-                raise LookupError("사용자 계정을 찾을 수 없습니다.")
     except pg_errors.UniqueViolation as error:
         raise ValueError(f"사원번호 {data.empno} 은(는) 이미 다른 사용자가 쓰고 있습니다.") from error
-    return get_user(user, data.email)
+    item = get_user(user, data.email)
+    item["deactivated"] = retiring
+    item["notice"] = ""
+    if retiring:
+        item["notice"] = "로그인 차단됨 (계정 중지)"
+    elif not data.retiredate and target["retiredate"] and target["useyn"] != "Y":
+        item["notice"] = "퇴사일 삭제됨. 계정은 아직 중지 → 관리 › 계정관리에서 '사용'으로 변경"
+    return item

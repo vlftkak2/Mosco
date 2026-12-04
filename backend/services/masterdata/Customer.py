@@ -70,7 +70,7 @@ class CustomModifyRequest(BaseModel):
     # 기초 미수금 / 기초 미지급금: 원장 시작일 이전부터 남아 있던 잔액 (MASTER/SUBMASTER만 변경 가능)
     openingreceivable: Decimal = Field(default=Decimal("0"), ge=0, max_digits=15, decimal_places=2)
     openingpayable: Decimal = Field(default=Decimal("0"), ge=0, max_digits=15, decimal_places=2)
-    # 여신한도: 공급가 기준, 비움(None)/0 = 한도 없음 (MASTER/SUBMASTER만 변경 가능, 결재·통제 설정 › 결재 · 통제 › 승인 통제 › 여신 통제에서 사용)
+    # 여신한도: 부가세 포함 금액, 비움(None)/0 = 한도 없음 (MASTER/SUBMASTER만 변경 가능, 결재·통제 설정 › 결재 · 통제 › 승인 통제 › 여신 통제에서 사용)
     creditlimit: Decimal | None = Field(default=None, ge=0, max_digits=15, decimal_places=0)
 
     @field_validator("ownertype", mode="before")
@@ -165,13 +165,22 @@ def _useyn_condition(column: str, status: str, params: list) -> str:
 def _next_customer_code(cursor, companyid: str) -> str:
     # Serialize code allocation per company so simultaneous registrations cannot get the same preview/save code.
     cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (companyid,))
+    # 승인 대기 중인 등록 요청(승인 통제)이 쓰고 있는 코드도 건너뛴다 — 안 그러면 다음 코드를 받아 저장할 때
+    # '승인 대기 중인 등록 요청에 이미 있습니다'로 막힌다 (Approval._ensure_customer_codes_free 와 같은 요청을 본다)
     cursor.execute(
         """
-        SELECT COALESCE(MAX(substring(customercode FROM 6)::bigint), 0)
-        FROM customer01t
-        WHERE companyid = %s AND customercode ~* '^Cust-[0-9]+$'
+        SELECT COALESCE(MAX(substring(code FROM 6)::bigint), 0) FROM (
+            SELECT customercode AS code FROM customer01t
+             WHERE companyid = %s AND customercode ~* '^Cust-[0-9]+$'
+            UNION ALL
+            SELECT BTRIM(x->>'customercode') FROM approval_request01t q
+             CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN q.op = 'bulk_create' THEN COALESCE(q.payload#>'{data,items}', '[]'::jsonb)
+                                                         ELSE jsonb_build_array(q.payload#>'{data,item}') END) x
+             WHERE q.companyid = %s AND q.target = 'CUSTOMER' AND q.op IN ('create', 'bulk_create')
+               AND q.status IN ('PENDING', 'PROCESSING') AND BTRIM(x->>'customercode') ~* '^Cust-[0-9]+$'
+        ) codes
         """,
-        (companyid,),
+        (companyid, companyid),
     )
     return f"Cust-{cursor.fetchone()[0] + 1:05d}"
 

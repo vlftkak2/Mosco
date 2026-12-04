@@ -35,8 +35,17 @@ def get_user(email: str = Query(..., min_length=3, max_length=50), user: dict = 
 @router.put("")
 def update_user(data: user_module.UserInfoInput, user: dict = Depends(require_user_management)):
     try:
-        return {"success": True, "item": user_module.update_user(user, data)}
+        item = user_module.update_user(user, data)
+    except user_module.RetireConfirmRequired as confirm:
+        # 퇴사 처리 확인: 화면이 확인 창을 띄우고, 확인하면 confirm_retire=true 로 다시 보낸다
+        raise HTTPException(status_code=409, detail=confirm.detail) from confirm
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+    if item.get("deactivated"):
+        # 이 워커의 권한 캐시를 바로 비운다 (다른 워커는 세션 ID 불일치로 DB 를 다시 읽거나 캐시 20초 안에 끊긴다)
+        security_module.invalidate_user_access_cache(user["companyid"], item["email"])
+    return {"success": True, "item": item}

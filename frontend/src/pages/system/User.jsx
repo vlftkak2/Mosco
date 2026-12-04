@@ -28,6 +28,7 @@ import { IconRefresh,
   IconLock,
   IconSearch,
   IconUserCircle,
+  IconUserOff,
   IconUsersGroup,
 } from '@tabler/icons-react';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -653,6 +654,11 @@ export default function User() {
                 <section className={classes.formSection}>
                   <div className={classes.formSectionHead}><IconLock size={15} />비밀번호</div>
                   <div className={classes.formGrid}>
+                    {!isNew && isSelectedSelf ? (
+                      <Text size="sm" c="dimmed" className={classes.fullWidth}>
+                        본인 비밀번호: 우측 상단 계정 메뉴 › 비밀번호 변경 (현재 비밀번호 확인)
+                      </Text>
+                    ) : (
                     <Group className={classes.fullWidth} align="flex-end" gap="xs" wrap="nowrap">
                       <PasswordInput
                         style={{ flex: 1 }}
@@ -667,6 +673,7 @@ export default function User() {
                         임시값 생성
                       </Button>
                     </Group>
+                    )}
                   </div>
                 </section>
               )}
@@ -681,10 +688,10 @@ export default function User() {
       {/* 결재자 사용중지 경고: 결재선 · 대기 중인 결재가 걸린 계정 */}
       <ConfirmDeleteModal opened={Boolean(deactivateWarning)} onClose={() => setDeactivateWarning(null)} loading={saving}
         onConfirm={() => { setDeactivateWarning(null); void handleSave({ confirmDeactivate: true }); }}
-        title={deactivateWarning?.blocking?.length ? '사용중지하면 저장 · 신청이 막힙니다' : '결재자를 사용중지할까요?'}
-        target={draft.username ? `${draft.username} (${draft.email})` : ''} confirmLabel="그래도 사용중지" cancelLabel="취소"
-        message={<>{deactivateWarning?.message}{(deactivateWarning?.items || []).map((line) => <span key={line} style={{ display: 'block', marginTop: 6, textAlign: 'left' }}>· {line}</span>)}</>}
-        note="결재선은 결재 › 결재·통제 설정에서 바꿀 수 있습니다." />
+        title="결재자 사용중지" icon={<IconUserOff size={24} stroke={1.8} />}
+        target={draft.username ? `${draft.username} (${draft.email})` : ''} confirmLabel="사용중지" cancelLabel="취소"
+        message={<>결재선 변경 필요 (결재 › 결재·통제 설정){(deactivateWarning?.short || deactivateWarning?.items || []).map((line) => <span key={line} style={{ display: 'block', marginTop: 6, textAlign: 'left' }}>· {line}</span>)}</>}
+        note="" />
     </Box>
   );
 }

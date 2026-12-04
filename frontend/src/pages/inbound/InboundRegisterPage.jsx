@@ -1430,13 +1430,14 @@ const VirtualRow = ({ item, className, ...props }) => (
   <Table.Tr {...props} className={[className, item?.is_new && codeClasses.newRow, item?.is_new && classes.newRow].filter(Boolean).join(' ')} />
 );
 
-const DeferredHeaderTextInput = memo(function DeferredHeaderTextInput({ value, onCommit, onEditStart, disabled, maxLength, ariaLabel }) {
+const DeferredHeaderTextInput = memo(function DeferredHeaderTextInput({ value, onCommit, onEditStart, disabled, maxLength, ariaLabel, title }) {
   const [draft, setDraft] = useState(value || '');
   const originalValueRef = useRef(value || '');
   const editStartedRef = useRef(false);
 
   return <TextInput
     aria-label={ariaLabel}
+    title={title}
     value={draft}
     maxLength={maxLength}
     disabled={disabled}
@@ -1501,6 +1502,7 @@ export default function InboundRegisterPage() {
         setDeleteLock(receipt.delete_lock || '');
         setDeleteLockLabel(receipt.delete_lock_label || '');
         setDeleteLockDocs(receipt.delete_lock_docs || []);
+      setEditLock(receipt.edit_lock || '');
       })
       .catch(() => {});
   }, []);
@@ -1509,6 +1511,7 @@ export default function InboundRegisterPage() {
   const [deleteLock, setDeleteLock] = useState('');   // 삭제를 막는 사유 (반품 · 매출/가공/재고이전 사용 · 월마감) — 삭제 창에 띄운다
   const [deleteLockLabel, setDeleteLockLabel] = useState('');   // 같은 사유의 짧은 배지 문구
   const [deleteLockDocs, setDeleteLockDocs] = useState([]);   // 삭제를 막는 전표 [{ kind: '매출', nos: [...], count }] — 배지를 누르면 보여 준다
+  const [editLock, setEditLock] = useState('');   // 담당자 칸을 잠그는 사유 (월마감 · 이 전표의 승인 대기 요청) — 서버가 담당자 수정도 막는 경우
   const [documentDirty, setDocumentDirty] = useState(false);
   const [selectedIds, setSelectedIds] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -2091,6 +2094,7 @@ export default function InboundRegisterPage() {
       setDeleteLock(receipt.delete_lock || '');
       setDeleteLockLabel(receipt.delete_lock_label || '');
       setDeleteLockDocs(receipt.delete_lock_docs || []);
+        setEditLock(receipt.edit_lock || '');
       setDocumentDirty(false);
       setSelectedIds([]);
       setDetailTab('details');
@@ -2134,7 +2138,7 @@ export default function InboundRegisterPage() {
     expenseSelectionAnchorRef.current = '';
     setSelectedReceiptno('');
     setSubulyn('N');
-    setDeleteLock(''); setDeleteLockLabel(''); setDeleteLockDocs([]);
+    setDeleteLock(''); setDeleteLockLabel(''); setDeleteLockDocs([]); setEditLock('');
     setDocumentDirty(false);
     setSelectedIds([]);
     setDetailTab('details');
@@ -3000,7 +3004,7 @@ export default function InboundRegisterPage() {
         else {
           setHeader({ ...EMPTY_HEADER, receptdate: localDate() });
           setRows([]); setExpenses([]); setSelectedExpenseIds([]); expenseSelectionAnchorRef.current = '';
-          setSubulyn('N'); setDeleteLock(''); setDeleteLockLabel(''); setDeleteLockDocs([]); setDocumentDirty(false); setDetailTab('details');
+          setSubulyn('N'); setDeleteLock(''); setDeleteLockLabel(''); setDeleteLockDocs([]); setEditLock(''); setDocumentDirty(false); setDetailTab('details');
         }
         return true;
       }
@@ -3232,7 +3236,7 @@ export default function InboundRegisterPage() {
       setDeleteOpen(false);
       setHeader({ ...EMPTY_HEADER, receptdate: localDate() });
       setRows([]); setExpenses([]); setSelectedExpenseIds([]); expenseSelectionAnchorRef.current = '';
-      setSelectedReceiptno(''); setSubulyn('N'); setDeleteLock(''); setDeleteLockLabel(''); setDeleteLockDocs([]); setDocumentDirty(false); setDetailTab('details');
+      setSelectedReceiptno(''); setSubulyn('N'); setDeleteLock(''); setDeleteLockLabel(''); setDeleteLockDocs([]); setEditLock(''); setDocumentDirty(false); setDetailTab('details');
       await loadReceipts(page, filters);
     } catch (error) {
       setDeleteBlocked(errorMessage(error));   // 월마감 · 사용된 재고 등: 같은 창에서 사유를 보여 준다
@@ -3476,11 +3480,11 @@ export default function InboundRegisterPage() {
       </Box>
       <Box className={classes.sharedReceiptField}>
         <Text size="xs" fw={700} mb={4}>담당자</Text>
-        <DeferredHeaderTextInput key={`${selectedReceiptno}:manager:${header.manager || ''}`} ariaLabel="담당자" value={header.manager || ''} maxLength={100} disabled={saving || locked} onEditStart={markHeaderTextEdited}
+        <DeferredHeaderTextInput key={`${selectedReceiptno}:manager:${header.manager || ''}`} ariaLabel="담당자" value={header.manager || ''} maxLength={100} disabled={saving || locked || Boolean(editLock)} title={editLock || undefined} onEditStart={markHeaderTextEdited}
           onCommit={commitReceiptManager} />
       </Box>
     </Box>
-  ), [header, readOnly, saving, locked, changeReceiptField, receiptCustomerData, receiptCustomers, selectReceiptCustomer, receiptWarehouseData, unitOptions.warehouse, selectReceiptWarehouse, selectedReceiptno, markHeaderTextEdited, commitReceiptManager]);
+  ), [header, readOnly, saving, locked, editLock, changeReceiptField, receiptCustomerData, receiptCustomers, selectReceiptCustomer, receiptWarehouseData, unitOptions.warehouse, selectReceiptWarehouse, selectedReceiptno, markHeaderTextEdited, commitReceiptManager]);
   const filterSidebar = useMemo(() => (
     <Paper component="aside" className={classes.receiptFilterSidebar} withBorder>
         <Group className={classes.receiptFilterHeader} justify="space-between" align="center">

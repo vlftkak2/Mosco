@@ -86,7 +86,7 @@ function TableInput({ field, value, onChange }) {
         {rows.map((row, index) => <tr key={index}>
           <td className={ea.cfNo}>{index + 1}</td>
           {columns.map((c) => <td key={c.key} className={numeric(c) ? ea.cfNum : ''}>{input(c, row, index)}</td>)}
-          <td className={ea.cfDel}><button type="button" aria-label={`${index + 1}번째 줄 빼기`} disabled={blank}
+          <td className={ea.cfDel}><button type="button" aria-label={`${index + 1}번째 줄 삭제`} disabled={blank}
             onClick={() => onChange(rows.length === 1 ? [] : rows.filter((_, i) => i !== index))}>×</button></td>
         </tr>)}
         {totals.size > 0 && <tr className={ea.cfTotal}>

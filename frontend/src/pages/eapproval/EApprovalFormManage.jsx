@@ -140,7 +140,7 @@ export default function EApprovalFormManage() {
       setPreviewValues({});
       setDirty(false);
     } catch (error) {
-      if (seq === loadSeq.current) notifications.show({ title: '양식 조회 실패', message: apiErrorMessage(error, '양식을 불러오지 못했습니다.'), color: 'red' });
+      if (seq === loadSeq.current) notifications.show({ title: '양식을 불러오지 못했습니다', message: apiErrorMessage(error, '양식을 불러오지 못했습니다.'), color: 'red' });
     } finally { if (seq === loadSeq.current) setLoading(false); }
   }, []);
   useEffect(() => { void load(); }, [load]);
@@ -228,13 +228,13 @@ export default function EApprovalFormManage() {
       const { data: result } = adding
         ? await axios.post('/api/eapproval/admin/forms', body, authConfig())
         : await axios.put(`/api/eapproval/admin/forms/${encodeURIComponent(selected)}`, body, authConfig());
-      notifications.show({ title: adding ? '양식 추가' : '저장 완료', color: 'teal',
-        message: adding ? `${body.formname} 양식을 추가했습니다. 결재·통제 설정에서 결재선을 정하고 사용을 켜면 새 문서 작성에 나옵니다.` : `${body.formname} 양식을 저장했습니다.` });
+      notifications.show({ title: adding ? '양식을 추가했습니다' : '저장했습니다', color: 'teal',
+        message: adding ? `${body.formname} 양식을 추가했습니다. 결재·통제 설정에서 결재선을 지정하고 사용을 켜면 새 문서 작성에 표시됩니다.` : `${body.formname} 양식을 저장했습니다.` });
       if (result.problems?.length) notifications.show({ title: 'HTML 서식 확인', color: 'yellow', message: `항목에 없는 이름이 있습니다: ${result.problems.map((p) => `{{${p}}}`).join(', ')}` });
       setDirty(false);
       await load(result.formcode);
     } catch (error) {
-      notifications.show({ title: '저장할 수 없습니다', message: apiErrorMessage(error, '양식을 저장하지 못했습니다.'), color: 'red' });
+      notifications.show({ title: '저장하지 못했습니다', message: apiErrorMessage(error, '양식을 저장하지 못했습니다.'), color: 'red' });
     } finally { setSaving(false); }
   }, [adding, canSave, defaultCategory, draft, htmlOn, load, saving, selected]);
 
@@ -244,7 +244,7 @@ export default function EApprovalFormManage() {
     try {
       await axios.put(`/api/eapproval/admin/forms/${encodeURIComponent(selected)}/category`, { category }, authConfig());
       setData((cur) => ({ ...cur, forms: cur.forms.map((f) => (f.formcode === selected ? { ...f, category } : f)) }));
-      notifications.show({ title: '분류 저장', message: `${current?.formname || ''} → ${categoryName(category)}`, color: 'teal' });
+      notifications.show({ title: '분류를 저장했습니다', message: `${current?.formname || ''} → ${categoryName(category)}`, color: 'teal' });
     } catch (error) {
       notifications.show({ title: '분류를 저장하지 못했습니다', message: apiErrorMessage(error, '분류를 저장하지 못했습니다.'), color: 'red' });
     }
@@ -263,7 +263,7 @@ export default function EApprovalFormManage() {
     setCatSaving(true);
     try {
       await axios.put('/api/eapproval/admin/categories', { items: catEdit.map((c) => ({ code: c.code || undefined, name: c.name.trim() })) }, authConfig());
-      notifications.show({ title: '분류 저장', message: `분류 ${catEdit.length}개를 저장했습니다.`, color: 'teal' });
+      notifications.show({ title: '분류를 저장했습니다', message: `분류 ${catEdit.length}개를 저장했습니다.`, color: 'teal' });
       setCatEdit(null);
       if (dirty) {   // 고치던 양식은 그대로 두고 분류 목록만 새로
         const { data: result } = await axios.get('/api/eapproval/admin', authConfig());
@@ -279,12 +279,12 @@ export default function EApprovalFormManage() {
     setSaving(true);
     try {
       await axios.delete(`/api/eapproval/admin/forms/${encodeURIComponent(selected)}`, authConfig());
-      notifications.show({ title: '삭제 완료', message: `${current?.formname || ''} 양식을 지웠습니다.`, color: 'teal' });
+      notifications.show({ title: '삭제했습니다', message: `${current?.formname || ''} 양식을 삭제했습니다.`, color: 'teal' });
       setDeleteOpen(false);
       setDirty(false);
       await load();
     } catch (error) {
-      notifications.show({ title: '지울 수 없습니다', message: apiErrorMessage(error, '양식을 지우지 못했습니다.'), color: 'red' });
+      notifications.show({ title: '삭제하지 못했습니다', message: apiErrorMessage(error, '양식을 삭제하지 못했습니다.'), color: 'red' });
     } finally { setSaving(false); }
   };
   const cancel = () => withLeave(() => (adding ? reset(forms.find((f) => f.custom) || forms[0]) : reset(current)));
@@ -335,10 +335,10 @@ export default function EApprovalFormManage() {
                 <td className={`${pc.center} ${pc.stateTodo}`}>-</td></tr>}
               {shown.map((form) => <tr key={form.formcode} className={form.formcode === selected && !adding ? pc.selected : ''} onClick={() => select(form)}>
                 <td className={pc.center} title={form.formname}><b className={pc.name}>{form.formname}</b>{!form.custom && <span className={ea.cfTag}>기본</span>}</td>
-                <td className={`${pc.center} ${form.useyn ? pc.stateDone : pc.stateTodo}`}>{form.useyn ? '사용' : '안 함'}</td>
+                <td className={`${pc.center} ${form.useyn ? pc.stateDone : pc.stateTodo}`}>{form.useyn ? '사용' : '미사용'}</td>
               </tr>)}
               {!shown.length && !adding && <tr><td colSpan={LIST_COLUMNS.length} className={pc.emptyCell}>
-                {loading ? '조회 중...' : filter === 'custom' ? '추가한 양식이 없습니다.' : '양식이 없습니다.'}</td></tr>}
+                {loading ? '불러오는 중…' : filter === 'custom' ? '추가한 양식이 없습니다.' : '양식이 없습니다.'}</td></tr>}
             </tbody>
           </table>
         </div>
@@ -351,7 +351,7 @@ export default function EApprovalFormManage() {
 
       {/* 가운데: 선택한 양식 (기본 양식 안내는 내용 크기만큼의 작은 카드) */}
       <section className={`${pc.detailCard} ${!editable && current ? ea.fmCompact : ''}`}>
-        {!adding && !current ? <div className={pc.placeholder}>{loading ? '조회 중...' : '왼쪽 목록에서 양식을 선택하세요.'}</div>
+        {!adding && !current ? <div className={pc.placeholder}>{loading ? '불러오는 중…' : '왼쪽 목록에서 양식을 선택하세요.'}</div>
           : !editable ? <>
             {/* 안내 카드: 기본 양식(보기만) · 추가 양식(저장된 모양, [수정]으로 편집) */}
             <div className={`${pc.personHead} ${ea.fmHead}`}>
@@ -363,16 +363,16 @@ export default function EApprovalFormManage() {
                 <div><dt>분류</dt><dd>
                   <select className={`${pc.input} ${ea.fmCategory}`} value={current.category || defaultCategory} aria-label="분류" onChange={(e) => { void saveCategory(e.currentTarget.value); }}>
                     {categories.map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}
-                  </select><small>새 문서 작성 화면에서 이 분류로 묶여 보입니다 · 고르면 바로 저장</small></dd></div>
+                  </select><small>새 문서 작성 화면에서 이 분류로 묶여 표시됩니다 · 선택하면 바로 저장됩니다</small></dd></div>
                 {current.custom
                   ? <div><dt>입력칸</dt><dd>{(current.fields || []).map((f) => f.label).join(' · ') || '-'} <small>{(current.fields || []).length}개{current.template ? ' · HTML 서식 사용' : ''}</small></dd></div>
-                  : <div><dt>항목</dt><dd>변경 불가 <small>항목 구성이 정해져 있습니다</small></dd></div>}
-                <div><dt>사용 · 결재선</dt><dd>결재·통제 설정에서 정합니다</dd></div>
+                  : <div><dt>항목</dt><dd>수정 불가 <small>기본 양식은 항목 구성을 변경할 수 없습니다</small></dd></div>}
+                <div><dt>사용 · 결재선</dt><dd>결재·통제 설정에서 지정합니다</dd></div>
               </dl>
               {current.custom
                 ? <div className={ea.fmInfoActions}>
                   <button type="button" className={`${pc.btn} ${pc.btnGray}`} onClick={() => setDeleteOpen(true)} disabled={saving || !canDelete}
-                    title={current.doc_count ? '이 양식으로 작성한 문서가 있어 지울 수 없습니다. 결재·통제 설정에서 사용을 끄세요.' : undefined}>삭제</button>
+                    title={current.doc_count ? '이 양식으로 작성한 문서가 있어 삭제할 수 없습니다. 결재·통제 설정에서 사용을 해제하세요.' : undefined}>삭제</button>
                   <button type="button" className={`${pc.btn} ${pc.btnRed}`} onClick={() => { setDraft(toDraft(current)); setMode('fields'); setPreviewValues({}); setDirty(false); setEditing(true); }}>수정</button>
                 </div>
                 : <p className={ea.fmInfoFoot}>다른 입력칸이 필요하면 왼쪽 위 [양식 추가]로 새 양식을 만드세요.</p>}
@@ -417,7 +417,7 @@ export default function EApprovalFormManage() {
                       <td className={`${pc.center} ${ea.fmTools}`}>
                         <button type="button" onClick={() => moveField(index, -1)} disabled={index === 0} aria-label="위로" title="위로">↑</button>
                         <button type="button" onClick={() => moveField(index, 1)} disabled={index === draft.fields.length - 1} aria-label="아래로" title="아래로">↓</button>
-                        <button type="button" onClick={() => patch({ fields: draft.fields.filter((_, i) => i !== index) })} disabled={draft.fields.length === 1} aria-label="빼기" title="빼기">×</button>
+                        <button type="button" onClick={() => patch({ fields: draft.fields.filter((_, i) => i !== index) })} disabled={draft.fields.length === 1} aria-label="삭제" title="삭제">×</button>
                       </td>
                     </tr>,
                     // 선택 칸: 바로 아래에 보기 (쉼표로 구분)
@@ -425,7 +425,7 @@ export default function EApprovalFormManage() {
                       <td />
                       <td colSpan={4}>
                         <div className={ea.fmColBox}>
-                          <div className={ea.fmColTitle}><b>{item.label.trim() || '선택'}</b> 의 보기 <span>쉼표로 구분 · 작성자가 이 중 하나를 고릅니다</span></div>
+                          <div className={ea.fmColTitle}><b>{item.label.trim() || '선택'}</b> 의 보기 <span>쉼표로 구분 · 작성자가 이 중 하나를 선택합니다</span></div>
                           <input className={`${pc.input} ${(item.options || []).some((o) => o.trim()) ? '' : ea.fmNeed}`} value={(item.options || []).join(', ')}
                             placeholder="예: 소모품, 설비, 기타" aria-label={`${index + 1}번 보기`}
                             onChange={(e) => setField(index, { options: e.currentTarget.value.split(',').map((o) => o.trimStart()) })} />
@@ -447,7 +447,7 @@ export default function EApprovalFormManage() {
                               <select className={pc.input} value={column.type} aria-label={`${item.label} ${ci + 1}번 열 입력 방식`} onChange={(e) => setColumn(index, ci, { type: e.currentTarget.value })}>
                                 {Object.keys(COLUMN_TYPE_LABELS).map((value) => <option key={value} value={value}>{COLUMN_HINTS[value] || COLUMN_TYPE_LABELS[value]}</option>)}
                               </select>
-                              <button type="button" className={ea.fmColDel} aria-label="열 빼기" title="열 빼기" disabled={item.columns.length === 1}
+                              <button type="button" className={ea.fmColDel} aria-label="열 삭제" title="열 삭제" disabled={item.columns.length === 1}
                                 onClick={() => removeColumn(index, ci)}>×</button>
                               {/* 계산 열만: 바로 아래 줄에 곱할 두 열 (예: = 수량 × 단가) */}
                               {column.type === 'calc' && <div className={ea.fmFormula}>
@@ -472,15 +472,15 @@ export default function EApprovalFormManage() {
                   <span>칸 추가</span>
                   {QUICK_ADD.map((preset) => <button key={preset.label} type="button" onClick={() => addField(preset)} title={`${FIELD_TYPE_LABELS[preset.type]} 항목`}>{preset.label}</button>)}
                 </div>}
-                {htmlOn && <p className={ea.fmNote}>HTML 서식을 쓰는 양식입니다. 오른쪽 미리보기는 서식 배치 그대로 보입니다.</p>}
+                {htmlOn && <p className={ea.fmNote}>HTML 서식을 사용하는 양식입니다. 오른쪽 미리보기에 서식 배치 그대로 표시됩니다.</p>}
               </>}
 
               {mode === 'html' && <>
                 <div className={ea.fmCodeBar}>
-                  {previewForm.fields.map((f) => <button key={f.key} type="button" onClick={() => insertPlaceholder(f.label)} title="커서 위치에 넣기">{`{{${f.label}}}`}</button>)}
+                  {previewForm.fields.map((f) => <button key={f.key} type="button" onClick={() => insertPlaceholder(f.label)} title="커서 위치에 삽입">{`{{${f.label}}}`}</button>)}
                   <span className={ea.fmGap} />
-                  {draft.template ? <button type="button" className={pc.linkBtn} onClick={() => patch({ template: '' })}>서식 지우기</button>
-                    : <button type="button" className={pc.linkBtn} onClick={() => patch({ template: SAMPLE })}>예시 넣기</button>}
+                  {draft.template ? <button type="button" className={pc.linkBtn} onClick={() => patch({ template: '' })}>서식 비우기</button>
+                    : <button type="button" className={pc.linkBtn} onClick={() => patch({ template: SAMPLE })}>예시 삽입</button>}
                 </div>
                 <textarea ref={templateRef} className={ea.feCode} rows={12} value={draft.template} spellCheck={false}
                   placeholder={'비워 두면 항목 순서대로 자동 배치됩니다.\n\n<table>\n  <tr><th>제목</th><td>{{제목}}</td></tr>\n</table>'} onChange={(e) => patch({ template: e.currentTarget.value })} />
@@ -492,7 +492,7 @@ export default function EApprovalFormManage() {
               <div className={pc.saveActions}>
                 {(adding || dirty || editing) && <button type="button" className={`${pc.btn} ${pc.btnGray}`} onClick={cancel} disabled={saving}>취소</button>}
                 {!adding && <button type="button" className={`${pc.btn} ${pc.btnGray}`} onClick={() => setDeleteOpen(true)} disabled={saving || !canDelete}
-                  title={current?.doc_count ? '이 양식으로 작성한 문서가 있어 지울 수 없습니다. 결재·통제 설정에서 사용을 끄세요.' : undefined}>삭제</button>}
+                  title={current?.doc_count ? '이 양식으로 작성한 문서가 있어 삭제할 수 없습니다. 결재·통제 설정에서 사용을 해제하세요.' : undefined}>삭제</button>}
                 <button type="button" className={`${pc.btn} ${pc.btnRed}`} onClick={save} disabled={saving || !canSave || (!dirty && !adding)}>{adding ? '추가' : '저장'}</button>
               </div>
             </div>
@@ -510,7 +510,7 @@ export default function EApprovalFormManage() {
     <Modal opened={Boolean(catEdit)} onClose={() => { if (!catSaving) setCatEdit(null); }} centered size={440} radius={8} padding={0} withCloseButton={false}
       overlayProps={{ backgroundOpacity: 0.3 }}>
       {catEdit && <div className={ea.catBox}>
-        <div className={ea.catHead}><h3>분류 관리</h3><span>새 문서 작성 화면에서 양식을 이 분류로 묶어 보여 줍니다</span></div>
+        <div className={ea.catHead}><h3>분류 관리</h3><span>새 문서 작성 화면에서 양식을 이 분류로 묶어 표시합니다</span></div>
         <div className={ea.catList}>
           {catEdit.map((c, index) => {
             const used = c.code ? usedBy(c.code) : [];
@@ -523,13 +523,13 @@ export default function EApprovalFormManage() {
                 <button type="button" onClick={() => moveCategory(index, -1)} disabled={index === 0} aria-label="위로" title="위로">↑</button>
                 <button type="button" onClick={() => moveCategory(index, 1)} disabled={index === catEdit.length - 1} aria-label="아래로" title="아래로">↓</button>
                 <button type="button" onClick={() => setCatEdit((list) => list.filter((_, i) => i !== index))} disabled={catEdit.length === 1 || used.length > 0}
-                  aria-label="빼기" title={used.length ? `쓰는 양식이 있어 뺄 수 없습니다: ${used.join(', ')}` : '빼기'}>×</button>
+                  aria-label="삭제" title={used.length ? `사용 중인 양식이 있어 삭제할 수 없습니다: ${used.join(', ')}` : '삭제'}>×</button>
               </div>
             </div>;
           })}
         </div>
         {catEdit.length < 20 && <button type="button" className={ea.fmColAdd} onClick={() => setCatEdit((list) => [...list, { code: '', name: '' }])}>+ 분류 추가</button>}
-        <p className={ea.catHint}>양식이 쓰고 있는 분류는 뺄 수 없습니다. 양식의 분류를 먼저 바꿔 주세요.</p>
+        <p className={ea.catHint}>양식에서 사용 중인 분류는 삭제할 수 없습니다. 양식의 분류를 먼저 변경해 주세요.</p>
         <div className={ea.catFoot}>
           <button type="button" className={`${pc.btn} ${pc.btnGray}`} onClick={() => setCatEdit(null)} disabled={catSaving}>취소</button>
           <button type="button" className={`${pc.btn} ${pc.btnRed}`} onClick={saveCategories} disabled={catSaving || catEdit.some((c) => !c.name.trim())}>저장</button>
@@ -537,7 +537,7 @@ export default function EApprovalFormManage() {
       </div>}
     </Modal>
     <ConfirmDeleteModal opened={deleteOpen} onClose={() => setDeleteOpen(false)} onConfirm={remove} loading={saving}
-      title="양식을 지울까요?" target={current?.formname} message="결재선도 함께 지워지며" />
+      title="양식을 삭제할까요?" target={current?.formname} message="결재선도 함께 삭제되며" />
     <UnsavedConfirmModal opened={Boolean(ask)} onClose={() => setAsk(null)}
       onConfirm={() => { const action = ask?.action; setAsk(null); setDirty(false); action?.(); }} />
   </Box>;

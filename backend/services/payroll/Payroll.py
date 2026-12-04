@@ -292,12 +292,13 @@ def _is_closed(cursor, companyid: str, payym: str) -> bool:
 
 
 def _active_users(cursor, companyid: str, payym: str) -> list:
-    """그달 재직자: 계정 사용 중 + 입사일 ≤ 말일 + (퇴사일 없음 또는 ≥ 1일)."""
+    """그달 재직자: (계정 사용 중 또는 퇴사 처리된 계정) + 입사일 ≤ 말일 + (퇴사일 없음 또는 ≥ 1일).
+    퇴사일을 저장하면 계정이 바로 비활성되므로, 퇴사월 급여가 빠지지 않게 퇴사일이 있는 계정은 날짜로만 판단한다."""
     first, last = _month_range(payym)
     cursor.execute(
         """SELECT email, username, COALESCE(empno, '') AS empno, COALESCE(team, '') AS team, COALESCE(position, '') AS position
              FROM user01t
-            WHERE companyid = %s AND UPPER(COALESCE(useyn, 'N')) = 'Y'
+            WHERE companyid = %s AND (UPPER(COALESCE(useyn, 'N')) = 'Y' OR retiredate IS NOT NULL)
               AND (hiredate IS NULL OR hiredate <= %s) AND (retiredate IS NULL OR retiredate >= %s)
             ORDER BY empno NULLS LAST, username""",
         (companyid, last, first),

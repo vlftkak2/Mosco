@@ -45,6 +45,13 @@ def test_closed_month_blocks_every_delete(api, docs):
                 before = snapshot(C)
         assert not leaks, "closed month was modified:\n  " + "\n  ".join(leaks)
 
+        # 마감월 매입: 화면이 담당자 칸 · 삭제를 잠그도록 서버가 사유를 준다 · 담당자 수정도 서버가 거부
+        doc = ok(api.get(f"/api/inbound-register/receipts/{d['in_oct_unused']}"))["receipt"]
+        assert doc["delete_lock_label"] == "월마감 · 수정 불가" and "마감" in (doc["edit_lock"] or ""), doc
+        response = api.patch(f"/api/inbound-register/receipts/{d['in_oct_unused']}/manager", json={"manager": "마감후변경"})
+        assert response.status_code == 400 and "마감" in response.text
+        assert snapshot(C) == before
+
         # DB 직접 삭제: 마감월 헤더는 트리거가 막는다 (한 줄씩, 실패하면 되돌려짐)
         headers = [("inbound01t", "receiptno", d["in_oct_unused"]), ("inboundreturn01t", "receiptno", pr),
                    ("inoutmove01t", "receiptno", d["mv_oct"]), ("outbound01t", "receiptno", d["out_oct"]),
@@ -61,4 +68,5 @@ def test_closed_month_blocks_every_delete(api, docs):
     # 마감 취소 뒤에는 삭제 가능 (정리)
     ok(api.delete(f"/api/outbound-return/receipts/{sr}"))
     ok(api.delete(f"/api/inbound-return/receipts/{pr}"))
+    assert ok(api.get(f"/api/inbound-register/receipts/{d['in_oct_unused']}"))["receipt"]["edit_lock"] is None
     assert_consistent(C, "returns deleted after reopen")

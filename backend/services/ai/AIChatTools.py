@@ -683,15 +683,83 @@ def _approval_status(user: dict, args: dict) -> dict:
 
     data = approval_module.summary(user)
     return {
-        "note": "통제관리 승인 현황 (헤더 알림과 같은 자료). 결재선 결재자는 내 차례인 요청, 결재선 밖 통제관리 권한자는 대기 중인 요청 전체, 그 밖에는 내 최근 요청 (결재 진행 n/m · 지금 결재자 포함). 금액은 원",
+        "note": "통제관리 승인 현황 (헤더 알림과 같은 자료). 결재선 결재자는 내 차례인 요청, 그 밖에는 내 최근 요청 (회사 전체 대기 건수는 pending_all — 승인 통제 권한자만) (결재 진행 n/m · 지금 결재자 포함). 금액은 원",
         "control_on": data.get("active"), "can_manage": data.get("can_manage"), "is_approver": data.get("is_approver"),
-        "pending": data.get("pending"), "my_pending": data.get("my_pending"), "my_rejected_7days": data.get("my_rejected"),
+        "pending": data.get("pending"), "pending_all": data.get("pending_all"), "my_pending": data.get("my_pending"), "my_rejected_7days": data.get("my_rejected"),
         "items": [{key: to_jsonable(item.get(key)) for key in ("requestno", "target_label", "action_label", "status_label", "party",
                                                                "doc_date", "summary", "amount", "requested_name", "requested_at",
                                                                "decided_name", "reject_reason", "step_total", "step_done", "current_approver_name", "my_turn")
                   if item.get(key) not in (None, "")}
+                 | _request_reasons(item)
                   for item in data.get("items") or []],
     }
+
+
+# ── 여신 (여신 통제가 왜 걸리는지 · 얼마 남았는지) ──────────────────────────
+_REASON_LABELS = {"AMOUNT": "금액 기준 이상", "ACTION": "승인 통제 대상 동작", "CREDIT": "여신한도 초과"}
+# 거래처 미수 잔액 · 여신 여유까지 보는 권한 (채권채무 현황 · 승인 통제). 그 밖(매출 · 수금 · 매출반품 담당)은 내가 올린 요청의 여신 내역만
+_CREDIT_FULL_MENUS = ("CUSTOMER_LEDGER", "CONTROL_MANAGEMENT")
+CREDIT_FORMULA = "합계 = 미수 잔액 + 승인 대기(미수 증가) + 이번 요청. 합계가 여신한도보다 크면 승인요청 (모두 부가세 포함, 같으면 통과)"
+
+
+def _request_reasons(item: dict) -> dict:
+    """요청이 왜 승인요청이 됐는지 + 여신 내역 (요청 상세의 '여신' 카드와 같은 숫자)."""
+    out = {}
+    reasons = item.get("reasons") if isinstance(item.get("reasons"), list) else []
+    if reasons:
+        out["why"] = [_REASON_LABELS.get(r, r) for r in reasons]
+    credit = item.get("credit")
+    if isinstance(credit, dict) and credit.get("limit") is not None:
+        out["credit"] = {"customer": credit.get("customname"), "limit": _num(credit.get("limit")), "receivable_balance": _num(credit.get("balance")),
+                         "pending_increase": _num(credit.get("pending")), "this_request": _num(credit.get("this")),
+                         "total": _num(credit.get("used")), "over": _num(credit.get("over"))}
+    return out
+
+
+def _credit_status(user: dict, args: dict) -> dict:
+    from services.control import Approval as approval_module
+
+    companyid = user["companyid"]
+    customer = _text(args.get("customer"), 150)
+    sale = args.get("sale_supply_amount")
+    full = allowed(user, _CREDIT_FULL_MENUS)
+    out: dict[str, Any] = {"formula": CREDIT_FORMULA,
+                           "note": ("금액은 원 · 부가세 포함. 미수 잔액 = 채권채무 현황 '합계금액 기준'의 지금 미수 (날짜 제한 없이 저장된 전표 전부). "
+                                    "승인 대기 = 같은 거래처의 아직 승인 안 된 요청 중 미수를 늘리는 것의 늘어나는 금액. "
+                                    "답할 때 공식에 숫자를 넣어 설명한다. 승인 · 반려는 결재자가 정한다 (승인하면 한도를 넘어도 저장).")}
+    if customer and full:
+        info = approval_module.credit_overview(companyid, customer)
+        out["credit_control_on"] = info["control_on"]
+        if "candidates" in info:
+            out["candidates"] = info["candidates"]
+            out["error"] = "거래처를 하나로 정할 수 없습니다. 후보 중 하나를 골라 다시 물어보세요." if info["candidates"] else "그런 거래처가 없습니다."
+            return out
+        limit, balance, pending = info["limit"], info["balance"], info["pending"]
+        used = balance + pending
+        out["customer"] = info["customname"]
+        out["credit_limit"] = _num(limit) if limit is not None else "한도 없음 (여신 통제에 걸리지 않음)"
+        out["receivable_balance"], out["pending_increase"], out["used_now"] = _num(balance), _num(pending), _num(used)
+        if limit is not None:
+            out["available"] = _num(limit - used)   # 음수면 이미 한도를 넘은 상태 (다음 매출은 금액과 관계없이 승인요청)
+        if isinstance(sale, (int, float)) and sale > 0:
+            this = (Decimal(str(sale)) * Decimal("1.1")).quantize(Decimal("1"))
+            total = used + this
+            out["what_if"] = {"sale_supply_amount": _num(sale), "this_request_with_vat": _num(this), "total": _num(total),
+                              "needs_approval": bool(info["control_on"] and limit is not None and total > limit),
+                              "over": _num(max(total - limit, Decimal(0))) if limit is not None else 0,
+                              "note": "부가세 10% 단순 계산. 실제 저장 때는 줄마다 부가세를 반올림해 몇 원 다를 수 있다. 매출처 부담 기타비용도 더해진다."}
+    elif customer:
+        out["no_permission"] = "거래처 여신 잔액은 채권채무 현황 또는 승인 통제 권한이 있어야 볼 수 있다. 아래는 내가 올린 요청의 여신 내역만."
+    requests = approval_module.credit_requests(companyid, None if full else user.get("email"), customer)
+    out["recent_requests"] = [{
+        "requestno": r["requestno"], "kind": f"{approval_module.TARGET_LABEL.get(r['target'], r['target'])} "
+                                             f"{approval_module.OP_LABEL.get(r['op']) or approval_module.ACTION_LABEL.get(r['action'], '')}",
+        "status": approval_module.STATUS_LABEL.get(r["status"], r["status"]), "requested_at": to_jsonable(r["createdat"]),
+        "summary": r.get("summary"), **({"reject_reason": r["reject_reason"]} if r.get("reject_reason") else {}),
+        **_request_reasons(r)} for r in requests]
+    if not full and not requests:
+        out["recent_requests_note"] = "내가 올린 요청 중 여신 내역이 있는 것이 없다."
+    return out
 
 
 # ── 메뉴별 업무 안내 (AIChatGuides: 요약은 늘 · 상세는 menu_guide 로 · 권한 있는 메뉴만) ─────
@@ -945,10 +1013,23 @@ TOOLS: list[dict] = [
     {
         "name": "approval_status",
         "menus": ("CONTROL_MANAGEMENT",),
-        "label": "통제관리 승인",
-        "description": "승인 통제 대기 건수와 대기 중인 요청 목록(최근 8건), 내 요청 · 반려 현황.",
+        "label": "승인 통제 현황",
+        "description": "승인 통제 대기 건수와 대기 중인 요청 목록(최근 8건), 내 요청 · 반려 현황. 요청마다 승인요청이 된 이유(why)와 여신 내역.",
         "parameters": _schema({}),
         "run": _approval_status,
+    },
+    {
+        "name": "credit_status",
+        "menus": _CREDIT_FULL_MENUS + ("OUTBOUND_REGISTER", "OUTBOUND_RETURN", "RECEIPT_PAYMENT"),
+        "label": "여신 통제",
+        "description": ("여신 통제 계산. '왜 여신통제가 걸렸어?', 'OO상사 여신 얼마 남았어?', '500만원 더 팔면 걸려?' 같은 질문에 쓴다. "
+                        "거래처의 여신한도 · 미수 잔액 · 승인 대기 · 남은 여신과 최근 여신 요청 내역(공식에 들어간 숫자)을 준다. "
+                        "채권채무 현황 · 승인 통제 권한이 없으면 내가 올린 요청의 여신 내역만 나온다."),
+        "parameters": _schema({
+            "customer": _nullable("string", "거래처명 또는 거래처코드 (없으면 최근 여신 요청만)"),
+            "sale_supply_amount": _nullable("number", "더 팔려는 매출 공급가(원, 부가세 별도). '이만큼 팔면 걸려?' 질문일 때만"),
+        }),
+        "run": _credit_status,
     },
 ]
 TOOLS_BY_NAME = {tool["name"]: tool for tool in TOOLS}

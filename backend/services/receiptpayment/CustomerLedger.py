@@ -969,24 +969,28 @@ def customer_balance(companyid: str, customercode: str, with_vat: bool = False) 
     return {"customercode": code, "receivable": _num(receivable), "payable": _num(payable)}
 
 
-def receivable_balance(cursor, companyid: str, customercode: str, exclude_docno: str | None = None) -> Decimal:
-    """여신 통제용: 거래처 한 곳의 현재 미수 잔액 (공급가 기준, 거래처원장의 기말 미수와 같은 계산).
+def receivable_balance(cursor, companyid: str, customercode: str, exclude_docno: str | None = None,
+                       exclude_rp_docno: str | None = None, with_vat: bool = False) -> Decimal:
+    """여신 통제용: 거래처 한 곳의 현재 미수 잔액 (거래처원장의 기말 미수와 같은 계산).
+    with_vat=True: 합계금액(공급가 + 부가세) 기준 — 여신 통제가 쓴다 (수금은 부가세 포함 금액이라 공급가 기준이면 미수가 부가세만큼 덜 잡힘).
     = 기초 미수금 + 원장 시작일 이후 (매출 + 매출처 부담 기타비용 − 수금 − 상계 …), 날짜 제한 없이 지금까지 저장된 전표 전부.
-    exclude_docno: 수정 중인 매출전표 (새 금액으로 다시 더하므로 기존 금액은 뺀다)."""
+    exclude_docno: 수정 중인 매출전표 (새 금액으로 다시 더하므로 기존 금액은 뺀다).
+    exclude_rp_docno: 삭제 · 수정 중인 수금/지급 전표 (그 전표가 없을 때의 잔액 → 삭제하면 미수가 얼마나 느는지)."""
     code = str(customercode or "").strip()
     if not code:
         return ZERO
     cursor.execute("SELECT ledgerstartdate FROM company01t WHERE companyid = %s", (companyid,))
     row = cursor.fetchone()
-    params = {"companyid": companyid, "with_vat": False, "ckey": code, "start": row[0] if row else None,
-              "exclude": str(exclude_docno or "").strip()}
+    params = {"companyid": companyid, "with_vat": bool(with_vat), "ckey": code, "start": row[0] if row else None,
+              "exclude": str(exclude_docno or "").strip(), "exclude_rp": str(exclude_rp_docno or "").strip()}
     cursor.execute(
         _entries_for_customer(code) + """
         SELECT COALESCE((SELECT openingreceivable FROM customer01t WHERE companyid = %(companyid)s AND customercode = %(ckey)s), 0)
              + COALESCE((SELECT SUM(sales - receipt) FROM entries
                          WHERE ckey = %(ckey)s
                            AND (%(start)s::date IS NULL OR entrydate >= %(start)s::date)
-                           AND NOT (kind = 'SALES' AND docno = %(exclude)s)), 0)""",
+                           AND NOT (kind = 'SALES' AND docno = %(exclude)s)
+                           AND NOT (kind IN ('RECEIPT', 'PAYMENT', 'DISHONOR') AND docno = %(exclude_rp)s)), 0)""",
         params,
     )
     return _num(cursor.fetchone()[0])

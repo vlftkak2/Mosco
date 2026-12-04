@@ -92,6 +92,32 @@ def item_code_usage_error(cursor, companyid: str, itemcodes: list[str]) -> str |
     return _message(found, names, "품목코드")
 
 
+def common_code_rename_error(cursor, companyid: str, groupcode: str, renames: dict[str, str]) -> str | None:
+    """이름을 바꾸려는 코드(renames = {code: 새 이름}) 중 전표 · 거래처에 쓰인 것이 있으면 안내 문구, 없으면 None.
+    단위 · 은행(_MATCH_NAME_TOO)은 전표에 '이름'으로도 저장돼, 쓰는 중에 이름을 바꾸면 옛 전표가 옛 이름으로 남고
+    그 뒤 삭제할 때 사용 중 검사(지금 이름으로 찾음)를 빠져나간다 → 쓰는 중이면 이름을 못 바꾸게 한다."""
+    if groupcode not in _MATCH_NAME_TOO or not renames:
+        return None
+    usage = _CODE_USAGE.get(groupcode)
+    codes = list(renames)
+    cursor.execute(
+        "SELECT code, code_name FROM CodeMaster01t WHERE companyid = %s AND groupcode = %s AND code = ANY(%s)",
+        (companyid, groupcode, codes),
+    )
+    names = {str(code): str(name or "") for code, name in cursor.fetchall()}
+    tokens = [(code, code) for code in codes] + [(code, names[code]) for code in codes if names.get(code) and names[code] != code]
+    found = _count_usage(cursor, companyid, usage, tokens)
+    if not found:
+        return None
+    parts = []
+    for code, labels in list(found.items())[:5]:
+        where = ", ".join(f"{label} {count:,}건" for label, count in labels.items())
+        parts.append(f"{code}({names.get(code) or code} → {renames[code]}): {where}")
+    more = f" 외 {len(found) - 5}개" if len(found) > 5 else ""
+    return ("이름 변경 불가: 사용 중인 코드는 이름을 바꿀 수 없습니다 (전표에 이름으로 저장되어 기존 전표와 연결이 끊김). "
+            "새 코드를 추가해 쓰고, 기존 코드는 사용중지로 바꾸세요. " + " / ".join(parts) + more)
+
+
 def common_code_usage_error(cursor, companyid: str, groupcode: str, codes: list[str]) -> str | None:
     """Return an error message when any of the codes of `groupcode` is referenced, else None."""
     usage = _CODE_USAGE.get(groupcode)

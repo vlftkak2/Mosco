@@ -148,6 +148,26 @@ def _session_matches(sid: str, snapshot: dict) -> bool:
     return bool(snapshot["session_id"]) and secrets.compare_digest(sid, snapshot["session_id"])
 
 
+RETIRED_PREFIX = "퇴직 처리된 계정입니다"   # 화면(utils/sessionGuard.js)이 이 글자로 시작하면 그대로 보여 준다
+
+
+def _rejected_detail(companyid: str, email: str) -> str:
+    """토큰은 맞는데 계정을 쓸 수 없을 때의 사유. 퇴직 처리(퇴사일 + 사용중지)면 퇴직 안내, 그 밖은 기존 문구."""
+    try:
+        with _connect() as connection, connection.cursor() as cursor:
+            cursor.execute(
+                """SELECT retiredate FROM user01t WHERE companyid = %s AND email = %s
+                     AND UPPER(COALESCE(useyn, 'N')) <> 'Y' AND retiredate IS NOT NULL""",
+                (companyid, email),
+            )
+            row = cursor.fetchone()
+    except psycopg2.Error:
+        row = None
+    if row:
+        return f"{RETIRED_PREFIX} (퇴사일 {row[0].isoformat()}). 접속이 종료되었습니다."
+    return "계정 또는 회사 이용 상태를 확인해 주세요."
+
+
 def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ) -> dict:
@@ -181,7 +201,7 @@ def get_current_user(
     except psycopg2.Error as error:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="계정 권한 확인에 실패했습니다.") from error
     if snapshot is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="계정 또는 회사 이용 상태를 확인해 주세요.")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_rejected_detail(str(claims["companyid"]), str(claims["sub"])))
     # 계정당 활성 세션 1개: 마지막 로그인에서 발급한 세션 ID 와 다르면 다른 곳에서 다시 로그인한 것이다.
     sid = str(claims["sid"])
     if not _session_matches(sid, snapshot):
@@ -192,7 +212,7 @@ def get_current_user(
         except psycopg2.Error as error:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="계정 권한 확인에 실패했습니다.") from error
         if snapshot is None:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="계정 또는 회사 이용 상태를 확인해 주세요.")
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_rejected_detail(str(claims["companyid"]), str(claims["sub"])))
     if not _session_matches(sid, snapshot):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

@@ -62,6 +62,7 @@ const CustomerBalanceDashboard = lazy(pageLoaders['/CustomerBalanceDashboard']);
 const GrossProfit = lazy(pageLoaders['/GrossProfit']);
 const GrossProfitDashboard = lazy(pageLoaders['/GrossProfitDashboard']);
 const ProcessMap = lazy(pageLoaders['/ProcessMap']);
+const MockIdeas = lazy(() => import('./pages/mock/MockIdeas')); // MOCK 미리보기 (확인 후 삭제)
 
 
 // control: 'inbox' | 'mine' — 결재함 · 내 결재현황은 메뉴 권한이 없어도 통제 승인 · 통제 요청이 있으면 연다 (통제 요약을 받을 때까지 기다림)
@@ -84,7 +85,7 @@ const ControlManagementRoute = () => {
   const location = useLocation();
   const tab = new URLSearchParams(location.search).get('tab');
   if (tab === 'inbox' || tab === 'mine') {
-    return <Navigate to={`${tab === 'inbox' ? '/EApprovalInbox' : '/EApprovalMine'}?kind=control`} state={location.state} replace />;
+    return <Navigate to={tab === 'inbox' ? '/EApprovalInbox' : '/EApprovalMine'} state={location.state} replace />;
   }
   return <Navigate to="/EApprovalForm?tab=control" replace />;
 };
@@ -118,6 +119,7 @@ function App() {
           <Route path="/HomePage" element={menuPage('HOME', <HomePage />)} />
           {/* 업무 흐름: 로그인한 누구나 (권한 없는 메뉴는 화면 안에서 흐리게) */}
           <Route path="/ProcessMap" element={<ProcessMap />} />
+          <Route path="/MockIdeas" element={<MockIdeas />} />{/* MOCK 미리보기 (확인 후 삭제) */}
 
   
           <Route path="/User" element={menuPage('COMPANY_USER_MANAGEMENT', <User />)} />

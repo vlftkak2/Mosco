@@ -93,7 +93,7 @@ const LEAVE_COLUMNS = [
   { key: 'hire', label: '입사일', width: 120, minWidth: 90, align: 'center' },
   { key: 'granted', label: '발생(일)', width: 110, minWidth: 90, align: 'right' },
   { key: 'used', label: '사용', width: 90, minWidth: 60, align: 'right' },
-  { key: 'pending', label: '결재중', width: 90, minWidth: 60, align: 'right' },
+  { key: 'pending', label: '진행중', width: 90, minWidth: 60, align: 'right' },
   { key: 'remain', label: '잔여', width: 90, minWidth: 60, align: 'right' },
 ];
 const PENDING_COLUMNS = [
@@ -110,22 +110,23 @@ const PENDING_COLUMNS = [
 
 // ── 진행 문서: 결재중 문서 · 결재할 수 없는 결재자(사용 중지 · 권한 없음) → 결재자 변경 · 관리자 반려 ──
 const PENDING_HINT = {
-  blocked: '지금 결재할 사람이 사용 중지 계정이거나 전자결재 권한이 없어 결재가 진행되지 않는 문서',
-  warn: '지금은 진행 중이지만, 뒤 단계 결재자가 사용 중지 계정이거나 전자결재 권한이 없어 그 단계에서 멈출 문서',
+  blocked: '현재 결재자가 사용중지 상태이거나 전자결재 권한이 없어 결재가 진행되지 않는 문서입니다.',
+  warn: '현재는 진행 중이지만, 다음 단계 결재자가 사용중지 상태이거나 전자결재 권한이 없어 해당 단계에서 멈출 문서입니다.',
 };
 const PENDING_FORMS = [{ value: '', label: '전체 양식' }, { value: 'LEAVE', label: '휴가신청서' }, { value: 'TRIP', label: '출장신청서' }, { value: 'REPORT', label: '업무보고서' }];
 const PAGE_SIZE = 30;
 // 진행 문서 두 갈래: 전자결재 문서 / 통제 승인요청 — 서버가 같은 모양으로 돌려줘 표 · 결재자 변경 · 관리자 반려 창을 같이 쓴다
-const relabel = (columns, labels) => columns.map((column) => (labels[column.key] ? { ...column, label: labels[column.key] } : column));
+const relabel = (columns, labels, widths = {}) => columns.map((column) => (labels[column.key] || widths[column.key]
+  ? { ...column, label: labels[column.key] || column.label, ...(widths[column.key] ? { width: widths[column.key] } : {}) } : column));
 const PENDING_KINDS = {
   doc: {
     url: '/api/eapproval/admin/pending', filterKey: 'formcode', filterOptions: PENDING_FORMS, filterLabel: '양식',
     changeUrl: (no) => `/api/eapproval/admin/docs/${no}/approver`, rejectUrl: (no) => `/api/eapproval/admin/docs/${no}/reject`,
     rejectBody: (reason) => ({ comment: reason }), event: 'eapproval-changed', columns: PENDING_COLUMNS,
-    head: '결재자가 사용 중지되었거나 전자결재 권한이 없어 멈춘 문서는 결재자를 바꾸거나 반려할 수 있습니다.',
-    search: '문서번호 · 제목 · 신청자 (Enter)', unit: '문서', empty: '결재중인 문서가 없습니다', emptySearched: '조건에 맞는 결재중 문서가 없습니다',
+    head: '결재자가 사용중지되었거나 전자결재 권한이 없어 멈춘 문서는 결재자를 변경하거나 반려할 수 있습니다.',
+    search: '문서번호, 제목, 신청자 검색', unit: '문서', empty: '진행 중인 문서가 없습니다.', emptySearched: '조건에 맞는 문서가 없습니다.',
     hint: PENDING_HINT, changeHint: '이 문서에만 적용되며 양식의 기본 결재선은 그대로입니다.',
-    rejectTitle: '문서를 반려할까요?', rejectText: <>결재가 종료되며, 신청자는 신청내역에서<br />다시 작성할 수 있습니다.</>,
+    rejectTitle: '문서를 반려할까요?', rejectText: <>결재가 종료되며, 신청자는 내 결재현황에서<br />다시 작성할 수 있습니다.</>,
   },
   control: {
     url: '/api/control/admin/pending', filterKey: 'target', filterLabel: '구분',
@@ -133,16 +134,17 @@ const PENDING_KINDS = {
       { value: 'OUTBOUND', label: '매출' }, { value: 'OUTBOUND_RETURN', label: '매출반품' }, { value: 'RECEIPT_PAYMENT', label: '수금/지급' }],
     changeUrl: (no) => `/api/control/requests/${no}/change-approver`, rejectUrl: (no) => `/api/control/requests/${no}/force-reject`,
     rejectBody: (reason) => ({ reason }), event: 'approval-changed',
-    columns: relabel(PENDING_COLUMNS, { docno: '요청번호', form: '구분', writer: '요청자', title: '내용', submitted: '요청일시' }),
-    head: '결재자가 사용 중지되어 멈춘 통제 요청은 결재자를 바꾸거나 반려할 수 있습니다.',
-    search: '요청번호 · 거래처 · 요청자 (Enter)', unit: '요청', empty: '대기 중인 통제 요청이 없습니다', emptySearched: '조건에 맞는 통제 요청이 없습니다',
-    hint: { blocked: '지금 결재할 사람이 사용 중지 계정이라 승인이 진행되지 않는 요청', warn: '지금은 진행 중이지만, 뒤 단계 결재자가 사용 중지 계정이라 그 단계에서 멈출 요청' },
+    columns: relabel(PENDING_COLUMNS, { docno: '요청번호', form: '구분', title: '내용' }, { form: 120, title: 200 }),
+    head: '결재자가 사용중지되어 멈춘 통제 요청은 결재자를 변경하거나 반려할 수 있습니다.',
+    search: '요청번호, 거래처, 요청자 검색', unit: '요청', empty: '진행 중인 통제 요청이 없습니다.', emptySearched: '조건에 맞는 통제 요청이 없습니다.',
+    hint: { blocked: '현재 결재자가 사용중지 상태여서 결재가 진행되지 않는 요청입니다.', warn: '현재는 진행 중이지만, 다음 단계 결재자가 사용중지 상태여서 해당 단계에서 멈출 요청입니다.' },
     changeHint: '이 요청에만 적용되며 통제 결재선은 그대로입니다.',
-    rejectTitle: '요청을 반려할까요?', rejectText: <>요청이 종료되고 저장되지 않습니다.<br />요청자는 내 결재현황에서 결과를 볼 수 있습니다.</>,
+    rejectTitle: '요청을 반려할까요?', rejectText: <>요청이 종료되며 저장되지 않습니다.<br />요청자는 내 결재현황에서 결과를 확인할 수 있습니다.</>,
   },
 };
 function PendingTab({ reloadKey, kind = 'doc' }) {
   const cfg = PENDING_KINDS[kind] || PENDING_KINDS.doc;
+  const me = String(localStorage.getItem('user_email') || '').toLowerCase();
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
   const [filters, setFilters] = useState({ date_from: '', date_to: '', formcode: '', q: '' });   // 입력 중
@@ -164,7 +166,7 @@ function PendingTab({ reloadKey, kind = 'doc' }) {
       setData(result);
       setPage(targetPage);
     } catch (error) {
-      if (mySeq === seq.current) notifications.show({ title: '진행 문서 조회 실패', message: errorText(error), color: 'red' });
+      if (mySeq === seq.current) notifications.show({ title: '진행 문서를 불러오지 못했습니다', message: errorText(error), color: 'red' });
     } finally { if (mySeq === seq.current) setLoading(false); }
   }, [cfg]);
   const runLoad = useEffectEvent((targetPage) => { void load(targetPage, query); });
@@ -181,12 +183,12 @@ function PendingTab({ reloadKey, kind = 'doc' }) {
     setBusy(true);
     try {
       await axios.post(cfg.changeUrl(encodeURIComponent(change.doc.docno)), { step: change.step, approver: change.approver }, authConfig());
-      notifications.show({ title: '결재자를 바꿨습니다', message: change.doc.docno, color: 'teal' });
+      notifications.show({ title: '결재자를 변경했습니다', message: change.doc.docno, color: 'teal' });
       setChange(null);
       window.dispatchEvent(new Event(cfg.event));
       await reload();
     } catch (error) {
-      notifications.show({ title: '바꿀 수 없습니다', message: errorText(error), color: 'red' });
+      notifications.show({ title: '결재자를 변경하지 못했습니다', message: errorText(error), color: 'red' });
     } finally { setBusy(false); }
   };
   const saveReject = async () => {
@@ -199,7 +201,7 @@ function PendingTab({ reloadKey, kind = 'doc' }) {
       window.dispatchEvent(new Event(cfg.event));
       await reload();
     } catch (error) {
-      notifications.show({ title: '반려할 수 없습니다', message: errorText(error), color: 'red' });
+      notifications.show({ title: '반려하지 못했습니다', message: errorText(error), color: 'red' });
     } finally { setBusy(false); }
   };
 
@@ -208,13 +210,14 @@ function PendingTab({ reloadKey, kind = 'doc' }) {
   const searched = Boolean(query.q.trim() || query.formcode || query.date_from || query.date_to);
   const changeDoc = change?.doc;
   const taken = changeDoc ? changeDoc.steps.filter((x) => x.status === 'WAIT' && x.step !== change.step).map((x) => x.approver) : [];
-  const approverOptions = (data.approvers || []).filter((x) => x.email !== changeDoc?.writer && !taken.includes(x.email))
+  // 새 결재자: 신청자 · 이미 남은 단계 결재자 · 관리자 본인은 고를 수 없다 (서버도 같은 규칙)
+  const approverOptions = (data.approvers || []).filter((x) => x.email !== changeDoc?.writer && x.email !== me && !taken.includes(x.email))
     .map((x) => ({ value: x.email, label: `${x.name}${x.team ? ` · ${x.team}` : ''}${x.position ? ` ${x.position}` : ''}` }));
   const modalProps = { centered: true, size: 420, withCloseButton: false, padding: 0, radius: 16, returnFocus: false, overlayProps: { backgroundOpacity: 0.2 },
     closeOnEscape: !busy, closeOnClickOutside: !busy, classNames: { content: ea.pmContent } };
 
   return <section className={own.block}>
-    <div className={own.blockHead}><h3>{kind === 'control' ? '진행 중인 통제 요청' : '진행 문서'}</h3>
+    <div className={own.blockHead}><h3>{kind === 'control' ? '진행 중인 통제 요청' : '진행 중인 문서'}</h3>
       <span>{cfg.head}</span></div>
     {/* 조회 조건: 신청일 · 양식 · 문서번호 / 제목 / 신청자 (Enter) */}
     <div className={ea.pendingBar}>
@@ -229,7 +232,7 @@ function PendingTab({ reloadKey, kind = 'doc' }) {
         onChange={(event) => { const value = event.currentTarget.value; setFilters((current) => ({ ...current, q: value })); }}
         onKeyDown={(event) => { if (event.key === 'Enter') setQuery({ ...filters }); }} />
       {loading && <Loader size={12} color="red" />}
-      {data.blocked_total > 0 && <span className={ea.pendingAlert}>결재가 멈춘 {cfg.unit} {data.blocked_total}건 · 빨간 이름을 누르면 바로 결재자를 바꿀 수 있습니다.</span>}
+      {data.blocked_total > 0 && <span className={ea.pendingAlert}>결재가 멈춘 {cfg.unit} {data.blocked_total}건 · 빨간색 이름을 클릭하면 결재자를 변경할 수 있습니다.</span>}
     </div>
     <div className={own.tableWrap} style={{ maxWidth: 1180 }}>
       <GridTable columns={cfg.columns} className={own.table}>
@@ -243,16 +246,20 @@ function PendingTab({ reloadKey, kind = 'doc' }) {
             <td className={own.ellipsis}>
               {doc.steps.map((x, i) => <span key={x.step}>{i > 0 && <i className={ea.lineMiniSep}>›</i>}
                 {x.problem
-                  ? <button type="button" className={`${ea.lineMini} ${ea.lineMiniBad}`} title={`${x.step}차 ${x.name} · ${x.problem} — 눌러서 결재자 변경`} onClick={() => openChange(doc, x.step)}>{x.name}</button>
+                  ? <button type="button" className={`${ea.lineMini} ${ea.lineMiniBad}`} title={`${x.step}차 ${x.name} · ${x.problem}${(doc.writer || '').toLowerCase() === me ? '' : ' · 클릭하여 결재자 변경'}`}
+                    onClick={() => { if ((doc.writer || '').toLowerCase() !== me) openChange(doc, x.step); }}>{x.name}</button>
                   : <span className={`${ea.lineMini} ${x.status === 'APPROVED' ? ea.lineMiniOk : ''} ${x.step === doc.current_step ? ea.lineMiniNow : ''}`} title={`${x.step}차 ${x.name}`}>{x.name}</span>}
               </span>)}
             </td>
             <td className={`${own.mono} ${own.center}`}>{kstTime(doc.submitted_at)}</td>
+            {/* 본인이 올린 건은 결재자 변경 · 관리자 반려 X (서버도 막음 — 회수하거나 다른 관리자에게) */}
             <td className={own.center}>
-              <button type="button" className={`${ea.rowBtn} ${doc.blocked ? ea.rowBtnPrimary : ''}`} onClick={() => openChange(doc)}>변경</button>
+              {(doc.writer || '').toLowerCase() === me ? <span className={own.cellNone} title="본인이 신청한 건은 다른 관리자가 처리할 수 있습니다">본인</span>
+                : <button type="button" className={`${ea.rowBtn} ${doc.blocked ? ea.rowBtnPrimary : ''}`} onClick={() => openChange(doc)}>변경</button>}
             </td>
             <td className={own.center}>
-              <button type="button" className={`${ea.rowBtn} ${ea.rowBtnDanger}`} onClick={() => setReject({ doc, reason: '' })}>반려</button>
+              {(doc.writer || '').toLowerCase() === me ? <span className={own.cellNone}>—</span>
+                : <button type="button" className={`${ea.rowBtn} ${ea.rowBtnDanger}`} onClick={() => setReject({ doc, reason: '' })}>반려</button>}
             </td>
           </tr>)}
           {!rows.length && <tr><td colSpan={cfg.columns.length} className={own.center} style={{ height: 110, color: 'var(--dk-tx-9aa3af, #9aa3af)' }}>
@@ -268,13 +275,13 @@ function PendingTab({ reloadKey, kind = 'doc' }) {
       {changeDoc && <>
         <div className={ea.pmTop}>
           <span className={ea.pmIcon} aria-hidden="true"><IconUserCheck size={24} stroke={1.8} /></span>
-          <h2>결재자를 바꿀까요?</h2>
+          <h2>결재자를 변경할까요?</h2>
           <span className={ea.pmTarget} title={changeDoc.title}>{changeDoc.docno}</span>
           <p>{changeDoc.title}</p>
         </div>
         <div className={ea.pmBody}>
-          <div className={ea.pmLabel}>바꿀 단계</div>
-          <div className={ea.pmSteps} role="radiogroup" aria-label="바꿀 단계">
+          <div className={ea.pmLabel}>변경할 단계</div>
+          <div className={ea.pmSteps} role="radiogroup" aria-label="변경할 단계">
             {changeDoc.steps.map((x) => {
               const done = x.status !== 'WAIT';
               return <button key={x.step} type="button" role="radio" aria-checked={change.step === x.step} disabled={done}
@@ -286,7 +293,7 @@ function PendingTab({ reloadKey, kind = 'doc' }) {
             })}
           </div>
           <div className={ea.pmLabel}>새 결재자</div>
-          <Select classNames={{ input: ea.pmSelectInput, option: ea.pmSelectOption }} data={approverOptions} value={change.approver} searchable placeholder="직원 이름으로 찾기" nothingFoundMessage="고를 수 있는 직원이 없습니다"
+          <Select classNames={{ input: ea.pmSelectInput, option: ea.pmSelectOption }} data={approverOptions} value={change.approver} searchable placeholder="직원 이름 검색" nothingFoundMessage="선택할 수 있는 직원이 없습니다"
             comboboxProps={{ withinPortal: true, zIndex: 400 }} onChange={(value) => setChange((c) => ({ ...c, approver: value }))} />
           <p className={ea.pmHint}>{cfg.changeHint}</p>
         </div>
@@ -367,7 +374,7 @@ export default function EApprovalForm({ screen = 'approval' }) {
       setData(result);
       setFormsBase(formsKey(result.forms));
     } catch (error) {
-      notifications.show({ title: '설정 조회 실패', message: errorText(error), color: 'red' });
+      notifications.show({ title: '설정을 불러오지 못했습니다', message: errorText(error), color: 'red' });
     }
   }, []);
   // 양식·결재선 권한(EAPPROVAL_FORM)이 없으면(통제 설정만) 전자결재 설정은 읽지 않는다
@@ -383,7 +390,7 @@ export default function EApprovalForm({ screen = 'approval' }) {
       const doForms = canForm && data && formsDirty;
       const doControl = canControl && controlDirtyRef.current;
       if (!doForms && !doControl) {
-        notifications.show({ title: '저장할 변경이 없습니다', message: '바뀐 내용이 없습니다.', color: 'gray' });
+        notifications.show({ title: '변경 사항이 없습니다', message: '저장할 내용이 없습니다.', color: 'gray' });
         return;
       }
       setSaving(true);
@@ -395,9 +402,9 @@ export default function EApprovalForm({ screen = 'approval' }) {
               { forms: data.forms.map((f) => ({ formcode: f.formcode, useyn: f.useyn, line: f.line })) }, authConfig());
             setData(result);
             setFormsBase(formsKey(result.forms));
-            notifications.show({ title: '전자결재 양식 저장 완료', message: '양식 · 결재선을 저장했습니다.', color: 'teal' });
+            notifications.show({ title: '전자결재 양식을 저장했습니다', message: '양식 사용 여부와 결재선이 적용되었습니다.', color: 'teal' });
           } catch (error) {
-            notifications.show({ title: '전자결재 양식 저장 실패', message: errorText(error), color: 'red', autoClose: 9000 });
+            notifications.show({ title: '전자결재 양식을 저장하지 못했습니다', message: errorText(error), color: 'red', autoClose: 9000 });
           }
         }
       } finally { setSaving(false); }
@@ -410,9 +417,9 @@ export default function EApprovalForm({ screen = 'approval' }) {
         : { year, leaves: data.users.map((u) => ({ email: u.email, granted: u.granted ?? '' })) };
       const { data: result } = await axios.put('/api/eapproval/admin', body, authConfig());
       setData(result);
-      notifications.show({ title: '저장 완료', message: tab === 'times' ? '휴가 시간대를 저장했습니다.' : `${year}년 연차를 저장했습니다.`, color: 'teal' });
+      notifications.show({ title: '저장했습니다', message: tab === 'times' ? '휴가 시간대를 저장했습니다.' : `${year}년 연차를 저장했습니다.`, color: 'teal' });
     } catch (error) {
-      notifications.show({ title: '저장할 수 없습니다', message: errorText(error), color: 'red' });
+      notifications.show({ title: '저장하지 못했습니다', message: errorText(error), color: 'red' });
     } finally { setSaving(false); }
   }, [canControl, canForm, data, formsDirty, saving, tab, year]);
   const saveRef = useRef(save);
@@ -472,7 +479,7 @@ export default function EApprovalForm({ screen = 'approval' }) {
         <Paper className={`${sharedClasses.panel} ${own.sheet}`} withBorder>
           {/* 전자결재 문서(양식·결재선 권한) / 통제 승인요청(승인 통제 권한) — 권한 있는 쪽만 */}
           {canForm && canControl && <div className={own.seg} role="radiogroup" aria-label="진행 문서 구분" style={{ alignSelf: 'flex-start' }}>
-            {[['doc', '전자결재'], ['control', '통제 승인']].map(([key, label]) => <button key={key} type="button" role="radio" aria-checked={pendingKind === key}
+            {[['doc', '전자결재'], ['control', '승인통제']].map(([key, label]) => <button key={key} type="button" role="radio" aria-checked={pendingKind === key}
               className={pendingKind === key ? own.segOn : ''} onClick={() => setPendingKind(key)}>{label}</button>)}
           </div>}
           <PendingTab key={pendingKind} kind={canForm && canControl ? pendingKind : (canForm ? 'doc' : 'control')} reloadKey={pendingKey} />
@@ -493,7 +500,7 @@ const FormsSection = memo(function FormsSection({ forms, users, setData, dirty =
   const userOptions = (exclude) => users.filter((u) => !exclude.includes(u.email))
     .map((u) => ({ value: u.email, label: `${u.username}${u.team ? ` · ${u.team}` : ''}${u.position ? ` ${u.position}` : ''}` }));
   return <section className={own.block}>
-    <div className={own.blockHead}><h3>전자결재 양식</h3><span>양식별 사용 여부 · 결재선 — 양식 추가 · 입력칸 수정은 결재 › 양식관리</span>
+    <div className={own.blockHead}><h3>전자결재 양식</h3><span>양식별 사용 여부와 결재선을 설정합니다. 양식 추가와 입력칸 수정은 결재 › 양식관리에서 할 수 있습니다.</span>
       {dirty && <span style={{ color: '#e0434b', fontWeight: 700 }}>변경됨</span>}</div>
     <div className={ea.gridScroll}><GridTable columns={FORM_COLUMNS} className={own.ruleTable}>
         {forms.map((form) => <tr key={form.formcode}>
@@ -506,16 +513,16 @@ const FormsSection = memo(function FormsSection({ forms, users, setData, dirty =
               {form.line.map((email, index) => <span key={email} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 {index > 0 && <span className={ea.lineArrow}>→</span>}
                 <span className={ea.lineChip}><em>{index + 1}차</em>{nameOf(email)?.username || email}
-                  <button type="button" aria-label="결재자 빼기" onClick={() => setForm(form.formcode, { line: form.line.filter((e) => e !== email) })}>×</button>
+                  <button type="button" aria-label="결재자 제외" onClick={() => setForm(form.formcode, { line: form.line.filter((e) => e !== email) })}>×</button>
                 </span>
               </span>)}
-              <Select className={ea.addSelect} size="xs" placeholder={form.line.length ? '+ 결재자 추가' : '+ 1차 결재자'} searchable value={null}
+              <Select className={ea.addSelect} size="xs" placeholder={form.line.length ? '+ 다음 결재자' : '+ 1차 결재자'} searchable value={null}
                 data={userOptions(form.line)} onChange={(value) => { if (value) setForm(form.formcode, { line: [...form.line, value] }); }} />
             </div>
           </td>
         </tr>)}
     </GridTable></div>
-    <div className={own.blockHead}><span>신청하면 이 결재선이 문서에 그대로 복사되어 1차부터 차례로 결재됩니다. 양식관리에서 새로 추가한 양식은 결재선을 정하고 사용을 켠 뒤 저장하면 새 문서 작성에 나옵니다. 저장은 위 [저장]</span></div>
+    <div className={own.blockHead}><span>신청 시점의 결재선이 문서에 적용되며 1차부터 순서대로 결재합니다. 새로 추가한 양식은 결재선을 지정하고 사용을 켠 뒤 저장하면 새 문서 작성에 표시됩니다. 변경 사항은 상단 [저장] 버튼으로 저장합니다.</span></div>
   </section>;
 });
 
@@ -554,7 +561,7 @@ const TimesSection = memo(function TimesSection({ leaveTimes, setData }) {
         </div>;
       })}
     </div>
-    <div className={own.blockHead}><span>저장은 위 [저장]</span></div>
+    <div className={own.blockHead}><span>변경 사항은 상단 [저장] 버튼으로 저장합니다.</span></div>
   </section>;
 });
 
@@ -581,6 +588,6 @@ const LeaveSection = memo(function LeaveSection({ users, year, setYear, setData 
           </tr>)}
       </GridTable>
     </div>
-    <div className={own.blockHead}><span>사용 · 결재중은 휴가신청서(연차 · 반차)로 자동 계산됩니다. 저장은 위 [저장]</span></div>
+    <div className={own.blockHead}><span>사용 · 결재중은 휴가신청서(연차 · 반차)로 자동 계산됩니다. 변경 사항은 상단 [저장] 버튼으로 저장합니다.</span></div>
   </section>;
 });

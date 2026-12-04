@@ -10,6 +10,7 @@
 import re
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from validation_messages import josa
 
 try:   # HTML 서식 정리 라이브러리 — 없어도 서버는 뜨고, HTML 서식 저장만 막는다 (pip install -r requirements.txt)
     import nh3
@@ -164,7 +165,7 @@ def _number(value, label: str, money: bool) -> str:
     if not number.is_finite() or abs(number) >= Decimal("1e15"):
         raise ValueError(f"{label} 값을 확인해 주세요.")
     if money and number < 0:
-        raise ValueError(f"{label}은(는) 0 이상으로 입력해 주세요.")
+        raise ValueError(f"{josa(label, '은는')} 0 이상으로 입력해 주세요.")
     if money or number == number.to_integral_value():
         return str(number.quantize(Decimal(1)))   # 금액은 원 단위 (100 → '100', 지수 표기 없이)
     return format(number.normalize(), "f")
@@ -206,7 +207,7 @@ def _table_rows(field: dict, raw, strict: bool) -> list:
                 clean[column["key"]] = str(product.quantize(Decimal(1), rounding=ROUND_HALF_UP))
         out.append(clean)
     if len(out) > MAX_ROWS:
-        raise ValueError(f"{field['label']}은(는) {MAX_ROWS}줄까지 입력할 수 있습니다.")
+        raise ValueError(f"{josa(field['label'], '은는')} {MAX_ROWS}줄까지 입력할 수 있습니다.")
     return out
 
 
@@ -229,7 +230,7 @@ def normalize_values(fields: list, values: dict, strict: bool) -> dict:
             start, end = str(raw.get("from") or "").strip(), str(raw.get("to") or "").strip()
             if not start and not end:
                 if strict and field.get("required"):
-                    raise ValueError(f"{label}을(를) 입력해 주세요.")
+                    raise ValueError(f"{josa(label, '을를')} 입력해 주세요.")
                 continue
             if not start or not end:
                 if strict:
@@ -243,7 +244,7 @@ def normalize_values(fields: list, values: dict, strict: bool) -> dict:
         text = str(raw if raw is not None else "").strip()
         if not text:
             if strict and field.get("required"):
-                raise ValueError(f"{label}을(를) 입력해 주세요.")
+                raise ValueError(f"{josa(label, '을를')} 입력해 주세요.")
             continue
         if kind == "text":
             out[key] = text[:200]

@@ -91,7 +91,7 @@ const parseCreditLimit = (value) => {
   if (!Number.isFinite(amount) || amount < 0 || amount > CREDIT_LIMIT_MAX) return undefined;
   return amount === 0 ? null : Math.round(amount);
 };
-const CREDIT_LIMIT_HELP = "공급가 기준 · 비우면 한도 없음 (결재·통제 설정 › 결재 · 통제 › 승인 통제 › 여신 통제)";
+const CREDIT_LIMIT_HELP = "부가세 포함 · 비우면 한도 없음 (결재·통제 설정 › 결재 · 통제 › 승인 통제 › 여신 통제)";
 
 const displayUseyn = (value) => (value === "N" || value === "미사용" || value === "사용중지" ? "사용중지" : "사용중");
 
@@ -212,7 +212,7 @@ const CUSTOMER_EXCEL_COLUMNS = [
   { key: "manager", header: "업체 담당자", width: 12, aliases: ["manager", "업체담당자", "담당자"], guide: "20자 이내" },
   { key: "openingreceivable", header: "기초 미수금", width: 14, aliases: ["openingreceivable", "기초미수금"], guide: "0 이상 숫자 (관리자만 반영, 그 외 계정은 0으로 등록)" },
   { key: "openingpayable", header: "기초 미지급금", width: 14, aliases: ["openingpayable", "기초미지급금"], guide: "0 이상 숫자 (관리자만 반영, 그 외 계정은 0으로 등록)" },
-  { key: "creditlimit", header: "여신한도", width: 14, aliases: ["creditlimit", "여신 한도"], guide: "공급가 기준 원 단위, 비우면 한도 없음 (관리자만 반영)" },
+  { key: "creditlimit", header: "여신한도", width: 14, aliases: ["creditlimit", "여신 한도"], guide: "부가세 포함 원 단위, 비우면 한도 없음 (관리자만 반영)" },
   { key: "remark", header: "비고", width: 24, aliases: ["remark"] },
 ];
 const excelHeaderKey = (value) => String(value ?? "").replace(/\s+/g, "").toLowerCase();
