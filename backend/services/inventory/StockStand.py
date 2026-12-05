@@ -176,8 +176,8 @@ def list_stand_items(
                s.myrtle, s.thickness, s.width, s.length, s.qty, s.qtyunit, s.weight,
                s.warehousecode, s.warehousecodename, s.unit, s.unitprice,
                s.supplyamt, s.vat, s.unitamt, s.description, s.created_at, s.updated_at,
-               {current_stock_module.user_name_sql('s.created_by')} AS created_by,
-               {current_stock_module.user_name_sql('s.updated_by')} AS updated_by,
+               {current_stock_module.user_name_sql('s.created_by', 's.companyid')} AS created_by,
+               {current_stock_module.user_name_sql('s.updated_by', 's.companyid')} AS updated_by,
                (
                    EXISTS (
                        SELECT 1 FROM Inbound01t h
@@ -420,6 +420,16 @@ def save_stand_items(companyid: str, companyname: str, standdate: date, items: l
                 raise ValueError("기초재고 입력을 확인해 주세요. " + " / ".join(errors[:5]))
 
             price_bases = price_unit_module.load(cursor, companyid)
+            # 계산 기준(길이 · 수량 · 중량)의 값이 비면 금액이 빈칸으로 저장되던 것을 막는다 (공급가를 직접 넣은 줄은 그대로)
+            for index, item in enumerate(items, start=1):
+                # 직접 넣은 공급가가 0이면 건너뛰지 않는다 → 매입 · 매출등록과 같은 기준 (12/05 검토 ③)
+                if item.get("supplyamt_manual") and Decimal(str(item.get("supplyamt") or 0)) != 0:
+                    continue
+                field = price_unit_module.missing_base_field(
+                    price_unit_module.basis_of(price_bases, item.get("unit", "")),
+                    item.get("weight"), item.get("qty"), item.get("length"), item.get("unitprice"))
+                if field:
+                    raise ValueError(price_unit_module.missing_base_message(f"{index}행", field))
             cursor.execute("SELECT COALESCE(MAX(lineno), 0) FROM StandStock01t WHERE companyid = %s", (companyid,))
             next_lineno = cursor.fetchone()[0] + 1
             values = []
@@ -543,6 +553,13 @@ def update_stand_prices(companyid: str, items: list[dict], actor: str | None = N
         else:
             active_price_units = {}
         price_bases = price_unit_module.load(cursor, companyid)
+        for item in items:
+            qty, length, weight = stock_values[item["lineno"]]
+            field = price_unit_module.missing_base_field(
+                price_unit_module.basis_of(price_bases, item["unit"]), weight, qty, length, item["unitprice"])
+            if field:
+                raise ValueError(price_unit_module.missing_base_message(
+                    f"순번 {item['lineno']}", field, stock_word="기초재고"))
 
         cursor.executemany(
             """UPDATE StandStock01t

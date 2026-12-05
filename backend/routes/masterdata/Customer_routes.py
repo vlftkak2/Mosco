@@ -115,7 +115,7 @@ def update_customer(
     result = customer_module.CustomerModify(
         data,
         actor=user.get("email"),
-        update_opening_balances=True,   # 기초잔액 · 여신한도도 거래처등록 권한으로 수정 (막으려면 결재·통제 설정 › 결재 · 통제 › 승인 통제 › 거래처 수정 승인)
+        update_opening_balances=True,   # 기초잔액 · 여신한도도 거래처등록 권한으로 수정 (막으려면 결재설정 › 결재 · 통제 › 승인 통제 › 거래처 수정 승인)
     )
     
     # 실패: 사유를 그대로 보여 준다 (401 은 로그인 만료로 오해되므로 400)

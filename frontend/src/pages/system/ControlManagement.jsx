@@ -1,9 +1,9 @@
 // 승인 통제 화면 조각 (통제 설정 · 요청 목록/상세) — backend/services/control/Approval.py
 // 담당자가 거래처 · 매입 · 매출 · 수금/지급을 등록 · 수정 · 삭제하면 승인요청으로 보관되고, 승인자가 승인해야 반영된다.
-//  통제 설정(SettingsTab): 결재 › 결재·통제 설정 › [결재 · 통제] 탭 위쪽 승인 통제 (메뉴권한 '승인 통제') — 대상 × 등록 · 수정 · 삭제 켜기 + 금액 조건,
+//  통제 설정(SettingsTab): 결재 › 결재설정 › [결재 · 통제] 탭 위쪽 승인 통제 (메뉴권한 '승인 통제') — 대상 × 등록 · 수정 · 삭제 켜기 + 금액 조건,
 //    여신 통제, 대상별 결재선(1차 → 2차 …). 저장은 위 리본
-//  요청 상세(RequestDetail)는 결재 메뉴의 결재함 · 내 결재현황 한 목록에서 쓴다 (pages/eapproval/EApproval.jsx)
-//   결재함: 내 차례인 요청 승인 / 반려(사유) · 내 결재현황: 내가 요청한 건의 결과, 진행 중 건 회수
+//  요청 상세(RequestDetail)는 결재 메뉴의 결재함 · 보낸문서함 한 목록에서 쓴다 (pages/eapproval/EApproval.jsx)
+//   결재함: 내 차례인 요청 승인 / 반려(사유) · 보낸문서함: 내가 요청한 건의 결과, 진행 중 건 회수
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import axios from 'axios';
 import { Group, Loader, NumberInput, Paper, Popover, Select, Switch, TextInput, Textarea } from '@mantine/core';
@@ -203,7 +203,7 @@ function RequestDetail({ preview }) {
   const requestno = preview?.requestno;
   const [item, setItem] = useState(null);
   const [busy, setBusy] = useState(false);
-  // 결재자 변경 · 관리자 반려는 여기 두지 않는다 — 결재·통제 설정 › 진행 문서 › [통제 승인]에서만 (결재함 · 내 결재현황은 결재 · 회수만)
+  // 결재자 변경 · 관리자 반려는 여기 두지 않는다 — 결재설정 › 진행 문서 › [통제 승인]에서만 (결재함 · 보낸문서함은 결재 · 회수만)
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState('');
   const [comment, setComment] = useState('');          // 승인 의견 (선택)
@@ -279,7 +279,7 @@ function RequestDetail({ preview }) {
   // 안내 띠는 예외 상황만 (승인 실패 · 결재 멈춤 · 반려 사유). 요청 종류(삭제 · 여신 초과)는 제목 색 · 여신 카드로 이미 보인다
   const alerts = [
     head.status === 'PENDING' && head.last_error && { tone: 'danger', label: '승인 실패', text: head.last_error },
-    head.status === 'PENDING' && head.stalled && { tone: 'danger', label: '결재 멈춤', text: '현재 결재자의 계정이 사용중지 상태입니다. 승인 통제 관리자가 결재·통제 설정 › 진행 문서에서 결재자를 변경하면 진행됩니다.' },
+    head.status === 'PENDING' && head.stalled && { tone: 'danger', label: '결재 멈춤', text: '현재 결재자의 계정이 사용중지 상태입니다. 승인 통제 관리자가 결재설정 › 진행 문서에서 결재자를 변경하면 진행됩니다.' },
     head.reject_reason && { tone: 'muted', label: '반려 사유', text: head.reject_reason },
   ].filter(Boolean);
   return <div key={shown.requestno} className={`${own.detail} ${own.detailFade} ${view ? '' : own.detailSwitching}`}>
@@ -433,8 +433,8 @@ const settingsBody = (settings) => ({
   credit_on: Boolean(settings.credit?.on),
 });
 
-// onDirty(bool): 마지막으로 읽거나 저장한 뒤 바뀌었는지 (결재·통제 설정 화면이 바뀐 구역만 저장하려고 씀)
-// bare: 테두리 판 없이 구역만 (결재·통제 설정이 전자결재 양식 구역과 한 판에 올린다)
+// onDirty(bool): 마지막으로 읽거나 저장한 뒤 바뀌었는지 (결재설정 화면이 바뀐 구역만 저장하려고 씀)
+// bare: 테두리 판 없이 구역만 (결재설정이 전자결재 양식 구역과 한 판에 올린다)
 function SettingsTab({ reloadKey, saveRef, onDirty, bare = false }) {
   const [settings, setSettings] = useState(null);
   const [savedKey, setSavedKey] = useState('');
@@ -549,14 +549,14 @@ function SettingsTab({ reloadKey, saveRef, onDirty, bare = false }) {
   return bare ? content : <Paper className={`${sharedClasses.panel} ${own.sheet}`} withBorder>{content}</Paper>;
 }
 
-// 통제 요청 상세는 결재 메뉴(결재함 · 내 결재현황)의 한 목록에서 쓴다 (pages/eapproval/EApproval.jsx)
+// 통제 요청 상세는 결재 메뉴(결재함 · 보낸문서함)의 한 목록에서 쓴다 (pages/eapproval/EApproval.jsx)
 export { RequestDetail as ControlRequestDetail };
 
-// 통제 요약 (통제 사용 여부 · 승인자 · 관리 권한 · 대기 건수): 헤더 알림 · 결재함 · 내 결재현황이 같은 값을 나눠 쓴다
+// 통제 요약 (통제 사용 여부 · 승인자 · 관리 권한 · 대기 건수): 헤더 알림 · 결재함 · 보낸문서함이 같은 값을 나눠 쓴다
 export const CONTROL_SUMMARY_CACHE_KEY = CONTROL_SUMMARY_KEY;
 export const loadControlSummary = () => loadMaster(CONTROL_SUMMARY_KEY, async () => (await axios.get('/api/control/summary', authConfig())).data);
 export const peekControlSummary = () => peekMaster(CONTROL_SUMMARY_KEY) || null;
 
-// 통제 설정(대상 · 금액 조건 · 여신 · 결재선)은 결재 › 결재·통제 설정 › [결재 · 통제] 탭 위쪽 승인 통제 구역에서 쓴다 (pages/eapproval/EApprovalForm.jsx).
+// 통제 설정(대상 · 금액 조건 · 여신 · 결재선)은 결재 › 결재설정 › [결재 · 통제] 탭 위쪽 승인 통제 구역에서 쓴다 (pages/eapproval/EApprovalForm.jsx).
 //  메뉴 하나에서 전자결재 결재선과 통제 결재선을 같이 관리하기 위해 옮겼다. 권한은 그대로 '통제관리'(CONTROL_MANAGEMENT).
 export { SettingsTab as ControlSettingsTab };

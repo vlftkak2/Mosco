@@ -1,5 +1,5 @@
-"""전자결재 전체 시나리오 (T05 전용 회사): 결재 카테고리의 모든 메뉴 — 새 문서 작성 · 임시저장함 · 내 결재현황 · 결재함 ·
-양식관리 · 결재·통제 설정(결재 · 통제 탭의 전자결재 양식, 진행 문서) — 추가 · 수정 · 삭제 · 권한 · 결재 흐름.
+"""전자결재 전체 시나리오 (T05 전용 회사): 결재 카테고리의 모든 메뉴 — 문서작성 · 임시저장함 · 보낸문서함 · 결재함 ·
+양식관리 · 결재설정(결재 · 통제 탭의 전자결재 양식, 진행 문서) — 추가 · 수정 · 삭제 · 권한 · 결재 흐름.
 (승인 통제 쪽은 test_71 · test_72)
 
 역할
@@ -41,7 +41,7 @@ def t05():
         cursor.execute("SELECT menuid FROM menucatalog01t WHERE access_scope = 'COMPANY' AND assignable AND useyn = 'Y'")
         all_menus = [r[0] for r in cursor.fetchall()]
         # 결재 문서 화면 권한 전부 (0028 부터 화면마다) · 결재 관리 화면 권한 전부
-        docs = ["HOME", "EAPPROVAL", "EAPPROVAL_DRAFTS", "EAPPROVAL_MINE", "EAPPROVAL_INBOX", "EAPPROVAL_LEAVE"]
+        docs = ["HOME", "EAPPROVAL", "EAPPROVAL_DRAFTS", "EAPPROVAL_MINE", "EAPPROVAL_INBOX", "EAPPROVAL_DONE", "EAPPROVAL_LEAVE"]
         users = ((ADMIN, "SUBMASTER", all_menus), (W1, "USER", docs), (W2, "USER", docs), (A1, "USER", docs), (A2, "USER", docs),
                  (FM, "USER", ["HOME", "EAPPROVAL_FORM", "EAPPROVAL_FORM_MANAGE", "EAPPROVAL_LEAVE_SETTING"]), (NOE, "USER", ["HOME"]))
         for index, (email, authority, menus) in enumerate(users):
@@ -109,7 +109,7 @@ def set_active(email, on):
     security.invalidate_user_access_cache(C, email)
 
 
-# ── 1) 권한 · 결재·통제 설정(전자결재 양식) 저장 검증 ───────────────────────
+# ── 1) 권한 · 결재설정(전자결재 양식) 저장 검증 ───────────────────────
 def test_01_permissions_and_line_settings(api):
     # 설정 화면: 양식·결재선 권한만 (전자결재만 있는 직원 · 권한 없는 직원 X)
     for user in (W1, A1, NOE):
@@ -599,3 +599,18 @@ def test_15_bell_rejected_docs(api):
     assert passed in [d["docno"] for d in s2["approved_items"]] and s2["my_rejected"] == s["my_rejected"]
     assert waiting not in [d["docno"] for d in s2["approved_items"] + s2["rejected_items"] + s2["items"]]
     act(api, W2, waiting, "withdraw")
+
+
+# ── 16) 결재자 변경: 이미 승인한 사람을 다른 단계에 넣어 혼자 두 번 승인 X (12/05 재검증 C-1, 승인 통제 C7 과 같은 규칙) ──
+def test_16_cannot_reassign_to_who_already_approved(api):
+    lines(api, REPORT=[A1, A2])
+    no = submit(api, W1, content=report("두 번 승인 막기"))["docno"]
+    act(api, A1, no, "approve")
+    response = api.post(f"{BASE}/admin/docs/{no}/approver", FM, json={"step": 2, "approver": A1})
+    assert response.status_code == 400 and "이미 승인해" in response.json()["detail"], response.text
+    assert steps(no) == [(1, A1, "APPROVED"), (2, A2, "WAIT")] and doc(no)["status"] == "PENDING"
+    act(api, A1, no, "approve", expect=403)   # A1 은 2차 결재를 할 수 없다
+    # 승인하지 않은 다른 직원으로는 바꿀 수 있다
+    ok(api.post(f"{BASE}/admin/docs/{no}/approver", FM, json={"step": 2, "approver": W2}))
+    act(api, W2, no, "approve")
+    assert doc(no)["status"] == "APPROVED"

@@ -234,7 +234,7 @@ button.lineMiniBad:hover { text-decoration-color: var(--dk-tx-e0434b, #e0434b); 
 .pendingBar :global(.mantine-Input-input) { height: 32px; min-height: 32px; border-color: var(--dk-ln-d4d8de, #d4d8de); border-radius: 4px; font-size: 13px; }
 .pendingBar :global(.mantine-Input-input:focus) { border-color: #e0434b; box-shadow: 0 0 0 2px #e0434b26; }
 .pendingBar :global(.mantine-Input-input::placeholder) { color: var(--dk-tx-9aa3af, #9aa3af); font-size: 12.5px; }
-/* 내 휴가현황: 왼쪽 연도 목록 | 오른쪽 요약 + 내역 (높이 고정, 목록만 스크롤) */
+/* 나의 휴가: 왼쪽 연도 목록 | 오른쪽 요약 + 내역 (높이 고정, 목록만 스크롤) */
 .lsLayout { display: grid; min-height: 0; flex: 1 1 0; grid-template-columns: 260px minmax(0, 1fr); gap: 12px; }
 .lsYears.lsYears, .lsMain.lsMain { display: flex !important; min-height: 0; flex-direction: column; overflow: hidden; border: 1px solid var(--dk-ln-e3e7ec, #e3e7ec); border-radius: 8px; background: var(--dk-bg-ffffff, #fff); box-shadow: none; }
 .lsPanelHead { flex: none; padding: 14px 16px 10px; color: var(--dk-tx-6b7280, #6b7280); font-size: 12px; font-weight: 800; letter-spacing: .3px; }
@@ -297,7 +297,7 @@ button.lineMiniBad:hover { text-decoration-color: var(--dk-tx-e0434b, #e0434b); 
 .lsListCount { color: var(--dk-tx-9aa3af, #9aa3af); font-size: 12.5px; font-weight: 700; }
 .lsTableArea { margin-bottom: 20px !important; }
 
-/* 새 문서 작성: 양식 카드 고르기 (간결 디자인: 얇은 선 · 빨강 강조 · 아이콘 없음) */
+/* 문서작성: 양식 카드 고르기 (간결 디자인: 얇은 선 · 빨강 강조 · 아이콘 없음) */
 .pickPanel.pickPanel { flex: 1 1 0; padding: 22px 26px; }
 .pickHead h2 { margin: 0; color: var(--dk-tx-111827, #111827); font-size: 18px; font-weight: 700; letter-spacing: -.4px; }
 .pickHead p { margin: 4px 0 0; color: var(--dk-tx-6b7280, #6b7280); font-size: 12.5px; }

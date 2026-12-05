@@ -65,6 +65,7 @@ const USER_COLUMNS = [
   { key: 'usercode', label: '사용자 코드', width: 90 },
   { key: 'username', label: '사용자명', width: 120 },
   { key: 'email', label: '이메일', width: 220 },
+  { key: 'home_companyname', label: '로그인 고객사', width: 130 },
   { key: 'authority', label: '권한', width: 110 },
   { key: 'useyn', label: '사용여부', width: 90 },
   { key: 'createdat', label: '등록일자', width: 140 },
@@ -133,7 +134,8 @@ export default function User() {
   const canSubmasterEditSelected = isSubmaster
     && Boolean(selectedEmail)
     && ['USER', 'SUBMASTER'].includes(String(draft.authority || '').toUpperCase());
-  const readOnlyExisting = isSubmaster && !isNew && !canSubmasterEditSelected;
+  // 조회 전용: 고객사 관리자가 고칠 수 없는 계정(플랫폼 관리자 등)을 골랐을 때만. 아무것도 안 골랐으면 빈 칸 입력 → 신규 등록
+  const readOnlyExisting = isSubmaster && !isNew && Boolean(selectedEmail) && !canSubmasterEditSelected;
   const selectedAccount = users.find((item) => item.email === selectedEmail) || null;
   const canSubmasterDeleteSelected = isSubmaster
     && ['USER', 'SUBMASTER'].includes(selectedAccount?.authority)
@@ -220,19 +222,20 @@ export default function User() {
     void loadUsers(companyid);
   }, [companyid, loadUsers]);
 
+  const createBlockedMessage = accountCompany?.company_status !== 'ACTIVE'
+    ? '이용 중인 고객사에만 계정을 등록할 수 있습니다.'
+    : '허용된 계정 수를 모두 사용 중입니다.';
+  const explainCannotCreate = useCallback(() => {
+    notifications.show({ title: '계정 등록 불가', message: createBlockedMessage, color: 'orange' });
+  }, [createBlockedMessage]);
+
   const handleAdd = useCallback(() => {
     if (!companyid) {
       notifications.show({ title: '고객사를 선택해 주세요', message: '계정을 등록할 고객사를 먼저 선택해 주세요.', color: 'orange' });
       return;
     }
     if (!canCreateUser) {
-      notifications.show({
-        title: '계정 등록 불가',
-        message: accountCompany?.company_status !== 'ACTIVE'
-          ? '이용 중인 고객사에만 계정을 등록할 수 있습니다.'
-          : '허용된 계정 수를 모두 사용 중입니다.',
-        color: 'orange',
-      });
+      explainCannotCreate();
       return;
     }
     selectedEmailRef.current = '';
@@ -240,7 +243,7 @@ export default function User() {
     setSelectedEmail('');
     setDraft({ ...emptyUser(), companyid });
     setIsNew(true);
-  }, [accountCompany?.company_status, canCreateUser, companyid]);
+  }, [canCreateUser, companyid, explainCannotCreate]);
 
   const handleSelectUser = useCallback((user) => {
     if (isSubmaster && user.authority === 'MASTER') return;
@@ -251,9 +254,14 @@ export default function User() {
     setIsNew(false);
   }, [isSubmaster]);
 
+  // 아무 계정도 고르지 않은 빈 칸에 바로 입력하면 신규 등록으로 본다 (리본 [추가]를 누르지 않아도 저장할 수 있게)
   const updateDraft = useCallback((field, value) => {
+    if (!isNewRef.current && !selectedEmailRef.current && companyid && canCreateUser) {
+      isNewRef.current = true;
+      setIsNew(true);
+    }
     setDraft((current) => ({ ...current, [field]: value }));
-  }, []);
+  }, [canCreateUser, companyid]);
 
   const generateTemporaryPassword = useCallback(() => {
     const bytes = new Uint8Array(12);
@@ -278,7 +286,8 @@ export default function User() {
     const username = String(draft.username ?? '').trim();
     const email = String(draft.email ?? '').trim();
     const password = String(draft.password ?? '');
-    if (!companyid || !username || !email || (isNew && !password)) {
+    // 법인 그룹이 있는 고객사: 같은 그룹 다른 고객사 계정의 이메일이면 비밀번호 없이 사업장 계정으로 추가된다 (서버가 판단)
+    if (!companyid || !username || !email || (isNew && !password && !companyInfo?.company_group)) {
       notifications.show({ title: '필수값 확인', message: '고객사, 사용자명, 이메일과 신규 계정 비밀번호를 입력해 주세요.', color: 'red' });
       return;
     }
@@ -348,7 +357,7 @@ export default function User() {
       saveInProgressRef.current = false;
       setSaving(false);
     }
-  }, [canCreateUser, companyid, currentEmail, draft, isNew, isSubmaster, loadCompanies, loadUsers, navigate, readOnlyExisting, selectedEmail]);
+  }, [canCreateUser, companyid, currentEmail, draft, companyInfo, isNew, isSubmaster, loadCompanies, loadUsers, navigate, readOnlyExisting, selectedEmail]);
 
   const handleDelete = useCallback(() => {
     if (!companyid || !selectedEmail || isNew) return;
@@ -391,7 +400,10 @@ export default function User() {
   useErpPageRibbon({
     onSearch: () => loadUsers(companyid),
     onAdd: handleAdd,
-    onSave: saving || (!isNew && !selectedEmail) || (isSubmaster && !isNew && readOnlyExisting) ? undefined : handleSave,
+    // 아무 계정도 고르지 않았는데 입력한 내용이 있으면(등록할 수 없는 고객사) 저장을 누를 때 이유를 알려 준다
+    onSave: saving || (isSubmaster && !isNew && readOnlyExisting) ? undefined
+      : !isNew && !selectedEmail ? (draft.email || draft.username ? explainCannotCreate : undefined)
+        : handleSave,
     onDelete: !isNew && selectedEmail && !deleting && (isPlatformMaster || canSubmasterDeleteSelected) ? handleDelete : undefined,
     showExcel: false,
     useSaveColor: false,
@@ -488,12 +500,13 @@ export default function User() {
                   <Table.Th className={pickerClasses.resizableHead}>사용자 코드<ColumnResizeHandle column={USER_COLUMNS[0]} columns={userCols} /></Table.Th>
                   <Table.Th className={pickerClasses.resizableHead}>사용자명<ColumnResizeHandle column={USER_COLUMNS[1]} columns={userCols} /></Table.Th>
                   <Table.Th className={pickerClasses.resizableHead}>이메일<ColumnResizeHandle column={USER_COLUMNS[2]} columns={userCols} /></Table.Th>
-                  <Table.Th className={pickerClasses.resizableHead}>권한<ColumnResizeHandle column={USER_COLUMNS[3]} columns={userCols} /></Table.Th>
-                  <Table.Th className={pickerClasses.resizableHead}>사용여부<ColumnResizeHandle column={USER_COLUMNS[4]} columns={userCols} /></Table.Th>
-                  <Table.Th className={pickerClasses.resizableHead}>등록일자<ColumnResizeHandle column={USER_COLUMNS[5]} columns={userCols} /></Table.Th>
-                  <Table.Th className={pickerClasses.resizableHead}>등록자<ColumnResizeHandle column={USER_COLUMNS[6]} columns={userCols} /></Table.Th>
-                  <Table.Th className={pickerClasses.resizableHead}>수정일자<ColumnResizeHandle column={USER_COLUMNS[7]} columns={userCols} /></Table.Th>
-                  <Table.Th className={pickerClasses.resizableHead}>수정자<ColumnResizeHandle column={USER_COLUMNS[8]} columns={userCols} /></Table.Th>
+                  <Table.Th className={pickerClasses.resizableHead}>로그인 고객사<ColumnResizeHandle column={USER_COLUMNS[3]} columns={userCols} /></Table.Th>
+                  <Table.Th className={pickerClasses.resizableHead}>권한<ColumnResizeHandle column={USER_COLUMNS[4]} columns={userCols} /></Table.Th>
+                  <Table.Th className={pickerClasses.resizableHead}>사용여부<ColumnResizeHandle column={USER_COLUMNS[5]} columns={userCols} /></Table.Th>
+                  <Table.Th className={pickerClasses.resizableHead}>등록일자<ColumnResizeHandle column={USER_COLUMNS[6]} columns={userCols} /></Table.Th>
+                  <Table.Th className={pickerClasses.resizableHead}>등록자<ColumnResizeHandle column={USER_COLUMNS[7]} columns={userCols} /></Table.Th>
+                  <Table.Th className={pickerClasses.resizableHead}>수정일자<ColumnResizeHandle column={USER_COLUMNS[8]} columns={userCols} /></Table.Th>
+                  <Table.Th className={pickerClasses.resizableHead}>수정자<ColumnResizeHandle column={USER_COLUMNS[9]} columns={userCols} /></Table.Th>
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>
@@ -504,14 +517,17 @@ export default function User() {
                     onClick={() => handleSelectUser(user)}
                   >
                     <Table.Td title={user.usercode || ''}>{user.usercode || ''}</Table.Td>
-                    <Table.Td className={classes.nameCell} title={user.username}>{user.username}</Table.Td>
+                    <Table.Td className={classes.nameCell} title={user.home_companyid ? `사업장 계정 · 로그인 계정: ${user.home_companyname || user.home_companyid}` : user.username}>
+                      {user.username}
+                    </Table.Td>
                     <Table.Td title={user.email}>{user.email}</Table.Td>
+                    <Table.Td title={user.home_companyid ? `${user.home_companyname || ''} (${user.home_companyid})` : ''}>{user.home_companyid ? (user.home_companyname || user.home_companyid) : '-'}</Table.Td>
                     <Table.Td>
                       <Badge size="sm" variant="light" radius="sm" color={AUTHORITY_COLORS[user.authority] || 'gray'}>
                         {AUTHORITY_LABELS[user.authority] || user.authority || AUTHORITY_LABELS.USER}
                       </Badge>
                     </Table.Td>
-                    <Table.Td>
+                    <Table.Td style={{ textAlign: 'center' }}>
                       <Badge size="sm" variant="light" color={user.useyn === 'Y' ? 'teal' : 'gray'}>
                         {user.useyn === 'Y' ? '사용중' : '사용중지'}
                       </Badge>
@@ -568,7 +584,7 @@ export default function User() {
             <Group gap={8} wrap="nowrap">
               <Text className={classes.sectionTitle} fw={700}>사용자 계정 정보</Text>
               <Badge variant="light" radius="sm" color={isNew ? 'red' : 'gray'}>
-                {isNew ? '신규 등록' : draft.email ? '수정' : '선택 대기'}
+                {isNew ? '신규 등록' : selectedEmail ? '수정' : '선택 대기'}
               </Badge>
             </Group>
             {companyid && (
@@ -621,11 +637,18 @@ export default function User() {
                   {/* 사용자 코드: 회사별 내부 관리 코드 (001, 002, …) — 저장할 때 서버가 부여, 바꿀 수 없음 */}
                   <TextInput label="사용자 코드" value={draft.usercode || ''} placeholder="저장 시 자동 부여" readOnly disabled />
                   <TextInput label="사용자명" withAsterisk value={draft.username} onChange={(event) => updateDraft('username', event.currentTarget.value)} maxLength={20} disabled={readOnlyExisting} />
-                  <TextInput label="이메일" withAsterisk type="email" value={draft.email} onChange={(event) => updateDraft('email', event.currentTarget.value)} maxLength={50} disabled={readOnlyExisting} />
+                  <TextInput label="이메일" withAsterisk type="email" value={draft.email} onChange={(event) => updateDraft('email', event.currentTarget.value)} maxLength={50}
+                    disabled={readOnlyExisting || Boolean(draft.home_companyid)} />
                   <Select
                     label="권한"
                     withAsterisk
-                    data={companyid === '001'
+                    data={draft.home_companyid
+                      ? [   // 사업장 계정: 추가할 때 원래 계정 등급을 복사, 이후 여기서 바꿈 (플랫폼 관리자는 모스코 계정을 추가한 경우만)
+                        ...(draft.home_companyid === '001' && (isPlatformMaster || draft.authority === 'MASTER') ? [{ value: 'MASTER', label: '플랫폼 관리자' }] : []),
+                        { value: 'SUBMASTER', label: '고객사 관리자' },
+                        { value: 'USER', label: '일반 사용자' },
+                      ]
+                      : companyid === '001'
                       ? [
                         ...(isPlatformMaster ? [{ value: 'MASTER', label: '플랫폼 관리자' }] : []),
                         { value: 'USER', label: '일반 사용자' },
@@ -650,7 +673,22 @@ export default function User() {
                 </div>
               </section>
 
-              {(isNew || (draft.email && (isPlatformMaster || (isSubmaster && !readOnlyExisting)))) && (
+              {/* 사업장 계정: 같은 법인 그룹 다른 고객사의 로그인 계정으로 이 고객사에 들어온다. 권한 · 메뉴 · 사용 여부는 여기서 따로 관리 */}
+              {!isNew && draft.home_companyid && (
+                <section className={classes.formSection}>
+                  <div className={classes.formSectionHead}><IconBuilding size={15} />사업장 계정</div>
+                  <Text size="xs" c="dimmed">
+                    {draft.home_companyname || draft.home_companyid}에서 로그인하는 계정입니다. 이메일 · 비밀번호는 {draft.home_companyname || draft.home_companyid}에서, 권한 · 메뉴는 여기서 바꿉니다.
+                  </Text>
+                </section>
+              )}
+              {isNew && companyInfo?.company_group && (
+                <Text size="xs" c="dimmed" px={4}>
+                  같은 법인 그룹 다른 고객사 계정의 이메일을 넣으면 비밀번호 없이 사업장 계정으로 추가되고, 권한 · 메뉴는 원래 계정 것으로 시작합니다.
+                </Text>
+              )}
+
+              {!draft.home_companyid && (isNew || (draft.email && (isPlatformMaster || (isSubmaster && !readOnlyExisting)))) && (
                 <section className={classes.formSection}>
                   <div className={classes.formSectionHead}><IconLock size={15} />비밀번호</div>
                   <div className={classes.formGrid}>
@@ -663,8 +701,8 @@ export default function User() {
                       <PasswordInput
                         style={{ flex: 1 }}
                         label={isNew ? '초기 비밀번호' : '새 비밀번호 / 관리자 재설정'}
-                        withAsterisk={isNew}
-                        description={isNew ? '초기 비밀번호를 입력해 주세요.' : <>변경할 때만 입력 후 저장해 주세요.<br />비워두면 기존 비밀번호를 유지합니다.</>}
+                        withAsterisk={isNew && !companyInfo?.company_group}
+                        description={isNew ? (companyInfo?.company_group ? '새 계정이면 입력해 주세요. 사업장 계정으로 추가할 때는 비워 두세요.' : '초기 비밀번호를 입력해 주세요.') : <>변경할 때만 입력 후 저장해 주세요.<br />비워두면 기존 비밀번호를 유지합니다.</>}
                         value={draft.password}
                         onChange={(event) => updateDraft('password', event.currentTarget.value)}
                         autoComplete="new-password"
@@ -690,7 +728,7 @@ export default function User() {
         onConfirm={() => { setDeactivateWarning(null); void handleSave({ confirmDeactivate: true }); }}
         title="결재자 사용중지" icon={<IconUserOff size={24} stroke={1.8} />}
         target={draft.username ? `${draft.username} (${draft.email})` : ''} confirmLabel="사용중지" cancelLabel="취소"
-        message={<>결재선 변경 필요 (결재 › 결재·통제 설정){(deactivateWarning?.short || deactivateWarning?.items || []).map((line) => <span key={line} style={{ display: 'block', marginTop: 6, textAlign: 'left' }}>· {line}</span>)}</>}
+        message={<>결재선 변경 필요 (결재 › 결재설정){(deactivateWarning?.short || deactivateWarning?.items || []).map((line) => <span key={line} style={{ display: 'block', marginTop: 6, textAlign: 'left' }}>· {line}</span>)}</>}
         note="" />
     </Box>
   );

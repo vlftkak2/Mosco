@@ -95,6 +95,7 @@
 .tableWrap .table tbody tr.emptyRow:hover td { background: var(--dk-bg-ffffff, #fff); cursor: default; }
 .tableWrap .table tbody td.emptyCell { height: auto; padding: 0; border-right: 0; text-align: center; white-space: normal; }
 .nameCell { color: var(--dk-tx-1e2e45, #1e2e45) !important; font-weight: 600; }
+/* 사업장 계정 표시 (다른 고객사 로그인 계정으로 들어오는 계정) */
 
 /* 고객사 계정 사용 현황 */
 .chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border: 1px solid var(--dk-ln-e1e6ee, #e1e6ee); border-radius: 20px; background: var(--dk-bg-f8fafc, #f8fafc); color: var(--dk-tx-64758d, #64758d); font-size: 11px; white-space: nowrap; }

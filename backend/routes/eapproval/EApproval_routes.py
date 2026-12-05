@@ -64,6 +64,11 @@ def my_leave(year: int | None = Query(None, ge=2000, le=2100), user: dict = Depe
     return _call(eapproval_module.my_leave, user, year)
 
 
+@router.get("/leave-ledger")
+def leave_ledger(year: int | None = Query(None, ge=2000, le=2100), user: dict = Depends(security_module.get_current_user)):
+    return _call(eapproval_module.leave_ledger, user, year)
+
+
 @router.get("/docs")
 def list_docs(
     box: str = Query("mine", pattern="^(drafts|mine|todo|done)$"),
@@ -75,7 +80,7 @@ def list_docs(
     return _call(eapproval_module.list_docs, user, box, status, formcode, q, date_from, date_to, page, page_size)
 
 
-# 결재함 · 내 결재현황 한 목록 (결재 문서 + 통제 승인요청) — services/eapproval/ApprovalBox.py
+# 결재함 · 보낸문서함 한 목록 (결재 문서 + 통제 승인요청) — services/eapproval/ApprovalBox.py
 #  category: '' · DOC · DOC:<양식> · CONTROL · CONTROL:<통제 대상>
 @router.get("/box")
 def list_box(

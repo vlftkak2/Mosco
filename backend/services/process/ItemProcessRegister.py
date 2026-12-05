@@ -1,6 +1,7 @@
 from services.control import reservation as reservation_module
 import logging
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from decimal import Decimal, ROUND_HALF_UP
 
 import json
@@ -14,6 +15,7 @@ from services.closing import MonthClose as month_close_module
 from services.inventory.CurrentStock import user_name_sql
 from services.inventory import stock_cost as stock_cost_module
 from pydantic import BaseModel, Field, field_validator, model_validator
+from validation_messages import josa
 
 
 
@@ -148,8 +150,10 @@ def _row_dict(cursor, row):
     return dict(zip((column[0] for column in cursor.description), row))
 
 
-def _next_processno(cursor, companyid: str, processdate: date) -> str:
-    prefix = f"PR{processdate:%Y%m%d}"
+def _next_processno(cursor, companyid: str) -> str:
+    """PR + 등록한 날(KST) + 5자리. 가공일이 아니라 등록일 기준 (매입 · 매출 번호와 같은 방식)."""
+    today = datetime.now(ZoneInfo("Asia/Seoul")).date()
+    prefix = f"PR{today:%Y%m%d}"
     cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"process-no:{companyid}:{prefix}",))
     cursor.execute(
         """SELECT COALESCE(MAX(CAST(SUBSTRING(processno FROM %s) AS INTEGER)), 0)
@@ -384,8 +388,8 @@ def list_documents(
         cursor.execute(
             f"""SELECT h.processno, h.processdate, h.customname, h.warehousecodename, h.manager, h.description,
                        h.createdat, h.updatedat,
-                       {user_name_sql('h.created_by')} AS created_by,
-                       {user_name_sql('h.updated_by')} AS updated_by,
+                       {user_name_sql('h.created_by', 'h.companyid')} AS created_by,
+                       {user_name_sql('h.updated_by', 'h.companyid')} AS updated_by,
                        COALESCE(summary.detail_count, 0) AS detail_count,
                        COALESCE(summary.qty, 0) AS qty,
                        COALESCE(summary.weight, 0) AS weight,
@@ -432,8 +436,8 @@ def get_document(companyid: str, processno: str):
         cursor.execute(
             f"""SELECT processno,processdate,customcode,customname,warehousecode,warehousecodename,
                       manager,subulyn,description,createdat,updatedat,planno,
-                      {user_name_sql('Process01t.created_by')} AS created_by,
-                      {user_name_sql('Process01t.updated_by')} AS updated_by
+                      {user_name_sql('Process01t.created_by', 'Process01t.companyid')} AS created_by,
+                      {user_name_sql('Process01t.updated_by', 'Process01t.companyid')} AS updated_by
                FROM Process01t WHERE companyid=%s AND processno=%s""",
             (companyid, processno),
         )
@@ -459,8 +463,8 @@ def get_document(companyid: str, processno: str):
                         WHERE i.companyid = Process02t.companyid AND i.receiptno = Process02t.processno
                           AND i.lineno = Process02t.lineno
                           AND i.iniotype = CASE WHEN Process02t.linetype = 'SOURCE' THEN 'OUT' ELSE 'IN' END) AS feeamt,
-                      {user_name_sql('Process02t.created_by')} AS created_by,
-                      {user_name_sql('Process02t.updated_by')} AS updated_by
+                      {user_name_sql('Process02t.created_by', 'Process02t.companyid')} AS created_by,
+                      {user_name_sql('Process02t.updated_by', 'Process02t.companyid')} AS updated_by
                FROM Process02t WHERE companyid=%s AND processno=%s ORDER BY lineno""",
             (companyid, processno),
         )
@@ -863,7 +867,7 @@ def _plan_lot_rows(cursor, companyid: str, plan: dict) -> list[dict]:
                        (companyid, *key))
         row = cursor.fetchone()
         if not row:
-            raise ValueError(f"계획 원판 로트 {key[1]}-{key[2]}을(를) 현재고에서 찾을 수 없습니다. 가공최적화에서 계획을 다시 확정해 주세요.")
+            raise ValueError(f"계획 원판 로트 {josa(f'{key[1]}-{key[2]}', '을를')} 현재고에서 찾을 수 없습니다. 가공최적화에서 계획을 다시 확정해 주세요.")
         stock = _row_dict(cursor, row)
         if not Decimal(str(stock.get("length") or 0)) > 0:
             raise ValueError("계획 원자재의 형태(코일 · 원판)가 현재고와 다릅니다. 가공최적화에서 계획을 다시 확정해 주세요.")
@@ -938,7 +942,7 @@ def _ensure_sheet_lots_structure(cursor, companyid: str, plan: dict, sources: li
             raise ValueError(f"{plan['planno']} 계획과 가공 줄이 다릅니다 (로트 {key[1]}-{key[2]}). "
                              "다르게 가공하려면 가공최적화에서 계획을 다시 확정해 주세요.")
         if q3(source["qty"]) != q3(use):
-            raise ValueError(f"{plan['planno']} 계획의 로트 {key[1]}-{key[2]}은(는) 원판 {use}매를 투입해야 합니다 (입력 {Decimal(str(source['qty'])):,.0f}매).")
+            raise ValueError(f"{plan['planno']} 계획의 로트 {josa(f'{key[1]}-{key[2]}', '은는')} 원판 {use}매를 투입해야 합니다 (입력 {Decimal(str(source['qty'])):,.0f}매).")
     missing = set(expected) - {(str(s["stocksourcetype"]), str(s["stocksourceno"]), int(s["stocksourceline"])) for s in sources}
     if missing:
         raise ValueError(f"{plan['planno']} 계획의 원판 로트가 빠졌습니다: " + ", ".join(f"{k[1]}-{k[2]}" for k in sorted(missing)))
@@ -1187,7 +1191,7 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
             kept_remarks = _restore_document_for_edit(cursor, companyid, processno, actor)
         else:
             kept_remarks = {}
-            processno = _next_processno(cursor, companyid, payload["processdate"])
+            processno = _next_processno(cursor, companyid)
 
         cursor.execute(
             """SELECT customercode, customername FROM customer01t
@@ -1571,7 +1575,7 @@ def delete_documents(companyid: str, processnos: list[str], actor: str | None = 
             cursor.execute("DELETE FROM Process02t WHERE companyid=%s AND processno=%s", (companyid, processno))
             cursor.execute("DELETE FROM Process01t WHERE companyid=%s AND processno=%s", (companyid, processno))
             if cursor.rowcount != 1:
-                raise ValueError(f"가공전표 {processno}을(를) 삭제하지 못했습니다. 목록을 새로고침한 뒤 다시 시도해 주세요.")
+                raise ValueError(f"가공전표 {josa(processno, '을를')} 삭제하지 못했습니다. 목록을 새로고침한 뒤 다시 시도해 주세요.")
             if linked_plan:
                 _sync_plan_status(cursor, companyid, linked_plan, actor)
             deleted.append(processno)

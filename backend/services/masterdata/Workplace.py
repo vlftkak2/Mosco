@@ -14,6 +14,7 @@ from datetime import date
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 import db as _db
+from validation_messages import josa
 
 _DIGITS = re.compile(r"\D")
 
@@ -213,7 +214,7 @@ def set_image(companyid: str, kind: str, content: bytes, mime: str, actor: str |
     image_column, mime_column, name_column, label, max_bytes = IMAGE_KINDS[kind]
     mime = (mime or "").lower()
     if mime not in IMAGE_TYPES:
-        raise ValueError(f"{label}은(는) JPG · PNG 이미지만 올릴 수 있습니다.")
+        raise ValueError(f"{josa(label, '은는')} JPG · PNG 이미지만 올릴 수 있습니다.")
     if not content:
         raise ValueError("빈 파일입니다.")
     if len(content) > max_bytes:

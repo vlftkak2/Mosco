@@ -7,7 +7,9 @@
   최근 전표                          : 매입 · 매출 전표 + 매입반품 · 매출반품 전표 (반품은 is_return, 금액 · 중량 마이너스)
   장기재고                           : 현재고(잔량 > 0) 의 입고일 · 기초재고일부터 오늘까지 경과일
                                        재고이동으로 생긴 재고는 처음 출처(입고 · 기초 · 가공)의 날짜를 쓴다.
-권한: 매출이익 · 미수금은 그 메뉴 권한이 있는 사용자에게만 내려준다.
+권한: 항목마다 그 메뉴 권한이 있는 사용자에게만 내려준다 (계산은 같고, 권한 없는 항목은 응답에서 뺀다).
+  매출 · 최근 매출 : 매출현황 · 매출등록 · 매출이익 메뉴     매입 · 최근 매입 : 매입현황 · 매입등록 메뉴
+  현재고 · 장기재고 : 현재고현황 메뉴     매출이익 : 매출이익 메뉴     미수금 : 채권채무 메뉴
 """
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -32,6 +34,10 @@ LONG_TERM_DAYS = 366  # 1년 넘으면 장기재고
 
 PROFIT_MENUS = {"GROSS_PROFIT_DASHBOARD", "GROSS_PROFIT"}
 BALANCE_MENUS = {"CUSTOMER_BALANCE_DASHBOARD", "CUSTOMER_LEDGER"}
+# 매출이익 화면에도 매출액이 나오므로 매출이익 메뉴가 있으면 매출도 보인다 (AI 대화의 전표 권한과 같은 기준)
+SALES_MENUS = {"OUTBOUND_SEARCH", "OUTBOUND_REGISTER"} | PROFIT_MENUS
+PURCHASE_MENUS = {"INBOUND_SEARCH", "INBOUND_REGISTER"}
+STOCK_MENUS = {"STOCK_CURRENT"}
 
 
 def _rows(cursor, sql, params):
@@ -204,13 +210,18 @@ def overview(user: dict, date_from: date, date_to: date, today: date, is_admin: 
     menus = set(user.get("menuids") or [])
     can_profit = is_admin or bool(menus & PROFIT_MENUS)
     can_balance = is_admin or bool(menus & BALANCE_MENUS)
+    can_sales = is_admin or bool(menus & SALES_MENUS)
+    can_purchase = is_admin or bool(menus & PURCHASE_MENUS)
+    can_stock = is_admin or bool(menus & STOCK_MENUS)
     # 결과 캐시 키: 회사 · 기간 · 오늘 · 거래처 · 볼 수 있는 항목(권한) — 그 회사 저장이 있으면 바로 무효 (report_cache.py)
-    return _overview(user["companyid"], date_from, date_to, today, customcode or None, can_profit, can_balance)
+    return _overview(user["companyid"], date_from, date_to, today, customcode or None, can_profit, can_balance,
+                     can_sales=can_sales, can_purchase=can_purchase, can_stock=can_stock)
 
 
 @report_cache.cached("home-overview")
 def _overview(companyid: str, date_from: date, date_to: date, today: date, cust: str | None,
-              can_profit: bool, can_balance: bool) -> dict:
+              can_profit: bool, can_balance: bool, can_sales: bool = True, can_purchase: bool = True,
+              can_stock: bool = True) -> dict:
     # 가장 무거운 두 집계(매출이익 현황 · 미수 잔액)는 각자 연결로 동시에 계산하고, 그동안 나머지 집계를 한다.
     # (읽기만 하므로 순서와 상관없이 같은 숫자; 풀 연결을 최대 3개 쓴다)
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -219,6 +230,16 @@ def _overview(companyid: str, date_from: date, date_to: date, today: date, cust:
         ledger_future = pool.submit(customer_ledger.dashboard, companyid, today, top_n=5, ckey=cust) if can_balance else None
         result = _overview_rest(companyid, date_from, date_to, today, cust, can_profit, can_balance,
                                 profit_future, ledger_future)
+    # 권한 없는 항목은 응답에서 뺀다 (계산은 그대로라 권한 있는 사람이 보는 숫자는 바뀌지 않는다)
+    result["permissions"].update({"sales": can_sales, "purchase": can_purchase, "stock": can_stock})
+    if not can_sales:
+        result.pop("sales", None)
+        result.pop("recent_outbound", None)
+    if not can_purchase:
+        result.pop("purchase", None)
+        result.pop("recent_inbound", None)
+    if not can_stock:
+        result.pop("stock", None)
     return result
 
 

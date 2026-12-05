@@ -28,11 +28,16 @@ import { useUnsavedChanges } from '../../utils/dirtyRegistry';
 import { apiErrorMessage } from '../../utils/apiError';
 import { useRequestKey } from '../../utils/requestKey';
 import { fetchAllPages, loadMaster, peekMaster } from '../../utils/masterCache';
+import { withJosa } from '../../utils/josa';
 
 // 코드 목록 캐시 키 (매출등록은 코드 속성까지 쓰므로 매입등록 캐시와 따로)
 const outboundCodeKey = (groupcode) => `code-props:${groupcode}`;
+// 단가단위: 고르는 목록(price)은 사용 중인 것만, 금액 계산(priceAll)은 사용중지 포함 — 옛 매출 줄의 단가단위가
+// 사용중지돼도 계산 기준(수량 · 길이 등)을 알아야 화면 금액이 저장 금액과 같다 (12/05 재검증 P2)
+const PRICE_UNIT_ALL_KEY = outboundCodeKey('PRICE_UNIT:all');
 const cachedOutboundUnitOptions = () => ({
-  price: peekMaster(outboundCodeKey('PRICE_UNIT')) || [],
+  price: (peekMaster(PRICE_UNIT_ALL_KEY) || []).filter((option) => option.use),
+  priceAll: peekMaster(PRICE_UNIT_ALL_KEY) || [],
   quantity: peekMaster(outboundCodeKey('QTY')) || [],
   warehouse: peekMaster(outboundCodeKey('WAREHOUSE')) || [],
 });
@@ -195,7 +200,16 @@ const totalWeightOf = (row) => {
   if (!String(row.weight ?? '').trim() || !Number.isFinite(weight)) return NaN;
   return Math.round((weight + signedNumber(row.adjweight)) * 1000) / 1000;
 };
+// 직접 입력한 공급가 (매입등록과 같은 규칙: 지우거나 단가 · 단가기준을 바꾸면 다시 자동 계산)
+const manualSupplyOf = (row) => {
+  if (!row.supplyamt_manual) return null;
+  const text = cleanNumericInput(row.supplyamt);
+  const value = Number(text);
+  return text && Number.isFinite(value) ? value : null;
+};
 const amountOf = (row, priceUnits = []) => {
+  const manual = manualSupplyOf(row);
+  if (manual != null) return roundMoney(manual).toFixed(2);
   if (!String(row.unitprice ?? '').trim()) return '';
   const weight = totalWeightOf(row);
   const price = Number(row.unitprice);
@@ -636,9 +650,9 @@ const detailCopyText = (row, field, unitOptions) => {
   else if (field === 'unit') value = unitOptions.price.find((option) => option.code === row.unit)?.name || row.unit || '';
   else if (field === 'adjweight') value = cleanSignedInput(row.adjweight);
   else if (field === 'totalweight') { const total = totalWeightOf(row); value = Number.isFinite(total) ? String(total) : ''; }
-  else if (field === 'supplyamt') value = plainAmountText(amountOf(row, unitOptions.price));
-  else if (field === 'vat') value = plainAmountText(vatAmountOf(row, unitOptions.price));
-  else if (field === 'unitamt') value = plainAmountText(totalAmountOf(row, unitOptions.price));
+  else if (field === 'supplyamt') value = plainAmountText(amountOf(row, unitOptions.priceAll));
+  else if (field === 'vat') value = plainAmountText(vatAmountOf(row, unitOptions.priceAll));
+  else if (field === 'unitamt') value = plainAmountText(totalAmountOf(row, unitOptions.priceAll));
   else value = row[field] ?? '';
   return String(value).replace(/[\t\r\n]+/g, ' ');
 };
@@ -888,6 +902,33 @@ const SavedPriceInput = memo(function SavedPriceInput({ row, label, onChange, re
       setDraft(text);
       const next = cleanNumericInput(text);
       if (next !== cleanNumericInput(row.unitprice)) onChange(row.id, 'unitprice', next);
+    }}
+    onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }}
+    onBlur={() => setDraft(null)}
+  />;
+});
+
+// 매출 줄의 공급가 직접 입력: 입력하면 그 값으로 저장 (부가세는 10%), 비우면 기준량 × 단가로 다시 계산
+const SupplyInput = memo(function SupplyInput({ row, label, autoAmount, onChange, registerCellInput, onFocusCell }) {
+  const [draft, setDraft] = useState(null);
+  const manual = manualSupplyOf(row) != null;
+  const value = draft ?? (manual ? formatNumericInput(cleanNumericInput(row.supplyamt)) : formatNumericInput(autoAmount === '' ? '' : String(Number(autoAmount))));
+  return <input
+    ref={(element) => registerCellInput(row.id, 'supplyamt', element)}
+    className={`${codeClasses.cellInput} ${classes.amountInput}`}
+    aria-label={label}
+    title={manual ? '직접 입력한 공급가입니다. 비우면 기준량 × 단가로 다시 계산합니다.' : '기준량 × 단가 자동 계산 (직접 입력할 수 있습니다)'}
+    data-row-id={row.id}
+    data-field="supplyamt"
+    type="text"
+    inputMode="decimal"
+    value={value}
+    style={manual ? { fontWeight: 700 } : undefined}
+    onFocus={() => onFocusCell(row.id, 'supplyamt')}
+    onChange={(event) => {
+      const text = formatNumericInput(event.currentTarget.value).replace(/(\.\d{2})\d+$/, '$1');
+      setDraft(text);
+      onChange(row.id, 'supplyamt', cleanNumericInput(text));
     }}
     onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }}
     onBlur={() => setDraft(null)}
@@ -1184,14 +1225,16 @@ const DetailCells = memo(function DetailCells({ row, index, selected, disabled, 
     </Table.Td>
     <Table.Td className={`${codeClasses.rowNumber} ${classes.rowNumberCell} ${saved ? classes.savedCell : ''}`}>{index + 1}</Table.Td>
     {DETAIL_FIELDS.map(({ key, label }) => (
-      <Table.Td key={key} data-field={key} className={[saved && !(key === 'manager' && managerEditable) && !(key === 'unitprice' && priceEditable) && classes.savedCell, ((key === 'manager' && managerEditable) || (key === 'unitprice' && saved && priceEditable)) && inboundClasses.managerEditableCell].filter(Boolean).join(' ')}>
+      <Table.Td key={key} data-field={key} className={[saved && !(key === 'manager' && managerEditable) && !((key === 'unitprice' || key === 'supplyamt') && priceEditable) && classes.savedCell, ((key === 'manager' && managerEditable) || ((key === 'unitprice' || key === 'supplyamt') && saved && priceEditable)) && inboundClasses.managerEditableCell].filter(Boolean).join(' ')}>
         {key === 'unitprice' && ((saved && priceEditable) || (row.is_new && !disabled)) ? (
           <SavedPriceInput key={row.id} row={row} label={label} onChange={onChange} registerCellInput={registerCellInput} onFocusCell={onFocusCell} />
+        ) : key === 'supplyamt' && ((saved && priceEditable) || (row.is_new && !disabled)) ? (
+          <SupplyInput key={row.id} row={row} label={label} autoAmount={amountOf({ ...row, supplyamt_manual: false }, unitOptions.priceAll)} onChange={onChange} registerCellInput={registerCellInput} onFocusCell={onFocusCell} />
         ) : saved && key !== 'manager' ? (
           <span className={`${classes.savedCellText} ${RIGHT_ALIGN_FIELDS.has(key) ? inboundClasses.savedCellNumber : ''}`} title={String(displayValue(key))}>
-            {key === 'supplyamt' ? formatAmount(amountOf(row, unitOptions.price))
-              : key === 'vat' ? formatAmount(vatAmountOf(row, unitOptions.price))
-                : key === 'unitamt' ? formatAmount(totalAmountOf(row, unitOptions.price))
+            {key === 'supplyamt' ? formatAmount(amountOf(row, unitOptions.priceAll))
+              : key === 'vat' ? formatAmount(vatAmountOf(row, unitOptions.priceAll))
+                : key === 'unitamt' ? formatAmount(totalAmountOf(row, unitOptions.priceAll))
                   : displayValue(key)}
           </span>
         ) : key === 'manager' ? (
@@ -1202,7 +1245,7 @@ const DetailCells = memo(function DetailCells({ row, index, selected, disabled, 
           <OutboundDateSegments row={row} disabled={disabled} onChange={onChange} registerCellInput={registerCellInput} onFocusCell={onFocusCell} />
         ) : ['supplyamt', 'vat', 'unitamt'].includes(key) ? (
           <input ref={(element) => registerCellInput(row.id, key, element)} className={`${codeClasses.cellInput} ${classes.amountInput} ${classes.autoFilledInput}`} aria-label={label}
-            value={formatAmount(key === 'supplyamt' ? amountOf(row, unitOptions.price) : key === 'vat' ? vatAmountOf(row, unitOptions.price) : totalAmountOf(row, unitOptions.price))} disabled />
+            value={formatAmount(key === 'supplyamt' ? amountOf(row, unitOptions.priceAll) : key === 'vat' ? vatAmountOf(row, unitOptions.priceAll) : totalAmountOf(row, unitOptions.priceAll))} disabled />
         ) : (
           <input
             ref={(element) => {
@@ -1446,8 +1489,8 @@ export default function OutboundRegisterPage() {
   const selectedExpenseSet = useMemo(() => new Set(selectedExpenseIds), [selectedExpenseIds]);
   const virtuosoContext = useMemo(() => ({ selectedSet }), [selectedSet]);
   const detailTotals = useMemo(() => rows.reduce((totals, row) => {
-    const amount = Number(amountOf(row, unitOptions.price)) || 0;
-    const vat = Number(vatAmountOf(row, unitOptions.price)) || 0;
+    const amount = Number(amountOf(row, unitOptions.priceAll)) || 0;
+    const vat = Number(vatAmountOf(row, unitOptions.priceAll)) || 0;
     totals.qty += Number(cleanNumericInput(row.qty)) || 0;
     totals.weight += Number(cleanNumericInput(row.weight)) || 0;
     totals.adjweight += signedNumber(row.adjweight);
@@ -1456,7 +1499,7 @@ export default function OutboundRegisterPage() {
     totals.vat += vat;
     totals.total += amount + vat;
     return totals;
-  }, { qty: 0, weight: 0, adjweight: 0, totalweight: 0, amount: 0, vat: 0, total: 0 }), [rows, unitOptions.price]);
+  }, { qty: 0, weight: 0, adjweight: 0, totalweight: 0, amount: 0, vat: 0, total: 0 }), [rows, unitOptions.priceAll]);
   const quantitySummary = useMemo(() => {
     if (!rows.length) return '0';
     const totals = new Map();
@@ -1585,22 +1628,23 @@ export default function OutboundRegisterPage() {
   }, [loadReceipts]);
 
   // 코드 목록: 지난번 값(메모리 캐시)으로 바로 채우고 서버 값으로 곧바로 바꾼다. 여러 쪽은 병렬로 받는다.
-  const loadUnitOptions = useCallback((groupcode) => loadMaster(outboundCodeKey(groupcode), async () => {
+  const loadUnitOptions = useCallback((groupcode, includeInactive = false) => loadMaster(includeInactive ? outboundCodeKey(`${groupcode}:all`) : outboundCodeKey(groupcode), async () => {
     const items = await fetchAllPages(async (pageNumber) => {
       const { data } = await axios.get(`/api/code-master/groups/${groupcode}/items`, {
         ...authConfig(), params: { page: pageNumber, page_size: 200, include_total: true },
       });
       return { items: data.items || [], total: data.total || 0 };
     }, 200);
-    return items.filter((item) => item.use).map((item) => ({ code: item.code, name: item.name, property: item.properties?.[0] || '' }));
+    return items.filter((item) => includeInactive || item.use)
+      .map((item) => ({ code: item.code, name: item.name, property: item.properties?.[0] || '', use: Boolean(item.use) }));
   }), []);
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([loadUnitOptions('PRICE_UNIT'), loadUnitOptions('QTY'), loadUnitOptions('WAREHOUSE'), loadUnitOptions('OTHER_COST')])
-      .then(([price, quantity, warehouse, otherCost]) => {
+    Promise.all([loadUnitOptions('PRICE_UNIT', true), loadUnitOptions('QTY'), loadUnitOptions('WAREHOUSE'), loadUnitOptions('OTHER_COST')])
+      .then(([priceAll, quantity, warehouse, otherCost]) => {
         if (!cancelled) {
-          setUnitOptions({ price, quantity, warehouse });
+          setUnitOptions({ price: priceAll.filter((option) => option.use), priceAll, quantity, warehouse });
           setExpenseOptions(otherCost);
         }
       })
@@ -1932,6 +1976,8 @@ export default function OutboundRegisterPage() {
         weight: String(Math.round((Number(item.weight || 0) - Number(item.adjweight || 0)) * 1000) / 1000),
         adjweight: Number(item.adjweight || 0) ? String(Number(item.adjweight)) : '',
         sourcetype: item.stocksourcetype || '',
+        supplyamt: item.supplyamt == null ? '' : String(Number(item.supplyamt)),
+        supplyamt_manual: item.supplyamt != null,
       }, item.lineno));
       const warehouseKeys = [...new Set(loadedRows.map((row) => row.warehousecode).filter(Boolean))];
       setHeader({
@@ -2077,10 +2123,14 @@ export default function OutboundRegisterPage() {
   }, [schedulePaintRange]);
 
   const changeDetail = useCallback((id, key, value) => {
-    if (key === 'unitprice' && selectedReceiptno) {
-      // 저장된 줄 = 단가만 고친 줄(price_dirty, 가벼운 수정), 새로 담은 줄 = 새 줄 값 (전체 저장 때 함께 저장)
+    if (key === 'unitprice' || key === 'supplyamt') {
+      // 단가를 바꾸면 공급가는 다시 자동 계산 (매입등록과 같음), 공급가를 넣으면 그 값 · 비우면 자동 계산
+      // 저장된 줄 = 단가 · 공급가만 고친 줄(price_dirty, 가벼운 수정), 새로 담은 줄 = 새 줄 값 (전체 저장 때 함께 저장)
+      const patch = key === 'unitprice'
+        ? { unitprice: value, supplyamt: '', supplyamt_manual: false, supply_dirty: false }
+        : { supplyamt: value, supplyamt_manual: String(value ?? '').trim() !== '', supply_dirty: true };
       setRows((current) => current.map((row) => (row.id !== id ? row
-        : row.is_new ? { ...row, unitprice: value } : { ...row, unitprice: value, price_dirty: true })));
+        : row.is_new || !selectedReceiptno ? { ...row, ...patch } : { ...row, ...patch, price_dirty: true })));
       setDocumentDirty(true);
       return;
     }
@@ -2100,7 +2150,7 @@ export default function OutboundRegisterPage() {
       else masterPasteErrorsRef.current.delete(masterPasteErrorKey(id, key));
       const normalizedValue = resolveMasterCode(key, value, unitOptions) || value;
       setRows((current) => current.map((row) => shouldUpdate(row)
-        ? { ...row, [key]: normalizedValue, is_dirty: !row.is_new }
+        ? { ...row, [key]: normalizedValue, ...(key === 'unit' ? { supplyamt: '', supplyamt_manual: false } : {}), is_dirty: !row.is_new }
         : row));
       setDocumentDirty(true);
       return;
@@ -2413,7 +2463,7 @@ export default function OutboundRegisterPage() {
     if (!String(header.receptdate || '').trim()) missing.push('매출일자');
     if (!String(header.customcode || '').trim()) missing.push('매출처');
     if (missing.length) {
-      notifications.show({ title: '매출 기본을 먼저 입력해 주세요', message: `${missing.join(', ')}을(를) 입력한 뒤 [현재고 조회]를 눌러 주세요.`, color: 'orange' });
+      notifications.show({ title: '기본 정보 입력', message: `${withJosa(missing.join(', '), '을/를')} 입력한 뒤 [현재고 조회]를 눌러 주세요.`, color: 'orange' });
       if (!String(header.customcode || '').trim()) focusHeaderCustomer();
       return;
     }
@@ -2722,7 +2772,11 @@ export default function OutboundRegisterPage() {
           {
             ...(hasManagerChanges ? { manager: String(header.manager || '').trim() } : {}),
             ...(header.destination_dirty ? { destination: String(header.destination || '').trim() } : {}),
-            prices: priceRows.map((row) => ({ lineno: Number(row.lineno), unitprice: String(Number(Number(cleanNumericInput(row.unitprice)).toFixed(2))) })),
+            prices: priceRows.map((row) => ({
+              lineno: Number(row.lineno), unitprice: String(Number(Number(cleanNumericInput(row.unitprice)).toFixed(2))),
+              // 공급가를 고친 줄: 직접 넣은 값 (비웠으면 단가로 계산한 값)
+              ...(row.supply_dirty ? { supplyamt: amountOf(row, unitOptions.priceAll) } : {}),
+            })),
           },
           authConfig(),
         );
@@ -2733,10 +2787,10 @@ export default function OutboundRegisterPage() {
         }
         // 전표 다시 열기 + 목록 금액 갱신을 함께
         await Promise.all([openReceipt(selectedReceiptno, true), loadReceipts(page, filters)]);
-        const changed = [hasManagerChanges && '담당자', header.destination_dirty && '착지', data.price_count > 0 && `판매단가 ${data.price_count}행`].filter(Boolean);
+        const changed = [hasManagerChanges && '담당자', header.destination_dirty && '착지', data.price_count > 0 && `판매단가·공급가 ${data.price_count}행`].filter(Boolean);
         notifications.show({
           title: '매출전표 수정 완료',
-          message: `${changed.join(' · ') || '변경 내용'}을(를) 반영했습니다. 재고와 원가는 그대로입니다.`,
+          message: `${withJosa(changed.join(' · ') || '변경 내용', '을/를')} 반영했습니다. 재고와 원가는 그대로입니다.`,
           color: 'teal',
         });
         return true;
@@ -2786,6 +2840,7 @@ export default function OutboundRegisterPage() {
           weight: String(Number(totalWeightOf(row).toFixed(3))),
           adjweight: String(Number(signedNumber(row.adjweight).toFixed(3))),
           unitprice: String(Number(Number(cleanNumericInput(row.unitprice)).toFixed(2))),
+          ...(manualSupplyOf(row) != null ? { supplyamt: roundMoney(manualSupplyOf(row)).toFixed(2) } : {}),   // 직접 입력한 공급가
         })),
         expenses: expenses.map((expense) => {
           const isCost = expense.purchaseyn === 'Y';
@@ -2870,11 +2925,11 @@ export default function OutboundRegisterPage() {
         ...DETAIL_FIELDS.filter(({ key }) => !['current_qty', 'current_weight', 'warehousecodename'].includes(key)).map(({ key, label }) => [
           label,
           (row) => {
-            const value = key === 'supplyamt' ? amountOf(row, unitOptions.price)
+            const value = key === 'supplyamt' ? amountOf(row, unitOptions.priceAll)
               : key === 'totalweight' ? totalWeightOf(row)
                 : key === 'adjweight' ? signedNumber(row.adjweight)
-                  : key === 'vat' ? vatAmountOf(row, unitOptions.price)
-                    : key === 'unitamt' ? totalAmountOf(row, unitOptions.price) : row[key] ?? '';
+                  : key === 'vat' ? vatAmountOf(row, unitOptions.priceAll)
+                    : key === 'unitamt' ? totalAmountOf(row, unitOptions.priceAll) : row[key] ?? '';
             // 숫자 칸은 엑셀에서 계산·합계가 되도록 숫자로 넣는다
             if (EXCEL_NUMBER_KEYS.has(key) && String(value ?? '').trim() !== '') {
               const number = Number(String(value).replace(/,/g, ''));
@@ -2927,7 +2982,7 @@ export default function OutboundRegisterPage() {
       };
       XLSX.writeFile(workbook, `매출전표_${safeFilePart(rows[0]?.customname || rows[0]?.customcode)}_${safeFilePart(rows[0]?.receptdate || header.receptdate)}_${safeFilePart(header.receiptno)}.xlsx`);
     } finally { setExporting(false); }
-  }, [header, rows, expenses, unitOptions.price]);
+  }, [header, rows, expenses, unitOptions.priceAll]);
 
   const runSearch = useCallback(() => {
     const nextFilters = Object.fromEntries(Object.entries(filterInputs).map(([key, value]) => [key, String(value || '').trim()]));

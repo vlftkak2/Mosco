@@ -195,8 +195,8 @@ def list_transfers(
                        h.fromwarehousecode, h.fromwarehousename,
                        h.towarehousecode, h.towarehousename,
                        h.manager, h.description, h.subulyn, h.created_at, h.updated_at,
-                       {user_name_sql('h.created_by')} AS created_by,
-                       {user_name_sql('h.updated_by')} AS updated_by,
+                       {user_name_sql('h.created_by', 'h.companyid')} AS created_by,
+                       {user_name_sql('h.updated_by', 'h.companyid')} AS updated_by,
                        COUNT(d.lineno)::integer AS line_count,
                        COALESCE(SUM(d.qty), 0)::numeric(15, 3) AS total_qty,
                        STRING_AGG(DISTINCT NULLIF(d.qtyunit, ''), ', ') AS qtyunit,
@@ -219,8 +219,8 @@ def get_transfer(companyid: str, receiptno: str):
             f"""SELECT companyid, companyname, receiptno, receptdate,
                       fromwarehousecode, fromwarehousename, towarehousecode, towarehousename,
                       manager, description, subulyn, created_at, updated_at,
-                      {user_name_sql('inoutmove01t.created_by')} AS created_by,
-                      {user_name_sql('inoutmove01t.updated_by')} AS updated_by
+                      {user_name_sql('inoutmove01t.created_by', 'inoutmove01t.companyid')} AS created_by,
+                      {user_name_sql('inoutmove01t.updated_by', 'inoutmove01t.companyid')} AS updated_by
                FROM inoutmove01t WHERE companyid = %s AND receiptno = %s""",
             (companyid, receiptno),
         )
@@ -237,8 +237,8 @@ def get_transfer(companyid: str, receiptno: str):
                       stock.customname AS sourcecustomname,
                       stock.receiptdate AS sourcereceiptdate, stock.stockkind,
                       detail.created_at, detail.updated_at,
-                      {user_name_sql('detail.created_by')} AS created_by,
-                      {user_name_sql('detail.updated_by')} AS updated_by
+                      {user_name_sql('detail.created_by', 'detail.companyid')} AS created_by,
+                      {user_name_sql('detail.updated_by', 'detail.companyid')} AS updated_by
                FROM inoutmove02t AS detail
                LEFT JOIN CurrentStock01t AS stock
                  ON stock.companyid = detail.companyid

@@ -118,7 +118,7 @@ def list_rules(
                        r.processid, COALESCE(p.code_name, ''), r.processnm,
                        r.steelgradeyn, r.surfaceyn, r.thicknessyn, r.widthyn,
                        r.lengthyn, r.description,
-                       {user_name_sql('r.created_by')}, {user_name_sql('r.updated_by')},
+                       {user_name_sql('r.created_by', 'r.companyid')}, {user_name_sql('r.updated_by', 'r.companyid')},
                        r.created_at, r.updated_at
                 FROM ItemProcessrule01t r
                 LEFT JOIN CodeMaster01t p

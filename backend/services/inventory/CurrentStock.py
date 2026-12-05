@@ -27,10 +27,12 @@ def _row_dict(cursor, row):
     return dict(zip((column[0] for column in cursor.description), row))
 
 
-def user_name_sql(column: str) -> str:
+def user_name_sql(column: str, company: str) -> str:
     """SQL showing the user's name for an email column, falling back to the stored email
-    (so rows stay readable after the user is deleted)."""
-    return f"COALESCE((SELECT u.username FROM user01t u WHERE u.email = {column} LIMIT 1), {column})"
+    (so rows stay readable after the user is deleted). company = 그 행의 법인 칸 (예: 'h.companyid')."""
+    # 같은 이메일 계정이 여러 법인에 있을 수 있어(0030) 그 행 법인의 계정 이름을 먼저, 없으면 다른 법인 계정
+    # (예: 모스코 관리자가 고친 고객사 자료) 이름을 쓴다. 계정을 지웠으면 이메일 그대로.
+    return f"COALESCE((SELECT u.username FROM user01t u WHERE u.email = {column} ORDER BY (u.companyid = {company}) DESC, u.companyid LIMIT 1), {column})"
 
 
 class StockLookupItem(BaseModel):
@@ -102,10 +104,10 @@ def next_opening_receiptno(cursor, companyid: str) -> str:
            FROM Iniop01t
            WHERE companyid = %s AND iniotype = 'ST'
              AND LEFT(receiptno, %s) = %s
-             AND substring(receiptno FROM %s) ~ '^[0-9]{4}$'""",
+             AND substring(receiptno FROM %s) ~ '^[0-9]{1,18}$'   -- 예전 4자리 번호도 이어서 센다""",
         (suffix_start, companyid, len(prefix), prefix, suffix_start),
     )
-    return f"{prefix}{cursor.fetchone()[0] + 1:04d}"
+    return f"{prefix}{cursor.fetchone()[0] + 1:05d}"   # 매입 · 매출과 같은 5자리
 
 
 def _uses_source_lines(cursor) -> bool:
@@ -640,7 +642,7 @@ def _current_stock_select(source_lines: bool):
         "stock.length, stock.qty, COALESCE(qty_code.code_name, stock.qtyunit) AS qtyunit, "
         "stock.weight, stock.warehousecode, stock.warehousecodename, "
         "stock.created_at, stock.updated_at, "
-        f"{user_name_sql('stock.created_by')} AS created_by, {user_name_sql('stock.updated_by')} AS updated_by"
+        f"{user_name_sql('stock.created_by', 'stock.companyid')} AS created_by, {user_name_sql('stock.updated_by', 'stock.companyid')} AS updated_by"
         f"{cost_fields}"
     )
 

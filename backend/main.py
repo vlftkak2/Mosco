@@ -78,6 +78,32 @@ app = FastAPI(
 # 입력값 검증 오류(422) 문구를 한글로 (응답 모양은 그대로)
 app.add_exception_handler(RequestValidationError, validation_exception_handler)
 
+# 라우트가 ValueError 를 400 · 409 로 바꿔도, 원인이 '먼저 수정됨'이면 409 · '대상 없음'이면 404 로 맞춘다 (12/04 L7).
+# 문구는 그대로이고 상태 코드만 바뀐다.
+from fastapi.exceptions import HTTPException as _HTTPException  # noqa: E402
+from fastapi.exception_handlers import http_exception_handler as _default_http_handler  # noqa: E402
+import idempotency as _idempotency  # noqa: E402
+
+_CAUSE_STATUS = ((_idempotency.ConcurrentModificationError, 409), (_idempotency.TargetNotFoundError, 404))
+
+
+async def _http_exception_status_by_cause(request, exc):
+    cause = exc.__cause__
+    if exc.status_code in (400, 409):
+        for kind, code in _CAUSE_STATUS:
+            if isinstance(cause, kind):
+                exc.status_code = code
+                break
+    return await _default_http_handler(request, exc)
+
+
+app.add_exception_handler(_HTTPException, _http_exception_status_by_cause)
+
+# 검색어 · 입력칸의 NUL 문자는 DB 오류(500)가 되므로 입구에서 400 으로 (input_guard.py, 12/04 L4).
+# CORS 보다 먼저 등록 → CORS 안쪽에서 돌아 400 응답에도 CORS 헤더가 붙는다.
+from input_guard import NulInputGuardMiddleware  # noqa: E402
+app.add_middleware(NulInputGuardMiddleware)
+
 # CORS 설정
 app.add_middleware(
     CORSMiddleware,
@@ -191,7 +217,7 @@ app.include_router(AIOrderOptimization_routes.router)  # 가공 최적화
 app.include_router(AIChat_routes.router)  # AI 업무비서 (모스코 전용)
 app.include_router(Approval_routes.router)  # 통제관리 (승인요청 · 승인)
 app.include_router(EApproval_routes.router)  # 전자결재 (휴가 · 출장 · 업무보고)
-app.include_router(Payroll_routes.router)  # 급여관리 (급여입력 · 급여대장 · 내 급여현황)
+app.include_router(Payroll_routes.router)  # 급여관리 (급여입력 · 급여대장 · 나의 급여)
 app.include_router(TaxInvoice_routes.router)  # 세금계산서 발행 (볼타 API · 웹훅 /api/taxinvoice/webhook/bolta)
 
 if __name__ == "__main__":

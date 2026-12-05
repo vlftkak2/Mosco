@@ -7,10 +7,11 @@ from excel_safety import safe_workbook_options
 
 from services.inventory import CurrentStock as current_stock_module
 
-# 등록자/수정자 이름: 행마다 하위 조회하지 않고 user01t 를 한 번 조인한다 (email 은 전역 유일).
+# 등록자/수정자 이름: 페이지로 자른 행에만 붙인다. 같은 이메일 계정이 여러 법인에 있을 수 있어(0030)
+# 그 행 법인의 계정을 먼저, 한 건만 (그냥 JOIN 하면 행이 법인 수만큼 늘어난다).
 _USER_JOINS = """
-                LEFT JOIN user01t AS created_user ON created_user.email = i.created_by
-                LEFT JOIN user01t AS updated_user ON updated_user.email = i.updated_by"""
+                LEFT JOIN LATERAL (SELECT u.username FROM user01t u WHERE u.email = i.created_by ORDER BY (u.companyid = i.companyid) DESC, u.companyid LIMIT 1) AS created_user ON TRUE
+                LEFT JOIN LATERAL (SELECT u.username FROM user01t u WHERE u.email = i.updated_by ORDER BY (u.companyid = i.companyid) DESC, u.companyid LIMIT 1) AS updated_user ON TRUE"""
 _CREATED_BY = "COALESCE(created_user.username, i.created_by) AS created_by"
 _UPDATED_BY = "COALESCE(updated_user.username, i.updated_by) AS updated_by"
 _ORDER_BY = "i.iniodate ASC, i.receiptno ASC, i.lineno ASC, i.iniotype ASC"

@@ -7,6 +7,7 @@ import {
 } from 'recharts';
 import { FillChart } from '../../components/common/DashboardKit';
 import classes from '../../styles/pages/CustomerBalanceDashboard.module.css';
+import { krw } from '../../components/common/DashboardKit';
 import { COLOR, compact, monthLabel, pct, shortName, toNumber, won } from './CustomerBalanceFormat';
 
 const AXIS_TICK = { fontSize: 11, fill: '#5d6b80' };
@@ -19,7 +20,7 @@ function ChartTooltip({ active, payload, label, extra }) {
     <Text size="xs" fw={700} mb={4}>{row.fullName || label}</Text>
     {payload.map((item) => <Group key={item.dataKey} justify="space-between" gap={14} wrap="nowrap">
       <Group gap={6} wrap="nowrap"><span className={classes.swatch} style={{ background: item.color || item.fill }} /><Text size="xs" c="dimmed">{item.name}</Text></Group>
-      <Text size="xs" fw={600}>{won(item.value)}</Text>
+      <Text size="xs" fw={600}>{krw(item.value)}</Text>
     </Group>)}
     {extra && <Text size="xs" c="dimmed" mt={4}>{extra(row)}</Text>}
   </Paper>;

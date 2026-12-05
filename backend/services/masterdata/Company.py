@@ -1,3 +1,4 @@
+import re
 from datetime import date
 
 import db as _shared_db
@@ -11,6 +12,7 @@ from services.masterdata.Workplace import _format as _format_number, valid_corpo
 from services.masterdata import CodeMaster as code_master
 from services.masterdata import LicenseCharge as license_charge
 from services.masterdata.Workplace import ensure_unique_businessno
+
 
 
 conn_str = (
@@ -44,6 +46,18 @@ class CompanyInput(BaseModel):
     # 재고 공개 동의 (서면 계약): Y 면 모스코(001)가 타사 재고현황에서 이 회사 재고를 본다
     stock_open_yn: str = "N"
     stock_open_date: date | None = None
+    # 법인 그룹 (0031, 한글 가능): 같은 그룹 법인끼리만 같은 이메일 계정을 둘 수 있다. 비우면 그룹 없음. 모스코(001)는 그룹을 갖지 않는다.
+    company_group: str = Field(default="", max_length=20)
+    # 법인 그룹 본사 (0035): Y = 그 그룹의 본사(루트). 그룹마다 하나. 목록 표시용 (권한 판단에는 쓰지 않음)
+    group_head_yn: str = "N"
+
+    @field_validator("company_group", mode="before")
+    @classmethod
+    def validate_company_group(cls, value):
+        value = str(value or "").strip().upper()
+        if value and not re.fullmatch(r"[A-Z0-9가-힣_-]{1,20}", value):
+            raise ValueError("법인 그룹은 한글 · 영문 · 숫자 · - _ 로 20자까지 입력해 주세요.")
+        return value
 
     @field_validator("companyid", "companyname", "businessno", "corporationno", "ceoname", "phone", "zipcode",
                      "address1", "address2", mode="before")
@@ -97,6 +111,7 @@ class CompanyInput(BaseModel):
             self.stock_open_date = None
         if self.companyid == "001" and self.stock_open_yn == "Y":
             raise ValueError("플랫폼 운영사(모스코)는 재고 공개 대상이 아닙니다.")
+        self.group_head_yn = "Y" if str(self.group_head_yn or "").strip().upper() == "Y" and self.company_group else "N"
         return self
 
     @model_validator(mode="after")
@@ -164,9 +179,9 @@ def list_companies(q: str = "", plan_code: str = "", company_status: str = "", p
     params = []
     q = (q or "").strip()
     if q:
-        conditions.append("(c.companyid ILIKE %s OR c.companyname ILIKE %s OR c.businessno ILIKE %s)")
+        conditions.append("(c.companyid ILIKE %s OR c.companyname ILIKE %s OR c.businessno ILIKE %s OR c.company_group ILIKE %s)")
         pattern = f"%{q}%"
-        params.extend([pattern, pattern, pattern])
+        params.extend([pattern, pattern, pattern, pattern])
     if plan_code:
         conditions.append("c.plan_code = %s")
         params.append(plan_code.strip().upper())
@@ -180,8 +195,8 @@ def list_companies(q: str = "", plan_code: str = "", company_status: str = "", p
         total = cursor.fetchone()["total"]
         cursor.execute(
             f"""SELECT {_list_columns_sql(cursor)},
-                       {user_name_sql('c.created_by')} AS created_by_name,
-                       {user_name_sql('c.updated_by')} AS updated_by_name,
+                       {user_name_sql('c.created_by', 'c.companyid')} AS created_by_name,
+                       {user_name_sql('c.updated_by', 'c.companyid')} AS updated_by_name,
                        COUNT(u.email) FILTER (WHERE UPPER(COALESCE(u.useyn, 'N')) = 'Y')::integer AS active_users,
                        COUNT(u.email)::integer AS total_users,
                        MAX(l.unit_price) AS license_unit_price,
@@ -196,7 +211,13 @@ def list_companies(q: str = "", plan_code: str = "", company_status: str = "", p
                 LEFT JOIN company_ai_quota01t q ON q.companyid = c.companyid
                 WHERE {where}
                 GROUP BY c.companyid
-                ORDER BY c.companyid ASC
+                -- 모스코(001) 맨 위 → 모스코와 같은 그룹 → 법인 그룹별로 모아서 → 그룹 없는 고객사. 그룹 안은 본사 먼저, 그다음 고객사코드 순
+                ORDER BY (c.companyid = '001') DESC,
+                         (c.company_group IS NOT NULL
+                          AND c.company_group = (SELECT g.company_group FROM company01t g WHERE g.companyid = '001')) DESC,
+                         c.company_group ASC NULLS LAST,
+                         (c.group_head_yn = 'Y') DESC,
+                         c.companyid ASC
                 LIMIT %s OFFSET %s""",
             [*params, page_size, (page - 1) * page_size],
         )
@@ -210,19 +231,21 @@ def create_company(data: CompanyInput, actor: str | None = None):
             raise ValueError("이미 등록된 고객사 코드입니다.")
         # 사업자번호 중복: 사업장관리와 같은 규칙 (숫자 비교 + 번호별 잠금)
         ensure_unique_businessno(cursor, data.businessno)
+        _check_company_group(cursor, data.companyid, data.company_group)
+        _check_group_head(cursor, data.companyid, data)
         cursor.execute(
             """INSERT INTO company01t
                (companyid, companyname, businessno, corporationno, ceoname, phone, zipcode,
                 address1, address2, plan_code, company_status, licensed_seats,
-                license_start, license_end, stock_open_yn, stock_open_date, created_by)
+                license_start, license_end, stock_open_yn, stock_open_date, company_group, group_head_yn, created_by)
                VALUES (%s, %s, NULLIF(%s, ''), NULLIF(%s, ''), NULLIF(%s, ''), NULLIF(%s, ''),
                        NULLIF(%s, ''), NULLIF(%s, ''), NULLIF(%s, ''),
-                       %s, %s, %s, %s, %s, %s, %s, %s)
+                       %s, %s, %s, %s, %s, %s, %s, NULLIF(%s, ''), %s, %s)
                RETURNING """ + _returning_sql(cursor),
             (data.companyid, data.companyname, data.businessno, data.corporationno, data.ceoname, data.phone,
              data.zipcode, data.address1, data.address2, data.plan_code,
              data.company_status, data.licensed_seats,
-             data.license_start, data.license_end, data.stock_open_yn, data.stock_open_date, actor or None),
+             data.license_start, data.license_end, data.stock_open_yn, data.stock_open_date, data.company_group, data.group_head_yn, actor or None),
         )
         item = dict(cursor.fetchone())
         license_charge.save_setting(cursor, data.companyid, data.license_unit_price, actor)
@@ -232,6 +255,45 @@ def create_company(data: CompanyInput, actor: str | None = None):
         code_master.insert_default_codes(cursor, data.companyid, data.companyname, actor)
         item["ai_monthly_limit"] = data.ai_monthly_limit
         return item
+
+
+def _check_group_head(cursor, companyid: str, data: CompanyInput) -> None:
+    """법인 그룹 본사는 그룹마다 하나: 이미 다른 고객사가 본사면 막는다 (그쪽에서 먼저 풀도록)."""
+    if data.group_head_yn != "Y":
+        return
+    cursor.execute(
+        """SELECT companyid, companyname FROM company01t
+           WHERE company_group = %s AND group_head_yn = 'Y' AND companyid <> %s LIMIT 1""",
+        (data.company_group, companyid),
+    )
+    row = cursor.fetchone()
+    if row:
+        row = dict(row) if isinstance(row, dict) else {"companyid": row[0], "companyname": row[1]}
+        raise ValueError(f"법인 그룹 {data.company_group}의 본사는 이미 {row['companyname'] or row['companyid']}입니다. "
+                         "그 고객사에서 본사를 먼저 풀어 주세요.")
+
+
+def _check_company_group(cursor, companyid: str, group: str) -> None:
+    """법인 그룹 검사 (사업장 전환): 모스코(001)도 그룹을 둘 수 있다(001 은 본사로만 쓰임 — security._load_sites).
+    그룹을 바꾸거나 빼서, 이미 체크된 사업장 연결(이 회사 계정 → 다른 사업장, 다른 회사 계정 → 이 회사)이 그룹 밖으로 갈라지면 막는다."""
+    group = str(group or "").strip().upper()
+    cursor.execute(
+        """SELECT DISTINCT o.companyid, o.companyname, COALESCE(o.company_group, '') AS company_group
+           FROM user01t u JOIN company01t o ON o.companyid = u.home_companyid
+           WHERE u.companyid = %(c)s                     -- 이 회사의 사업장 계정 → 로그인 계정이 있는 고객사
+           UNION
+           SELECT DISTINCT o.companyid, o.companyname, COALESCE(o.company_group, '')
+           FROM user01t u JOIN company01t o ON o.companyid = u.companyid
+           WHERE u.home_companyid = %(c)s                -- 이 회사 계정의 사업장 계정이 있는 고객사
+           ORDER BY 1""",
+        {"c": companyid},
+    )
+    rows = [dict(row) if isinstance(row, dict) else {"companyid": row[0], "companyname": row[1], "company_group": row[2]} for row in cursor.fetchall()]
+    apart = [row for row in rows if not group or row["company_group"] != group]
+    if apart:
+        names = ", ".join(row["companyname"] or row["companyid"] for row in apart)
+        raise ValueError(f"사업장으로 함께 쓰는 고객사({names})와 그룹이 달라져 저장할 수 없습니다. "
+                         "계정관리에서 사업장 계정을 먼저 지우거나 같은 그룹으로 정해 주세요.")
 
 
 def _save_ai_limit(cursor, companyid: str, monthly_limit: int | None, actor: str | None) -> None:
@@ -255,9 +317,19 @@ def update_company(companyid: str, data: CompanyInput, actor: str | None = None)
             raise ValueError("플랫폼 운영사(모스코)의 이용 상태는 '이용중'에서 바꿀 수 없습니다.")
         # 고치기 전 라이선스 개수 · 비용으로 지난달까지 먼저 확정 → 고친 값은 이번 달부터만 반영
         license_charge.close_months(cursor, companyid, actor)
-        cursor.execute("SELECT license_end FROM company01t WHERE companyid = %s FOR UPDATE", (companyid,))
+        cursor.execute(
+            """SELECT license_end, regexp_replace(COALESCE(businessno, ''), '[^0-9]', '', 'g') AS businessno_digits,
+                      COALESCE(tax_issuerid, '') AS tax_issuerid
+               FROM company01t WHERE companyid = %s FOR UPDATE""",
+            (companyid,),
+        )
         before = cursor.fetchone()
         old_end = before["license_end"] if before else None
+        # 세금계산서 발급자(볼타)는 등록 때의 사업자번호로 발행한다 → 등록 뒤에는 바꾸지 못한다 (사업장관리와 같은 규칙, 12/04 L2).
+        # 하이픈 등 모양만 다른 것은 같은 번호로 본다.
+        new_digits = "".join(ch for ch in str(data.businessno or "") if ch.isdigit())
+        if before and before["tax_issuerid"] and before["businessno_digits"] != new_digits:
+            raise ValueError("이 고객사는 세금계산서 발급자(공동인증서)가 등록되어 있어 사업자번호를 바꿀 수 없습니다.")
 
         cursor.execute(
             """SELECT COUNT(*) FILTER (WHERE UPPER(COALESCE(useyn, 'N')) = 'Y')::integer AS active_users
@@ -269,6 +341,8 @@ def update_company(companyid: str, data: CompanyInput, actor: str | None = None)
             raise ValueError(f"라이선스 개수는 현재 활성 계정 수({active_users}명)보다 작게 설정할 수 없습니다.")
         # 사업자번호 중복: 사업장관리와 같은 규칙 (숫자 비교 + 번호별 잠금)
         ensure_unique_businessno(cursor, data.businessno, companyid)
+        _check_company_group(cursor, companyid, data.company_group)
+        _check_group_head(cursor, companyid, data)
         cursor.execute(
             """UPDATE company01t
                SET companyid = %s, companyname = %s, businessno = NULLIF(%s, ''), corporationno = NULLIF(%s, ''),
@@ -276,13 +350,15 @@ def update_company(companyid: str, data: CompanyInput, actor: str | None = None)
                    address1 = NULLIF(%s, ''), address2 = NULLIF(%s, ''), plan_code = %s,
                    company_status = %s, licensed_seats = %s,
                    license_start = %s, license_end = %s, stock_open_yn = %s, stock_open_date = %s,
+                   company_group = NULLIF(%s, ''), group_head_yn = %s,
                    updatedat = CURRENT_TIMESTAMP, updated_by = %s
                WHERE companyid = %s
                RETURNING """ + _returning_sql(cursor),
             (data.companyid, data.companyname, data.businessno, data.corporationno, data.ceoname, data.phone,
              data.zipcode, data.address1, data.address2, data.plan_code,
              data.company_status, data.licensed_seats,
-             data.license_start, data.license_end, data.stock_open_yn, data.stock_open_date, actor or None, companyid),
+             data.license_start, data.license_end, data.stock_open_yn, data.stock_open_date, data.company_group,
+             data.group_head_yn, actor or None, companyid),
         )
         row = cursor.fetchone()
         if not row:
@@ -301,6 +377,22 @@ def update_company(companyid: str, data: CompanyInput, actor: str | None = None)
 _COMPANY_ACCOUNT_TABLES = {"company01t", "user01t", "usermenupermission01t", "company_license01t", "company_license_charge01t", "company_ai_quota01t"}
 # 시스템이 자동으로 남기는 기록 (고객사 등록 · 로그인 때 생김) — 업무 자료가 아니므로 삭제를 막지 않고, 지운 뒤에도 그대로 남겨 둔다.
 _COMPANY_LOG_TABLES = {"audit_log01t", "access_log01t"}
+
+
+def _only_auto_defaults(cursor, companyid: str, table: str) -> bool:
+    """처음 쓸 때 시스템이 넣는 기본값만 있는지 (손대지 않았으면 업무 자료가 아니다).
+    - codemaster01t: 등록 때 넣는 기본 코드 + 전자결재 양식 분류 기본 4개(이름까지 그대로)
+    - eappr_form01t: 전자결재 기본 양식 3개를 '사용 안 함' · 분류 없음 · 수정 이력 없음 그대로"""
+    from services.eapproval import EApproval as eapproval   # 순환 import 방지
+    if table == "codemaster01t":
+        defaults = set(code_master.DEFAULT_CODES) | {(eapproval.CATEGORY_GROUP, code, name) for code, name in eapproval.DEFAULT_CATEGORIES}
+        cursor.execute("SELECT groupcode, code, code_name FROM codemaster01t WHERE companyid = %s", (companyid,))
+        return all(tuple(row) in defaults for row in cursor.fetchall())
+    if table == "eappr_form01t":
+        cursor.execute("SELECT formcode, formname, useyn, COALESCE(category, ''), updatedat, COALESCE(template, '') FROM eappr_form01t WHERE companyid = %s", (companyid,))
+        return all(eapproval.FORM_NAME.get(code) == name and str(useyn or "").strip().upper() == "N" and not category and updated is None and not template
+                   for code, name, useyn, category, updated, template in cursor.fetchall())
+    return False
 
 
 def delete_company(companyid: str) -> bool:
@@ -328,8 +420,8 @@ def delete_company(companyid: str) -> bool:
                   if row[0] not in _COMPANY_ACCOUNT_TABLES and row[0] not in _COMPANY_LOG_TABLES
                   and not row[0].endswith("_backup")]
         for table in tables:
-            # 등록 때 자동으로 넣은 기본 코드만 있으면 업무 자료가 아니다 (이름을 바꾸거나 코드를 더 넣었으면 업무 자료)
-            if table == "codemaster01t" and code_master.is_only_default_codes(cursor, companyid):
+            # 등록 때 · 처음 쓸 때 자동으로 넣은 기본값만 있으면 업무 자료가 아니다 (이름을 바꾸거나 더 넣었으면 업무 자료)
+            if table in {"codemaster01t", "eappr_form01t"} and _only_auto_defaults(cursor, companyid, table):
                 continue
             cursor.execute(f'SELECT 1 FROM "{table}" WHERE companyid = %s LIMIT 1', (companyid,))
             if cursor.fetchone():
@@ -338,6 +430,7 @@ def delete_company(companyid: str) -> bool:
         cursor.execute("DELETE FROM company_license01t WHERE companyid = %s", (companyid,))
         cursor.execute("DELETE FROM company_ai_quota01t WHERE companyid = %s", (companyid,))
         cursor.execute("DELETE FROM codemaster01t WHERE companyid = %s", (companyid,))   # 기본 코드뿐 (위에서 확인)
+        cursor.execute("DELETE FROM eappr_form01t WHERE companyid = %s", (companyid,))   # 손대지 않은 기본 양식뿐 (위에서 확인)
         cursor.execute("DELETE FROM usermenupermission01t WHERE companyid = %s", (companyid,))
         cursor.execute("DELETE FROM user01t WHERE companyid = %s", (companyid,))
         cursor.execute("DELETE FROM company01t WHERE companyid = %s", (companyid,))

@@ -1,4 +1,4 @@
-// 전자결재 (메뉴: EAPPROVAL) — 새 문서 작성 · 임시저장함 · 내 결재현황 · 결재함
+// 전자결재 (메뉴: EAPPROVAL) — 문서작성 · 임시저장함 · 보낸문서함 · 결재함
 // 양식(휴가신청서 · 출장신청서 · 업무보고서)을 작성해 신청하면 양식별 기본 결재선(결재양식관리에서 고정)대로 1차 → 2차 … 승인.
 // 서버: backend/services/eapproval/EApproval.py
 import { Fragment, memo, useCallback, useContext, useEffect, useEffectEvent, useRef, useState } from 'react';
@@ -166,7 +166,7 @@ const readRows = (doc, setup) => {
   return [['제목', c.title || doc.title], ['보고 구분', `${setup?.report_types?.[c.report_type] || c.report_type} 보고`], ['보고기간', period], ['업무 실적', c.done], ['업무 계획', c.plan], ['이슈 · 건의', c.issue]];
 };
 
-// ── 새 문서 작성: 양식 카드 고르기 ─────────────────────────────────────
+// ── 문서작성: 양식 카드 고르기 ─────────────────────────────────────
 // 분류: 전체 칩 + 분류별 칩(양식이 있는 분류만). 전체일 때는 분류 제목 아래 카드로 묶는다.
 function FormCards({ forms, categories, onPick }) {
   const [filter, setFilter] = useState('');
@@ -183,7 +183,7 @@ function FormCards({ forms, categories, onPick }) {
   </button>;
   return <Paper className={`${ea.sheetPanel} ${ea.pickPanel}`} withBorder>
     <div className={ea.pickHead}>
-      <h2>새 문서 작성</h2>
+      <h2>문서작성</h2>
       <p>작성할 결재 양식을 선택해 주세요.</p>
     </div>
     {groups.length > 1 && <div className={ea.pickFilters} role="tablist">
@@ -244,7 +244,7 @@ function WriteTab({ setup, draft, onSaved, onBack }) {
     } finally { setBusy(false); }
   };
 
-  if (!forms.length) return <Paper className={ea.sheetPanel} withBorder><div className={ea.empty}>사용할 수 있는 양식이 없습니다. 관리자에게 결재·통제 설정에서 양식 사용과 결재선 지정을 요청해 주세요.</div></Paper>;
+  if (!forms.length) return <Paper className={ea.sheetPanel} withBorder><div className={ea.empty}>사용할 수 있는 양식이 없습니다. 관리자에게 결재설정에서 양식 사용과 결재선 지정을 요청해 주세요.</div></Paper>;
   if (!formcode || !form) return <FormCards forms={forms} categories={setup?.categories} onPick={pick} />;
   return <div className={ea.writeWrap}>
     <Paper className={ea.sheetPanel} withBorder>
@@ -276,7 +276,7 @@ function WriteTab({ setup, draft, onSaved, onBack }) {
         <div className={ea.sideTitle}>신청 안내</div>
         <ul className={ea.guide} style={{ marginTop: 6 }}>
           <li>결재선은 회사에서 양식별로 지정한 순서에 따라 진행됩니다.</li>
-          <li>첫 결재 전까지는 내 결재현황에서 회수할 수 있습니다.</li>
+          <li>첫 결재 전까지는 보낸문서함에서 회수할 수 있습니다.</li>
           <li>결재자 중 한 명이라도 반려하면 결재가 종료됩니다.</li>
           {formcode === 'LEAVE' && <li>연차 · 반차(0.5일) · 반반차(0.25일)는 연차에서 차감됩니다. 주말은 제외됩니다.</li>}
         </ul>
@@ -495,18 +495,19 @@ function ListTab({ box: initialBox, setup, reloadKey, onOpenDraft, onRewrite, on
 }
 
 // 결재 문서 메뉴 4개 = 이 화면을 고정 탭으로 하나씩 연다 (예전 화면 안 탭 → 메뉴로 분리, 메뉴마다 따로 열려 쓰던 내용이 섞이지 않음).
-// 다른 메뉴로 넘어가는 흐름(신청 → 내 결재현황, 임시저장 · 회수 → 임시저장함, 다시 작성 → 새 문서 작성)은 그 메뉴 화면으로 이동한다.
+// 다른 메뉴로 넘어가는 흐름(신청 → 보낸문서함, 임시저장 · 회수 → 임시저장함, 다시 작성 → 문서작성)은 그 메뉴 화면으로 이동한다.
 // 목록은 저장 · 처리 때 'eapproval-changed' 로, 탭으로 돌아올 때 usePageReactivated 로 다시 읽는다.
 export const EAPPROVAL_BOXES = {
-  write: { path: '/EApproval', label: '새 문서 작성' },
+  write: { path: '/EApproval', label: '문서작성' },
   drafts: { path: '/EApprovalDrafts', label: '임시저장함' },
-  mine: { path: '/EApprovalMine', label: '내 결재현황' },
-  inbox: { path: '/EApprovalInbox', label: '결재함' },
+  mine: { path: '/EApprovalMine', label: '보낸문서함' },
+  inbox: { path: '/EApprovalInbox', label: '대기결재함' },
+  done: { path: '/EApprovalDone', label: '완료결재함' },
 };
 
-// ── 결재함 · 내 결재현황: 결재 문서 + 통제 승인요청 한 목록 (서버: services/eapproval/ApprovalBox.py) ──
-//  결재함: [결재 대기 | 결재 완료] — 내가 결재선에 있는 것만 (회사 전체 통제 관리는 결재·통제 설정 › 진행 문서)
-//  내 결재현황: 내가 신청한 문서 · 내가 요청한 통제 건
+// ── 결재함 · 보낸문서함: 결재 문서 + 통제 승인요청 한 목록 (서버: services/eapproval/ApprovalBox.py) ──
+//  대기결재함(todo) · 완료결재함(done): 메뉴 · 권한이 따로 (0036) — 내가 결재선에 있는 것만 (회사 전체 통제 관리는 결재설정 › 진행 문서)
+//  보낸문서함: 내가 신청한 문서 · 내가 요청한 통제 건
 //  오른쪽 상세는 고른 줄의 종류대로 기존 상세(문서 상세 · 통제 상세)를 그대로 쓴다. 권한은 목록 · 상세 · 결재 API 가 다시 확인한다.
 const BOX_STATUS = [{ value: '', label: '전체 상태' }, { value: 'PENDING', label: '진행중' }, { value: 'APPROVED', label: '완료' },
   { value: 'REJECTED', label: '반려' }, { value: 'CANCELED', label: '회수' }];
@@ -565,8 +566,7 @@ const BoxRow = memo(function BoxRow({ row, box, selected, onSelect }) {
   </tr>;
 });
 
-function BoxTab({ box: initialBox, setup, hasDoc, reloadKey, onRewrite, onWithdrawn, initial }) {
-  const [box, setBox] = useState(initialBox);
+function BoxTab({ box, setup, hasDoc, reloadKey, onRewrite, onWithdrawn, initial }) {
   const [filters, setFilters] = useState(() => ({ ...(initial ? { date_from: '', date_to: '' } : thisMonth()), status: '', category: '', q: '' }));
   const [query, setQuery] = useState(filters);
   const [result, setResult] = useState({ items: [], total: 0 });
@@ -612,10 +612,6 @@ function BoxTab({ box: initialBox, setup, hasDoc, reloadKey, onRewrite, onWithdr
   return <div className={own.split}>
     <Paper className={`${sharedClasses.panel} ${own.listPanel}`} withBorder>
       <div className={own.filterRow}>
-        {initialBox !== 'mine' && <div className={own.seg} role="radiogroup" aria-label="결재함 구분" style={{ marginRight: 4 }}>
-          <button type="button" role="radio" aria-checked={box === 'todo'} className={box === 'todo' ? own.segOn : ''} onClick={() => { setBox('todo'); setSelected(null); }}>결재 대기</button>
-          <button type="button" role="radio" aria-checked={box === 'done'} className={box === 'done' ? own.segOn : ''} onClick={() => { setBox('done'); setSelected(null); }}>결재 완료</button>
-        </div>}
         {box !== 'todo' && <div className={own.period}>
           <ErpDateInput aria-label="시작일" value={filters.date_from} onChange={(event) => { const v = event.currentTarget.value; setFilter({ date_from: v }, Boolean(v)); }} />
           <span>~</span>
@@ -665,22 +661,23 @@ export default function EApproval({ box = 'write' }) {
   const navigate = useNavigate();
   const tab = EAPPROVAL_BOXES[box] ? box : 'write';
   const access = useContext(MenuAccessContext);
-  // 메뉴권한은 화면마다 (0028): 새 문서 작성 · 임시저장함 · 내 결재현황 · 결재함. 다른 화면으로 넘어가는 흐름은 그 화면 권한이 있을 때만.
+  // 메뉴권한은 화면마다 (0028 · 0036): 문서작성 · 임시저장함 · 보낸문서함 · 대기결재함 · 완료결재함. 다른 화면으로 넘어가는 흐름은 그 화면 권한이 있을 때만.
   const master = access.companyid === '001' && access.authority === 'MASTER';
   const can = {
     write: master || (access.menuids || []).includes('EAPPROVAL'),
     drafts: master || (access.menuids || []).includes('EAPPROVAL_DRAFTS'),
     mine: master || (access.menuids || []).includes('EAPPROVAL_MINE'),
     inbox: master || (access.menuids || []).includes('EAPPROVAL_INBOX'),
+    done: master || (access.menuids || []).includes('EAPPROVAL_DONE'),
   };
-  const hasDoc = can[tab];   // 이 화면에서 결재 문서를 다루는지 (결재함 · 내 결재현황은 권한이 없으면 통제 건만)
-  const canOpen = (key) => can[key] || (key === 'inbox' && access.control?.inbox) || (key === 'mine' && access.control?.mine);
-  const withBox = tab === 'inbox' || tab === 'mine';   // 결재 문서 + 통제 한 목록
+  const hasDoc = can[tab];   // 이 화면에서 결재 문서를 다루는지 (대기 · 완료결재함 · 보낸문서함은 권한이 없으면 통제 건만)
+  const canOpen = (key) => can[key] || ((key === 'inbox' || key === 'done') && access.control?.inbox) || (key === 'mine' && access.control?.mine);
+  const withBox = tab === 'inbox' || tab === 'done' || tab === 'mine';   // 결재 문서 + 통제 한 목록
   // 다른 화면(알림 · 승인요청 안내)에서 골라 온 것: 문서 { doc } · 통제 요청 { request }
   const initialPick = location.state?.request?.requestno ? { kind: 'control', no: location.state.request.requestno, item: location.state.request }
     : location.state?.doc?.docno ? { kind: 'doc', no: location.state.doc.docno } : null;
   const [setup, setSetup] = useState(null);
-  const [draft, setDraft] = useState(() => location.state?.rewrite || null);   // 새 문서 작성에 채울 내용 (내 결재현황 → 다시 작성)
+  const [draft, setDraft] = useState(() => location.state?.rewrite || null);   // 문서작성에 채울 내용 (보낸문서함 → 다시 작성)
   const [editDraft, setEditDraft] = useState(null);  // 임시저장함에서 고치는 문서
   const [writeKey, setWriteKey] = useState(0);
   const [reloadKey, setReloadKey] = useState(0);
@@ -710,14 +707,14 @@ export default function EApproval({ box = 'write' }) {
       notifications.show({ title: '문서를 불러오지 못했습니다', message: errorText(error), color: 'red' });
     }
   };
-  // 새 문서 작성: 신청 → 내 결재현황, 임시저장 → 임시저장함 (작성 칸은 비운다)
+  // 문서작성: 신청 → 보낸문서함, 임시저장 → 임시저장함 (작성 칸은 비운다)
   const onSaved = (kind) => {
     void loadSetup();
     setDraft(null);
     setWriteKey((v) => v + 1);
     goBox(kind === 'submit' ? 'mine' : 'drafts');
   };
-  // 임시저장함에서 고치던 문서: 신청 → 내 결재현황, 저장 · 삭제 → 임시저장함 목록
+  // 임시저장함에서 고치던 문서: 신청 → 보낸문서함, 저장 · 삭제 → 임시저장함 목록
   const onDraftSaved = (kind) => {
     void loadSetup();
     setEditDraft(null);
@@ -738,7 +735,7 @@ export default function EApproval({ box = 'write' }) {
     <div className={own.body}>
       {withBox
         ? (hasDoc && !setup ? <div className={own.empty}><Loader size="sm" color="red" /></div>
-          : <BoxTab key={initialPick ? `${tab}:${location.key}` : tab} box={tab === 'inbox' ? 'todo' : 'mine'}   /* 알림 · 팝업에서 골라 오면 그 건을 선택한 채 다시 연다 */ setup={setup} hasDoc={hasDoc} reloadKey={reloadKey} onWithdrawn={onWithdrawn}
+          : <BoxTab key={initialPick ? `${tab}:${location.key}` : tab} box={tab === 'inbox' ? 'todo' : tab}   /* 알림 · 팝업에서 골라 오면 그 건을 선택한 채 다시 연다 */ setup={setup} hasDoc={hasDoc} reloadKey={reloadKey} onWithdrawn={onWithdrawn}
             onRewrite={openWrite && ((doc) => openWrite({ formcode: doc.formcode, content: doc.content }))} initial={initialPick} />)
         : !setup ? <div className={own.empty}><Loader size="sm" color="red" /></div> : <>
         {tab === 'write' && <WriteTab key={writeKey} setup={setup} draft={draft} onSaved={onSaved} />}

@@ -27,6 +27,7 @@ import { apiErrorMessage } from '../../utils/apiError';
 import { kstDate } from '../../utils/dateFormat';
 import { useUnsavedChanges } from '../../utils/dirtyRegistry';
 import useExcelGrid from './useExcelGrid';
+import { withJosa } from '../../utils/josa';
 
 // 서버 목록 API 의 page_size 상한(200)과 맞춘다 (AIOrderManage_routes.list_confirmed)
 const PAGE_SIZE_OPTIONS = [
@@ -756,7 +757,7 @@ export default function AIOrderManage() {
     for (const [field, label] of Object.entries(numeric)) {
       const value = String(filters[field] ?? '').trim();
       if (value && (!Number.isFinite(Number(value)) || Number(value) < 0)) {
-        notify(`${label}은(는) 0 이상의 숫자로 입력해 주세요.`, '조회조건 확인');
+        notify(`${withJosa(label, '은/는')} 0 이상의 숫자로 입력해 주세요.`, '조회조건 확인');
         return;
       }
     }

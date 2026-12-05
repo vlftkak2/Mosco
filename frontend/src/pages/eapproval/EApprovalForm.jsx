@@ -1,5 +1,5 @@
-// 결재·통제 설정 · 휴가설정 (메뉴권한: 결재·통제 설정 = EAPPROVAL_FORM · CONTROL_MANAGEMENT, 휴가설정 = EAPPROVAL_LEAVE_SETTING) — 양식 사용 여부 · 양식별 기본 결재선(고정) · 휴가 시간 · 직원별 연차 발생 일수
-// 결재·통제 설정의 [결재 · 통제] 탭 = 위 승인 통제(메뉴권한 '승인 통제' · 통제 대상 · 금액 조건 · 여신 · 대상별 결재선) · 아래 전자결재 양식 — 전자결재 결재선과
+// 결재설정 · 휴가설정 (메뉴권한: 결재설정 = EAPPROVAL_FORM · CONTROL_MANAGEMENT, 휴가설정 = EAPPROVAL_LEAVE_SETTING) — 양식 사용 여부 · 양식별 기본 결재선(고정) · 휴가 시간 · 직원별 연차 발생 일수
+// 결재설정의 [결재 · 통제] 탭 = 위 승인 통제(메뉴권한 '승인 통제' · 통제 대상 · 금액 조건 · 여신 · 대상별 결재선) · 아래 전자결재 양식 — 전자결재 결재선과
 // 통제 결재선을 한 메뉴에서 관리한다. 탭마다 권한이 따로라, 한쪽 권한만 있으면 그 탭만 보인다.
 // 양식 추가 · 입력칸 수정은 양식관리 화면 (EApprovalFormManage.jsx)
 // 서버: backend/services/eapproval/EApproval.py (admin_settings · save_admin), 통제: backend/services/control/Approval.py
@@ -126,7 +126,7 @@ const PENDING_KINDS = {
     head: '결재자가 사용중지되었거나 전자결재 권한이 없어 멈춘 문서는 결재자를 변경하거나 반려할 수 있습니다.',
     search: '문서번호, 제목, 신청자 검색', unit: '문서', empty: '진행 중인 문서가 없습니다.', emptySearched: '조건에 맞는 문서가 없습니다.',
     hint: PENDING_HINT, changeHint: '이 문서에만 적용되며 양식의 기본 결재선은 그대로입니다.',
-    rejectTitle: '문서를 반려할까요?', rejectText: <>결재가 종료되며, 신청자는 내 결재현황에서<br />다시 작성할 수 있습니다.</>,
+    rejectTitle: '문서를 반려할까요?', rejectText: <>결재가 종료되며, 신청자는 보낸문서함에서<br />다시 작성할 수 있습니다.</>,
   },
   control: {
     url: '/api/control/admin/pending', filterKey: 'target', filterLabel: '구분',
@@ -139,7 +139,7 @@ const PENDING_KINDS = {
     search: '요청번호, 거래처, 요청자 검색', unit: '요청', empty: '진행 중인 통제 요청이 없습니다.', emptySearched: '조건에 맞는 통제 요청이 없습니다.',
     hint: { blocked: '현재 결재자가 사용중지 상태여서 결재가 진행되지 않는 요청입니다.', warn: '현재는 진행 중이지만, 다음 단계 결재자가 사용중지 상태여서 해당 단계에서 멈출 요청입니다.' },
     changeHint: '이 요청에만 적용되며 통제 결재선은 그대로입니다.',
-    rejectTitle: '요청을 반려할까요?', rejectText: <>요청이 종료되며 저장되지 않습니다.<br />요청자는 내 결재현황에서 결과를 확인할 수 있습니다.</>,
+    rejectTitle: '요청을 반려할까요?', rejectText: <>요청이 종료되며 저장되지 않습니다.<br />요청자는 보낸문서함에서 결과를 확인할 수 있습니다.</>,
   },
 };
 function PendingTab({ reloadKey, kind = 'doc' }) {
@@ -209,8 +209,8 @@ function PendingTab({ reloadKey, kind = 'doc' }) {
   const rows = data.docs;
   const searched = Boolean(query.q.trim() || query.formcode || query.date_from || query.date_to);
   const changeDoc = change?.doc;
-  const taken = changeDoc ? changeDoc.steps.filter((x) => x.status === 'WAIT' && x.step !== change.step).map((x) => x.approver) : [];
-  // 새 결재자: 신청자 · 이미 남은 단계 결재자 · 관리자 본인은 고를 수 없다 (서버도 같은 규칙)
+  const taken = changeDoc ? changeDoc.steps.filter((x) => (x.status === 'WAIT' && x.step !== change.step) || x.status === 'APPROVED').map((x) => x.approver) : [];
+  // 새 결재자: 신청자 · 이미 남은 단계 결재자 · 이미 승인한 결재자 · 관리자 본인은 고를 수 없다 (서버도 같은 규칙)
   const approverOptions = (data.approvers || []).filter((x) => x.email !== changeDoc?.writer && x.email !== me && !taken.includes(x.email))
     .map((x) => ({ value: x.email, label: `${x.name}${x.team ? ` · ${x.team}` : ''}${x.position ? ` ${x.position}` : ''}` }));
   const modalProps = { centered: true, size: 420, withCloseButton: false, padding: 0, radius: 16, returnFocus: false, overlayProps: { backgroundOpacity: 0.2 },
@@ -332,10 +332,10 @@ function PendingTab({ reloadKey, kind = 'doc' }) {
 }
 
 // 한 화면을 두 메뉴로 나눠 쓴다 (탭 → 메뉴 분리). 저장은 보고 있는 탭 부분만 보내므로 두 메뉴가 서로의 설정을 덮어쓰지 않는다.
-//  결재 › 결재·통제 설정 (/EApprovalForm): [결재 · 통제] (승인 통제 위 · 전자결재 양식 아래 — 양식은 계속 늘어난다) / [진행 문서]
+//  결재 › 결재설정 (/EApprovalForm): [결재 · 통제] (승인 통제 위 · 전자결재 양식 아래 — 양식은 계속 늘어난다) / [진행 문서]
 //  인사 › 휴가설정 (/LeaveSetting):  휴가 시간 / 연차 관리
 const FORM_SCREENS = {
-  approval: { group: '결재', title: '결재·통제 설정', tabs: [['lines', '결재 · 통제'], ['pending', '진행 문서']] },
+  approval: { group: '결재', title: '결재설정', tabs: [['lines', '결재 · 통제'], ['pending', '진행 문서']] },
   leave: { group: '인사', title: '휴가설정', tabs: [['times', '휴가 시간'], ['leave', '연차 관리']] },
 };
 // 예전 탭 주소(?tab=forms · ?tab=control)는 [결재 · 통제] 탭으로
@@ -344,8 +344,8 @@ const formsKey = (forms) => JSON.stringify((forms || []).map((f) => [f.formcode,
 
 export default function EApprovalForm({ screen = 'approval' }) {
   const base = FORM_SCREENS[screen] || FORM_SCREENS.approval;
-  // 권한 (화면마다 — 0028): 결재·통제 설정 = 전자결재(EAPPROVAL_FORM: 양식 · 결재선 · [진행 문서]) · 승인 통제(CONTROL_MANAGEMENT),
-  //  휴가설정 = EAPPROVAL_LEAVE_SETTING. 결재·통제 설정은 한쪽 권한만 있으면 그 구역만 보인다.
+  // 권한 (화면마다 — 0028): 결재설정 = 전자결재(EAPPROVAL_FORM: 양식 · 결재선 · [진행 문서]) · 승인 통제(CONTROL_MANAGEMENT),
+  //  휴가설정 = EAPPROVAL_LEAVE_SETTING. 결재설정은 한쪽 권한만 있으면 그 구역만 보인다.
   const access = useContext(MenuAccessContext);
   const master = access.companyid === '001' && access.authority === 'MASTER';
   const canForm = master || (access.menuids || []).includes(screen === 'leave' ? 'EAPPROVAL_LEAVE_SETTING' : 'EAPPROVAL_FORM');
@@ -522,7 +522,7 @@ const FormsSection = memo(function FormsSection({ forms, users, setData, dirty =
           </td>
         </tr>)}
     </GridTable></div>
-    <div className={own.blockHead}><span>신청 시점의 결재선이 문서에 적용되며 1차부터 순서대로 결재합니다. 새로 추가한 양식은 결재선을 지정하고 사용을 켠 뒤 저장하면 새 문서 작성에 표시됩니다. 변경 사항은 상단 [저장] 버튼으로 저장합니다.</span></div>
+    <div className={own.blockHead}><span>신청 시점의 결재선이 문서에 적용되며 1차부터 순서대로 결재합니다. 새로 추가한 양식은 결재선을 지정하고 사용을 켠 뒤 저장하면 문서작성에 표시됩니다. 변경 사항은 상단 [저장] 버튼으로 저장합니다.</span></div>
   </section>;
 });
 

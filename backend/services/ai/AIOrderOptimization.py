@@ -36,6 +36,7 @@ from services.ai.numbering import next_number
 from services.ai.stock_links import allocate_coil_run, kg_step, link_label, linked_orders_sql, plan_outstanding_sql, stock_shares
 from services.ai import sheet_engine as SE
 from services.ai import sheet_alloc as SA
+from validation_messages import josa
 
 TRIM_LOSS_DEFAULT = 4.0            # 기본 로스(mm) - 회사 기본값
 STEEL_DENSITY = 7.85e-6            # kg / mm³
@@ -1811,7 +1812,7 @@ def list_plans(companyid: str, status: str = "OPEN") -> dict:
         cur.execute("""
             SELECT p.planno, p.materialtype, p.status, p.rawkind, p.itemname, p.thickness, p.width, p.length, p.rawweight, p.rawsheets,
                    p.combo, p.yieldrate, p.inputweight, p.lossweight, p.created_at, p.updated_at,
-                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = p.created_by LIMIT 1), p.created_by) AS created_by,
+                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = p.created_by ORDER BY (u.companyid = p.companyid) DESC, u.companyid LIMIT 1), p.created_by) AS created_by,
                    (SELECT string_agg(DISTINCT d.orderid || '-' || d.orderlineno, ', ') FROM aiplan02t d
                      WHERE d.companyid = p.companyid AND d.planno = p.planno AND d.linekind = 'ORDER') AS lines
             FROM aiplan01t p WHERE p.companyid = %s AND p.status = ANY(%s)
@@ -1918,7 +1919,7 @@ def cancel_plan(companyid: str, planno: str, actor=None) -> bool:
             # 짧게: 무엇 때문에 · 무엇을 하면 되는지
             reason = "가공완료된 계획이라" if row["status"] == "DONE" else "가공등록된 차수가 있어"
             raise ValueError(f"{reason} 취소할 수 없습니다."
-                             + (f" 재고가공등록에서 {docs}을(를) 먼저 삭제해 주세요." if docs else ""))
+                             + (f" 재고가공등록에서 {josa(docs, '을를')} 먼저 삭제해 주세요." if docs else ""))
         if row["status"] == "CONFIRMED":
             cur.execute("""UPDATE aiorder02t d SET optimize_status = 'WAITING', updated_at = CURRENT_TIMESTAMP, updated_by = COALESCE(%s, d.updated_by)
                            FROM aiplan02t p WHERE p.companyid = %s AND p.planno = %s AND p.linekind = 'ORDER'

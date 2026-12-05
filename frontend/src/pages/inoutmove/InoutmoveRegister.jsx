@@ -23,6 +23,7 @@ import { useUnsavedChanges } from '../../utils/dirtyRegistry';
 import { apiErrorMessage } from '../../utils/apiError';
 import { useRequestKey } from '../../utils/requestKey';
 import { loadMaster, peekMaster } from '../../utils/masterCache';
+import { withJosa } from '../../utils/josa';
 
 // 서버 get_transfer 의 delete_lock_* → 배지 · 삭제 창 값
 const lockOf = (doc) => ({ label: doc?.delete_lock_label || '', message: doc?.delete_lock || '', docs: doc?.delete_lock_docs || [] });
@@ -702,7 +703,7 @@ export default function InoutmoveRegister() {
     if (!String(header.receptdate || '').trim()) missing.push('이동일자');
     if (!header.towarehousecode) missing.push('입고 창고');
     if (missing.length) {
-      notifications.show({ title: '기본 정보 입력', message: `${missing.join(', ')}을(를) 입력한 뒤 현재고 조회를 눌러 주세요.`, color: 'orange' });
+      notifications.show({ title: '기본 정보 입력', message: `${withJosa(missing.join(', '), '을/를')} 입력한 뒤 현재고 조회를 눌러 주세요.`, color: 'orange' });
       if (!header.towarehousecode) focusToWarehouse();
       return;
     }

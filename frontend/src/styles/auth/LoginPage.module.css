@@ -327,3 +327,17 @@
   .submit,
   .input { transition: none; }
 }
+
+/* 사업장 선택 (계정이 들어갈 수 있는 사업장이 여러 곳일 때) */
+.choiceEmail { color: var(--ink); font-weight: 700; }
+.companyList { display: flex; max-height: 280px; flex-direction: column; gap: 8px; margin: 0 0 24px; overflow-y: auto; }
+.companyItem { display: flex; width: 100%; min-height: 54px; align-items: center; gap: 12px; padding: 0 16px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--ink); font: inherit; font-size: 15px; text-align: left; cursor: pointer; transition: border-color .15s, box-shadow .15s, background .15s; }
+.companyItem:hover { border-color: #c9cdd4; }
+.companyItem:focus-visible { outline: none; border-color: var(--red); box-shadow: 0 0 0 3px rgba(209, 31, 38, .1); }
+.companyOn, .companyOn:hover { border-color: var(--red); background: #fff7f7; box-shadow: 0 0 0 3px rgba(209, 31, 38, .08); }
+.companyRadio { position: relative; width: 18px; height: 18px; flex: none; border: 2px solid #c9cdd4; border-radius: 50%; }
+.companyOn .companyRadio { border-color: var(--red); }
+.companyOn .companyRadio::after { position: absolute; inset: 3px; border-radius: 50%; background: var(--red); content: ''; }
+.companyName { min-width: 0; flex: 1 1 auto; overflow: hidden; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.backLink { display: block; margin: 16px auto 0; padding: 4px 8px; border: 0; background: none; color: var(--g3); font: inherit; font-size: 13px; cursor: pointer; }
+.backLink:hover:not(:disabled) { color: var(--red); text-decoration: underline; }

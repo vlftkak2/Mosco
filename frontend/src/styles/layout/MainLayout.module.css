@@ -197,6 +197,11 @@
 .tdot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--sh-blue); }
 .tnName { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tnChev { flex: none; color: var(--sh-t3); }
+/* 사업장 전환 버튼 (들어갈 사업장이 여러 곳일 때) */
+.tnButton { border: 0; font: inherit; cursor: pointer; }
+.tnButton:hover { background: var(--sh-fld-h, var(--sh-fld)); box-shadow: inset 0 0 0 1px var(--sh-line, rgba(0,0,0,.08)); }
+.siteCurrent { font-weight: 700; }
+.siteNow { color: var(--sh-t3); font-size: 11px; }
 
 .hsearch { display: flex; width: 190px; min-width: 120px; height: 32px; flex: 0 1 190px; align-items: center; gap: 6px; padding: 0 6px 0 10px; border-radius: 9px; background: var(--sh-fld); color: var(--sh-t3); cursor: text; }
 .hsearch:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--sh-red) 35%, transparent); }

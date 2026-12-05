@@ -176,8 +176,8 @@ _SELECT_SQL = ", ".join(
 )
 _ORDER_SQL = "r.receptdate ASC, r.receiptno ASC, r.kind_order ASC, r.lineno ASC"
 # 등록자·수정자 이름은 페이지로 자른 행에만 붙인다
-_USER_JOINS = """LEFT JOIN user01t AS cu ON cu.email = r.created_by
-                 LEFT JOIN user01t AS uu ON uu.email = r.updated_by"""
+_USER_JOINS = """LEFT JOIN LATERAL (SELECT u.username FROM user01t u WHERE u.email = r.created_by ORDER BY (u.companyid = r.companyid) DESC, u.companyid LIMIT 1) AS cu ON TRUE
+                 LEFT JOIN LATERAL (SELECT u.username FROM user01t u WHERE u.email = r.updated_by ORDER BY (u.companyid = r.companyid) DESC, u.companyid LIMIT 1) AS uu ON TRUE"""
 
 
 # 엑셀: 행이 이만큼 이하면 메모리에서 바로 만든다 (임시파일로 나눠 쓰는 것보다 2~3배 빠름). 넘으면 메모리를 아끼려고 나눠 쓴다.

@@ -63,7 +63,7 @@ def test_payroll_other_tenant_and_no_menu(api):
         assert dumps(PAY_TABLES, "T01") == before, "T02 요청으로 T01 급여가 바뀌었다"
         assert not [r for r in dump("pay_slip01t", "T02") if T01_USER in r], "T02 에 T01 직원 급여가 생겼다"
 
-        # 같은 회사, 메뉴 권한 없음: 급여대장 · 내 급여 모두 403
+        # 같은 회사, 메뉴 권한 없음: 급여대장 · 나의 급여 모두 403
         for path, params in (("/api/payroll/slips", {"payym": PAYYM}),
                              ("/api/payroll/ledger-period", {"from_ym": PAYYM, "to_ym": PAYYM}),
                              ("/api/payroll/my", None)):
@@ -71,7 +71,7 @@ def test_payroll_other_tenant_and_no_menu(api):
         assert api.put("/api/payroll/slips", T01_NOMENU, json={"payym": PAYYM, "useremail": T01_NOMENU,
                                                                 "paydate": "2026-09-25", "slip": {}}).status_code == 403
 
-        # 내 급여현황: 본인 것만
+        # 나의 급여: 본인 것만
         mine = ok(api.get("/api/payroll/my", T01_USER))
         assert "3100000" in str(mine).replace(",", "") or "3100000.0" in str(mine)
         assert T01_USER not in str(ok(api.get("/api/payroll/my", T01_MASTER))).replace(T01_MASTER, "")

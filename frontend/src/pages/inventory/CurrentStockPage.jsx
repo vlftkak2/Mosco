@@ -223,7 +223,14 @@ export default function CurrentStockPage() {
       const link = document.createElement('a');
       link.href = url; link.download = `현재고현황_${todayKST().replaceAll('-', '')}.xlsx`;
       document.body.appendChild(link); link.click(); link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch { notifications.show({ title: '엑셀 다운로드 실패', message: '현재고를 엑셀로 저장하지 못했습니다.', color: 'red' }); }
+    } catch (error) {
+      // 파일로 받는 요청이라 오류 내용도 파일(Blob)로 온다 → 서버가 알려 준 이유(예: 날짜 순서)를 꺼내 보여 준다
+      let message = '현재고를 엑셀로 저장하지 못했습니다.';
+      if (error.response?.data instanceof Blob) {
+        try { message = JSON.parse(await error.response.data.text()).detail || message; } catch { /* 기본 문구 유지 */ }
+      }
+      notifications.show({ title: '엑셀 다운로드 실패', message, color: 'red' });
+    }
     finally { setExporting(false); }
   };
 

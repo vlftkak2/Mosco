@@ -70,6 +70,38 @@ def supply_amount(basis: str, weight, qty, length, unitprice) -> Decimal:
         Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+_FIELD_JOSA = {"중량": ("중량이", "중량을"), "수량": ("수량이", "수량을"), "길이": ("길이가", "길이를")}
+
+
+def missing_base_field(basis: str, weight, qty, length, unitprice) -> str | None:
+    """단가가 있는데 계산 기준의 기준량(중량 · 수량 · 길이)이 비었거나 0이면 그 칸 이름('길이' 등), 아니면 None.
+    예전에는 이런 줄이 조용히 0원으로 저장됐다 (12/05 결정: 저장을 막는다). 단가 0 은 일부러 0원이므로 막지 않는다."""
+    try:
+        if Decimal(str(unitprice or 0)) == 0:
+            return None
+    except Exception:
+        return None
+    field = {QTY: "수량", LENGTH: "길이"}.get(basis, "중량")
+    value = {TON: weight, QTY: qty, LENGTH: length}.get(basis, weight)
+    try:
+        amount = Decimal(str(value)) if value not in (None, "") else Decimal("0")
+    except Exception:
+        amount = Decimal("0")
+    return field if amount == 0 else None
+
+
+def missing_base_message(row_label: str, field: str, unit_name: str = "", stock_word: str = "",
+                         advice: str = "다른 단가단위를 골라 주세요.") -> str:
+    """'3행' + '길이' → 화면 안내 한 문장.
+    stock_word: 그 값이 입력 칸이 아니라 재고에서 오는 경우의 이름 ('재고' — 매출의 길이, '기초재고' — 단가 수정).
+    advice: 그 화면에서 할 수 있는 해결 방법 (저장된 매출 줄은 단가단위를 바꿀 수 없다)."""
+    subject, object_ = _FIELD_JOSA.get(field, (f"{field}이", f"{field}을"))
+    unit_text = f"단가단위({unit_name})" if unit_name else "단가단위"
+    if stock_word:
+        return f"{row_label} {stock_word}에 {subject} 없어 {field} 기준 {unit_text}로는 금액을 계산할 수 없습니다. {advice}"
+    return f"{row_label} {unit_text}가 {field} 기준이라 {object_} 입력해 주세요."
+
+
 def share_basis(basis: str) -> str:
     """반품 금액 나누기 기준: 수량 · 길이 단가는 수량 비율(한 줄 길이는 같다), 중량 · 톤은 중량 비율."""
     return "QTY" if basis in (QTY, LENGTH) else "WEIGHT"

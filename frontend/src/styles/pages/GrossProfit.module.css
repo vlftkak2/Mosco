@@ -21,8 +21,9 @@
 .statLabel { color: var(--dk-tx-5d6b80, #5d6b80) !important; font-size: 12px !important; font-weight: 600 !important; }
 .statValue { overflow: hidden; color: var(--dk-tx-182538, #182538) !important; font-size: 18px !important; font-weight: 700 !important; font-variant-numeric: tabular-nums; letter-spacing: -.2px; text-overflow: ellipsis; white-space: nowrap; }
 .statSub { overflow: hidden; color: var(--dk-tx-8b95a3, #8b95a3) !important; font-size: 11px !important; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
-.toneGain { color: var(--dk-tx-182538, #182538) !important; }
-.toneLoss { color: var(--dk-tx-dc2626, #dc2626) !important; }
+.statValue.toneGain { color: var(--dk-tx-182538, #182538) !important; }
+/* 요약 카드의 마이너스 금액: 표의 손실(파랑)과 같은 색 */
+.statValue.toneLoss, .page .statValue.toneLoss { color: var(--dk-tx-1d4ed8, #1d4ed8) !important; }
 
 /* 결과 머리줄 왼쪽 (제목 · 건수 · 기간 · 안내): 좁으면 안내 문구가 잘린다 */
 .toolbarLeft { min-width: 0; overflow: hidden; }
@@ -33,10 +34,12 @@
 .profitCell { font-weight: 700; }
 .table .profitUp, .profitTable td.profitUp { color: var(--dk-tx-dc2626, #dc2626) !important; }
 .table .profitDown, .profitTable td.profitDown { color: var(--dk-tx-1d4ed8, #1d4ed8) !important; }
-.lossRow > td { color: var(--dk-tx-dc2626, #dc2626) !important; }
+/* 손실 행: 글자는 그대로 두고 연한 파랑 바탕 + 왼쪽 파랑 막대 (이익금액 · 마진율만 파랑 글자) */
+.lossRow > td { background: var(--dk-bg-f5f9ff, #f5f9ff) !important; }
+.lossRow > td:first-child { box-shadow: inset 3px 0 var(--dk-tx-2563eb, #2563eb); }
+.lossRow:hover > td { background: var(--dk-bg-eef5ff, #eef5ff) !important; }
 .marginUp { color: var(--dk-tx-dc2626, #dc2626); font-weight: 600; white-space: nowrap; }
 .marginDown { color: var(--dk-tx-1d4ed8, #1d4ed8); font-weight: 600; white-space: nowrap; }
-.lossRow .marginDown { color: var(--dk-tx-1d4ed8, #1d4ed8); }
 .marginNone { color: var(--dk-tx-a0a9b6, #a0a9b6); }
 .groupRow { cursor: pointer; }
 .groupRow > td { height: 34px; padding: 0 10px !important; background: var(--dk-bg-f7f9fc, #f7f9fc) !important; box-shadow: inset 3px 0 #9fb3cc; color: var(--dk-tx-1f4f8f, #1f4f8f) !important; text-align: left !important; }

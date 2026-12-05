@@ -19,6 +19,7 @@ from psycopg2.extras import RealDictCursor
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 import db
+from validation_messages import josa
 
 PLATFORM_COMPANY = "001"
 MENU_ID = "USER_MANAGEMENT"
@@ -179,7 +180,7 @@ def _check_retire(cursor, user: dict, target: dict, data: "UserInfoInput") -> No
     future = data.retiredate > _today()
     items = ["로그인 차단 (계정 비활성 · 접속 중이면 종료)", "급여 · 연차 · 결재 기록은 보존"]
     if impacts["brief"]:
-        items.append(f"결재선 변경 필요 (결재·통제 설정): {impacts['brief']}")
+        items.append(f"결재선 변경 필요 (결재설정): {impacts['brief']}")
     raise RetireConfirmRequired({
         "code": "RETIRE_DEACTIVATE",
         "message": f"퇴사일 {data.retiredate.isoformat()}{' (미래 날짜)' if future else ''} · 저장 즉시 적용",
@@ -229,7 +230,7 @@ def update_user(user: dict, data: UserInfoInput):
                  retiring, retiring, user.get("email"), user["companyid"], data.email],
             )
     except pg_errors.UniqueViolation as error:
-        raise ValueError(f"사원번호 {data.empno}은(는) 이미 다른 사용자가 쓰고 있습니다.") from error
+        raise ValueError(f"사원번호 {josa(data.empno, '은는')} 이미 다른 사용자가 쓰고 있습니다.") from error
     item = get_user(user, data.email)
     item["deactivated"] = retiring
     item["notice"] = ""

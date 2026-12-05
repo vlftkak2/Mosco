@@ -134,7 +134,7 @@ def test_approval_line_amount_uses_basis():
     ("M", "LENGTH"), ("METER", "LENGTH"), ("개", "WEIGHT"), ("박스", "WEIGHT"),
 ])
 def test_legacy_name_rule_same_in_python_and_sql(name, expected):
-    """계산 기준이 없는 옛 코드만 쓰는 이름 규칙: 파이썬과 SQL(매출이익 · 매입현황 · 반품 목록)이 같아야 한다."""
+    """계산 기준이 없는 옛 코드만 쓰는 이름 규칙: 파이썬과 SQL(매출이익 · 반품 목록)이 같아야 한다."""
     assert price_unit_module.guess_basis("9", name) == expected
     assert scalar(f"SELECT {price_unit_module.guess_sql(repr('9 ' + name))}") == expected
 
@@ -172,3 +172,142 @@ def test_approval_amount_uses_lot_length_for_length_basis(api):
     finally:
         ok(api.delete(f"/api/inbound-register/receipts/{inno}"))
         execute("DELETE FROM codemaster01t WHERE companyid = %s AND groupcode = 'PRICE_UNIT' AND code = 'P5'", (C,))
+
+
+def test_inbound_search_weight_is_kg_for_ton_lines(api):
+    """매입현황 중량은 단가기준과 관계없이 kg (12/05 결정). 톤 단가 줄을 톤으로 바꾸면 요약 총중량에 kg와 톤이 섞였다."""
+    inno, _ = create_inbound(api, "2026-12-03", lines=[inbound_line(qty="1", weight="1000", unitprice="900", unit="2"),
+                                                     inbound_line(qty="1", weight="500", unitprice="1", unit="1")])
+    try:
+        body = ok(api.get("/api/inbound-search/details", params={"date_from": "2026-12-03", "date_to": "2026-12-03", "receiptno": inno}))
+        assert sorted(D(str(row["weight"])) for row in body["items"] if row["receiptno"] == inno) == [D("500"), D("1000")]
+        assert D(str(body["summary"]["total_weight"])) == D("1500")
+    finally:
+        ok(api.delete(f"/api/inbound-register/receipts/{inno}"))
+
+
+# ── 12/05 결정: 계산 기준 값이 비면 0원으로 저장되던 것을 막는다 · 단가단위 이름은 겹치지 않게 ──────────────
+@pytest.fixture
+def unit_meter(api):
+    """길이 기준 단가단위 P5 '미터'."""
+    execute("DELETE FROM codemaster01t WHERE companyid = %s AND groupcode = 'PRICE_UNIT' AND code = 'P5'", (C,))
+    ok(api.put(f"{BASE}/PRICE_UNIT", json={"items": [_item("P5", "미터", "길이", is_new=True)]}))
+    yield "P5"
+    execute("DELETE FROM codemaster01t WHERE companyid = %s AND groupcode = 'PRICE_UNIT' AND code = 'P5'", (C,))
+
+
+def _blocked(response, *words):
+    assert response.status_code in (400, 409), (response.status_code, response.text[:300])
+    detail = response.json().get("detail") or response.json().get("message") or ""
+    assert all(word in detail for word in words), detail
+    assert "0원" not in detail and "None" not in detail
+    return detail
+
+
+def test_inbound_blocks_empty_base_quantity(api, unit_meter):
+    before = scalar("SELECT COUNT(*) FROM inbound01t WHERE companyid = %s", (C,))
+    payload = lambda line: {"receiptno": "", "receptdate": "2026-12-03", "customcode": "V001", "customname": "", "manager": "",  # noqa: E731
+                            "description": "", "is_new": True, "items": [inbound_line(), line], "expenses": []}
+    for line, word in ((inbound_line(length="", unit=unit_meter), "길이를"), (inbound_line(length="0", unit=unit_meter), "길이를"),
+                       (inbound_line(length=None, unit=unit_meter), "길이를")):
+        _blocked(api.put("/api/inbound-register/receipts", json=payload(line)), "2행", word)
+    # 매입의 수량 · 중량은 입력 형식 검사(필수 · 0보다 큰 값)에서 먼저 막힌다
+    assert api.put("/api/inbound-register/receipts", json=payload(inbound_line(weight="0"))).status_code == 422
+    assert api.put("/api/inbound-register/receipts", json=payload(inbound_line(qty=None))).status_code == 422
+    assert scalar("SELECT COUNT(*) FROM inbound01t WHERE companyid = %s", (C,)) == before, "막힌 저장은 아무것도 남기지 않는다"
+    # 공급가를 직접 넣은 줄은 그대로 저장된다 (매입 단가는 입력 형식 검사에서 0보다 커야 한다)
+    saved = []
+    try:
+        inno, _ = create_inbound(api, "2026-12-03", lines=[inbound_line(length="", unit=unit_meter, unitprice="100", supplyamt="5000")])
+        saved.append(inno)
+        assert one("SELECT supplyamt FROM inbound02t WHERE companyid = %s AND receiptno = %s", (C, inno))["supplyamt"] == D("5000")
+    finally:
+        for inno in saved:
+            ok(api.delete(f"/api/inbound-register/receipts/{inno}"))
+
+
+def test_outbound_blocks_length_unit_on_lot_without_length(api, unit_meter):
+    """매출 길이는 재고 로트에서 온다 → 길이 없는 재고를 길이 단가로 팔면 0원 → 막는다 (등록 · 수정 · 단가만 수정)."""
+    inno, (src,) = create_inbound(api, "2026-12-03", lines=[inbound_line(length="", qty="10", weight="1000", unit="1")])
+    sale = None
+    try:
+        sales_before = scalar("SELECT COUNT(*) FROM outbound01t WHERE companyid = %s", (C,))
+        body = {"receiptno": "", "receptdate": "2026-12-03", "customcode": "C001", "customname": "", "manager": "", "destination": "",
+                "description": "", "is_new": True, "expenses": []}
+        _blocked(api.post("/api/outbound-register/receipts", json={**body, "items": [outbound_line(src, 2, 200, unitprice="10", unit=unit_meter)]}),
+                 "1행", "재고에 길이가 없어", "미터", "공급가를 직접 입력")   # 매출 화면은 단가단위를 못 바꾼다 (12/05 검토 ①)
+        assert scalar("SELECT COUNT(*) FROM outbound01t WHERE companyid = %s", (C,)) == sales_before
+        # 중량 단가로는 판매 가능 → 수정에서 길이 단가로 바꾸면 막힘
+        sale = ok(api.post("/api/outbound-register/receipts", json={**body, "items": [outbound_line(src, 2, 200, unitprice="10")]}))["receiptno"]
+        _blocked(api.put("/api/outbound-register/receipts", json={**body, "receiptno": sale, "is_new": False,
+                                                                 "items": [outbound_line(src, 2, 200, unitprice="10", unit=unit_meter)]}),
+                 "재고에 길이가 없어")
+        assert one("SELECT supplyamt FROM outbound02t WHERE companyid = %s AND receiptno = %s", (C, sale))["supplyamt"] == D("2000.00")
+        # 단가만 수정: (예전 자료처럼) 길이 단가로 저장된 줄 → 단가를 바꾸면 막힘, 그대로면 통과
+        execute("UPDATE outbound02t SET unit = '미터' WHERE companyid = %s AND receiptno = %s", (C, sale))
+        lineno = one("SELECT lineno FROM outbound02t WHERE companyid = %s AND receiptno = %s", (C, sale))["lineno"]
+        _blocked(api.patch(f"/api/outbound-register/receipts/{sale}/sales-fields", json={"prices": [{"lineno": lineno, "unitprice": "20"}]}),
+                 f"순번 {lineno}", "길이", "삭제한 뒤 다른 단가단위로 다시 등록")
+        assert one("SELECT unitprice FROM outbound02t WHERE companyid = %s AND receiptno = %s", (C, sale))["unitprice"] == D("10")
+        execute("UPDATE outbound02t SET unit = 'Kg' WHERE companyid = %s AND receiptno = %s", (C, sale))
+    finally:
+        if sale:
+            ok(api.delete(f"/api/outbound-register/receipts/{sale}"))
+        ok(api.delete(f"/api/inbound-register/receipts/{inno}"))
+
+
+def test_stock_stand_blocks_empty_base_quantity(api, unit_meter):
+    stand = {"itemcode": "I001", "itemname": "테스트코일", "materialcode": "1", "materialname": "SS400", "thickness": "2.0",
+             "width": "1219", "length": None, "qty": "3", "qtyunit": "1", "weight": "900", "warehousecode": "W1",
+             "warehousecodename": "본사창고", "unit": unit_meter, "unitprice": "500"}
+    before = {row["lineno"] for row in rows("SELECT lineno FROM standstock01t WHERE companyid = %s", (C,))}
+    _blocked(api.post("/api/stock-stand/items", json={"standdate": "2026-12-01", "items": [stand]}), "1행", "길이를")
+    added = []
+    try:
+        # 중량 단가로 등록 → 단가 수정에서 길이 단가로 바꾸면 막힘
+        ok(api.post("/api/stock-stand/items", json={"standdate": "2026-12-01", "items": [{**stand, "unit": "1"}]}))
+        added = [row["lineno"] for row in rows("SELECT lineno FROM standstock01t WHERE companyid = %s", (C,)) if row["lineno"] not in before]
+        assert len(added) == 1
+        _blocked(api.put("/api/stock-stand/items/prices", json={"items": [{"lineno": added[0], "unit": unit_meter, "unitprice": "500"}]}),
+                 f"순번 {added[0]}", "기초재고에 길이가 없어")
+        assert one("SELECT unit, supplyamt FROM standstock01t WHERE companyid = %s AND lineno = %s", (C, added[0])) == {"unit": "1", "supplyamt": D("450000.00")}
+    finally:
+        if added:
+            ok(api.delete("/api/stock-stand/items", json={"delete_all": False, "linenos": added}))
+
+
+def test_price_unit_names_must_be_unique(api):
+    """매출상세는 단가단위를 이름으로 저장 → 같은 이름이 둘이면 어느 계산 기준인지 몰라 금액이 틀어졌다 (12/05 재검증 P1)."""
+    codes = ("P6", "P7", "P8", "P9")
+    clean = lambda: execute("DELETE FROM codemaster01t WHERE companyid = %s AND groupcode = 'PRICE_UNIT' AND code = ANY(%s)", (C, list(codes)))  # noqa: E731
+    count = lambda: scalar("SELECT COUNT(*) FROM codemaster01t WHERE companyid = %s AND groupcode = 'PRICE_UNIT'", (C,))  # noqa: E731
+    clean()
+    try:
+        ok(api.put(f"{BASE}/PRICE_UNIT", json={"items": [_item("P7", "개", "수량", is_new=True)]}))
+        base = count()
+        for name, words in (("개", ("'개'", "겹칩니다")), (" 개 ", ("겹칩니다",)), ("kg", ("겹칩니다", "1")),   # 기본 'Kg' 와 대소문자만 다름
+                            ("1", ("코드(1)",)), ("P7", ("코드(P7)",))):
+            _blocked(api.put(f"{BASE}/PRICE_UNIT", json={"items": [_item("P6", name, "중량", is_new=True)]}), *words)
+            assert count() == base, f"막힌 저장 '{name}' 은 아무것도 남기지 않는다"
+        # 한 번에 둘을 같은 이름으로
+        _blocked(api.put(f"{BASE}/PRICE_UNIT", json={"items": [_item("P8", "롤", "수량", is_new=True), _item("P9", "롤", "중량", is_new=True)]}),
+                 "겹칩니다")
+        # 기존 코드의 이름을 다른 코드와 같게 바꾸기 (전표에 안 쓰인 코드)
+        ok(api.put(f"{BASE}/PRICE_UNIT", json={"items": [_item("P8", "롤", "수량", is_new=True)]}))
+        _blocked(api.put(f"{BASE}/PRICE_UNIT", json={"items": [_item("P8", "개", "수량")]}), "겹칩니다")
+        assert one("SELECT code_name FROM codemaster01t WHERE companyid = %s AND groupcode = 'PRICE_UNIT' AND code = 'P8'", (C,))["code_name"] == "롤"
+        # 사용중지 코드와도 겹치면 안 된다 (옛 전표가 그 이름을 쓴다)
+        ok(api.put(f"{BASE}/PRICE_UNIT", json={"items": [{**_item("P8", "롤", "수량"), "use": False}]}))
+        _blocked(api.put(f"{BASE}/PRICE_UNIT", json={"items": [_item("P9", "롤", "중량", is_new=True)]}), "겹칩니다")
+        # 일괄 등록도 같은 규칙 (전부 되돌림)
+        bulk = lambda *names: api.post("/api/code-master/bulk", json={"items": [  # noqa: E731
+            {"groupcode": "PRICE_UNIT", "code": code, "codename": name, "property": "수량", "sortorder": 99, "use": True, "description": ""}
+            for code, name in names]})
+        before = count()
+        _blocked(bulk(("P9", "개")), "겹칩니다")
+        _blocked(bulk(("P6", "박스"), ("P9", "박스")), "겹칩니다")
+        assert count() == before
+        # 겹치지 않는 이름은 그대로 된다
+        ok(api.put(f"{BASE}/PRICE_UNIT", json={"items": [_item("P9", "박스", "수량", is_new=True)]}))
+    finally:
+        clean()

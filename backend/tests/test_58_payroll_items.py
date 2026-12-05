@@ -1,7 +1,7 @@
 """급여 지급항목 설정 (메뉴 PAYROLL_ITEMS = PAYROLL 권한): 추가 · 삭제 · 순서와 급여 흐름 연결.
 
 - 추가 항목 금액은 pay_slip01t.pay_extra 에 저장되고 지급 합계 · 과세 지급액(비과세 한도) · 공제 계산에 들어간다.
-- 금액이 있는 항목을 지우면 숨김(useyn N)만 되고, 지난 급여 · 급여대장 · 내 급여현황에 그 이름 · 금액이 그대로 보인다.
+- 금액이 있는 항목을 지우면 숨김(useyn N)만 되고, 지난 급여 · 급여대장 · 나의 급여에 그 이름 · 금액이 그대로 보인다.
 - 한 번도 쓰지 않은 추가 항목은 행이 지워진다. 전월 불러오기는 '전월 복사' 항목만 복사한다.
 """
 from helpers import T01_NOMENU, T01_USER, T02_MASTER, execute, ok
@@ -71,7 +71,7 @@ def test_custom_pay_items_flow(api):
         # 삭제한 항목 이름으로 새 항목을 만들 수 없다 (다시 사용으로 되살린다)
         assert _save(api, _active(result["pay_items"]) + [{"label": "자격수당"}]).status_code == 400
 
-        # 지난 급여는 그대로: 급여입력 목록 · 급여대장 · 내 급여현황
+        # 지난 급여는 그대로: 급여입력 목록 · 급여대장 · 나의 급여
         ok(api.post("/api/payroll/close", json={"payym": PAYYM, "close": True}))
         ledger = ok(api.get("/api/payroll/ledger-period", params={"from_ym": PAYYM, "to_ym": PAYYM}))
         row = next(i for i in ledger["items"] if i["useremail"] == T01_USER)

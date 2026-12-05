@@ -22,6 +22,11 @@ function clearLoginNotice() {
 function readRememberedEmail() {
   try { return localStorage.getItem(REMEMBER_KEY) || ''; } catch { return ''; }
 }
+// 들어갈 사업장이 여러 곳일 때: 마지막으로 들어간 사업장을 기억해 다음에 먼저 골라 둔다 (이메일마다)
+const lastCompanyKey = (email) => `last_login_company:${String(email || '').trim().toLowerCase()}`;
+function readLastCompany(email) {
+  try { return localStorage.getItem(lastCompanyKey(email)) || ''; } catch { return ''; }
+}
 
 // 서버 응답 → 화면 문구. 429(nginx 속도 제한은 HTML 로 응답) · 5xx 를 '비밀번호 틀림'으로 보이지 않게 구분한다
 function loginErrorMessage(error) {
@@ -47,6 +52,8 @@ function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [capsLock, setCapsLock] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
+  // 사업장 고르기: 이 계정이 들어갈 수 있는 사업장이 여러 곳일 때 서버가 준 목록 { companies, chosen }
+  const [companyChoice, setCompanyChoice] = useState(null);
 
   const form = useForm({
     initialValues: (() => {
@@ -59,7 +66,8 @@ function LoginPage() {
     },
   });
 
-  const handleLogin = async (values) => {
+  // companyid: 사업장 고르기에서 고른 사업장 (처음 로그인은 비워 보낸다 — 사업장이 한 곳이면 서버가 바로 들어가게 한다)
+  const requestLogin = async (values, companyid = '') => {
     if (submitting) return;
     clearLoginNotice();
     setNotice('');
@@ -73,7 +81,7 @@ function LoginPage() {
     setSubmitting(true);
     let moving = false;
     try {
-      const { data } = await axios.post('/api/login', { company: '', email, password: values.password });
+      const { data } = await axios.post('/api/login', { companyid, email, password: values.password });
       if (data?.success && data.access_token) {
         localStorage.setItem('user_name', data.user_name);
         localStorage.setItem('user_email', data.user_email);
@@ -81,19 +89,29 @@ function LoginPage() {
         localStorage.setItem('user_companyname', data.user_companyname);
         localStorage.setItem('user_authority', data.user_authority || 'USER');
         localStorage.setItem('access_token', data.access_token);
+        try { localStorage.setItem(lastCompanyKey(email), data.user_company); } catch { /* 기억 못 해도 로그인은 진행 */ }
         moving = true;
         window.location.assign('/HomePage');
+      } else if (data?.need_company && Array.isArray(data.companies) && data.companies.length) {
+        // 들어갈 수 있는 사업장이 여러 곳 → 고르게 한다 (마지막으로 들어간 사업장을 먼저 골라 둔다)
+        const last = readLastCompany(email);
+        const chosen = data.companies.some((c) => c.companyid === last) ? last : data.companies[0].companyid;
+        setCompanyChoice({ companies: data.companies, chosen });
       } else {
         setNotice(LOGIN_FAILED_FALLBACK);
       }
     } catch (error) {
       setNotice(loginErrorMessage(error));
+      setCompanyChoice(null);
       form.setFieldValue('password', '');   // 실패하면 비밀번호 칸을 비워 다시 입력하게 한다
     } finally {
       // 화면을 옮기는 중에는 버튼을 계속 막아 두 번 눌리지 않게 한다
       if (!moving) setSubmitting(false);
     }
   };
+  const handleLogin = (values) => requestLogin(values, '');
+  const loginWithCompany = () => { if (companyChoice?.chosen) void requestLogin(form.values, companyChoice.chosen); };
+  const backToLogin = () => { setCompanyChoice(null); setNotice(''); form.setFieldValue('password', ''); };
 
   const trackCapsLock = (event) => {
     if (typeof event.getModifierState === 'function') setCapsLock(event.getModifierState('CapsLock'));
@@ -113,6 +131,47 @@ function LoginPage() {
       <div className={classes.card}>
         <LoginBrandPanel />
 
+        {companyChoice ? (
+          // 사업장 고르기 (이 계정이 들어갈 수 있는 사업장이 여러 곳일 때)
+          <form className={classes.panel} onSubmit={(event) => { event.preventDefault(); loginWithCompany(); }} noValidate>
+            <div className={classes.en}>SELECT SITE</div>
+            <h2 className={classes.title}>사업장 선택</h2>
+            <p className={classes.desc}><b className={classes.choiceEmail}>{form.values.email.trim()}</b> 계정으로 들어갈 사업장을 선택해 주세요.</p>
+
+            {notice && <div className={classes.alert} role="alert">{notice}</div>}
+
+            <div className={classes.companyList} role="radiogroup" aria-label="로그인할 사업장">
+              {companyChoice.companies.map((company) => {
+                const on = company.companyid === companyChoice.chosen;
+                return <button key={company.companyid} type="button" role="radio" aria-checked={on}
+                  className={`${classes.companyItem} ${on ? classes.companyOn : ''}`}
+                  onClick={() => setCompanyChoice((current) => ({ ...current, chosen: company.companyid }))}
+                  onKeyDown={(event) => {
+                    // Enter: 이 사업장으로 로그인 · ↑↓: 사업장 옮기기 (라디오 목록처럼)
+                    if (event.key === 'Enter') { event.preventDefault(); void requestLogin(form.values, company.companyid); return; }
+                    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+                    event.preventDefault();
+                    const list = companyChoice.companies;
+                    const index = list.findIndex((c) => c.companyid === company.companyid);
+                    const next = list[(index + (event.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length];
+                    setCompanyChoice((current) => ({ ...current, chosen: next.companyid }));
+                    event.currentTarget.parentElement?.querySelectorAll('[role="radio"]')[list.indexOf(next)]?.focus();
+                  }}
+                  onDoubleClick={() => { setCompanyChoice((current) => ({ ...current, chosen: company.companyid })); void requestLogin(form.values, company.companyid); }}>
+                  <span className={classes.companyRadio} aria-hidden="true" />
+                  <span className={classes.companyName}>{company.companyname || company.companyid}</span>
+                </button>;
+              })}
+            </div>
+
+            <button type="submit" className={classes.submit} disabled={submitting || !companyChoice.chosen} aria-busy={submitting}>
+              {submitting ? <><span className={classes.spinner} aria-hidden="true" />로그인 중…</> : '로그인'}
+            </button>
+            <button type="button" className={classes.backLink} onClick={backToLogin} disabled={submitting}>‹ 다른 계정으로 로그인</button>
+
+            <div className={classes.foot}>©2026. MOSCO. All Rights Reserved.</div>
+          </form>
+        ) : (
         <form className={classes.panel} onSubmit={form.onSubmit(handleLogin)} noValidate>
           <div className={classes.en}>SIGN IN</div>
           <h2 className={classes.title}>로그인</h2>
@@ -208,6 +267,7 @@ function LoginPage() {
 
           <div className={classes.foot}>©2026. MOSCO. All Rights Reserved.</div>
         </form>
+        )}
       </div>
     </div>
   );

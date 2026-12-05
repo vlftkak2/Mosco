@@ -69,8 +69,10 @@ def _row_dict(cursor, row):
     return dict(zip((column[0] for column in cursor.description), row))
 
 
-def _user(column: str) -> str:
-    return f"COALESCE((SELECT u.username FROM user01t u WHERE u.email = {column} LIMIT 1), {column})"
+def _user(column: str, company: str) -> str:
+    # 같은 이메일 계정이 여러 법인에 있을 수 있어(0030) 그 행 법인의 계정 이름을 먼저, 없으면 다른 법인 계정
+    # (예: 모스코 관리자가 고친 고객사 자료) 이름을 쓴다. 계정을 지웠으면 이메일 그대로.
+    return f"COALESCE((SELECT u.username FROM user01t u WHERE u.email = {column} ORDER BY (u.companyid = {company}) DESC, u.companyid LIMIT 1), {column})"
 
 
 def pending_return_request(cursor, companyid: str, orgreceiptno: str) -> str | None:
@@ -288,7 +290,7 @@ def list_returns(companyid: str, page: int, page_size: int, q: str = "", date_fr
                     SELECT h.* FROM outboundreturn01t h WHERE {where_sql}
                     ORDER BY h.receptdate DESC, h.receiptno DESC LIMIT %s OFFSET %s)
                 SELECT p.receiptno, p.receptdate, p.customcode, p.customname, p.orgreceiptno, p.manager, p.description,
-                       p.created_at, {_user('p.created_by')} AS created_by,
+                       p.created_at, {_user('p.created_by', 'p.companyid')} AS created_by,
                        d.line_count, d.first_item, d.total_qty, d.total_weight, d.supply_amount, d.vat_amount, d.total_amount,
                        -- 수량단위별 수량 합계 (목록 소계를 '10EA, 2B/D' 로 보이려고)
                        (SELECT COALESCE(jsonb_object_agg(u.unit, u.qty), '{{}}'::jsonb)
@@ -314,7 +316,7 @@ def get_return(companyid: str, receiptno: str) -> dict | None:
     with _connect() as connection, connection.cursor() as cursor:
         cursor.execute(
             f"""SELECT h.receiptno, h.receptdate, h.customcode, h.customname, h.orgreceiptno, o.receptdate AS orgreceptdate,
-                       h.manager, h.description, h.created_at, {_user('h.created_by')} AS created_by
+                       h.manager, h.description, h.created_at, {_user('h.created_by', 'h.companyid')} AS created_by
                 FROM outboundreturn01t h
                 LEFT JOIN Outbound01t o ON o.companyid = h.companyid AND o.receiptno = h.orgreceiptno
                 WHERE h.companyid = %s AND h.receiptno = %s""",

@@ -91,7 +91,7 @@ const parseCreditLimit = (value) => {
   if (!Number.isFinite(amount) || amount < 0 || amount > CREDIT_LIMIT_MAX) return undefined;
   return amount === 0 ? null : Math.round(amount);
 };
-const CREDIT_LIMIT_HELP = "부가세 포함 · 비우면 한도 없음 (결재·통제 설정 › 결재 · 통제 › 승인 통제 › 여신 통제)";
+const CREDIT_LIMIT_HELP = "부가세 포함 · 비우면 한도 없음 (결재설정 › 결재 · 통제 › 승인 통제 › 여신 통제)";
 
 const displayUseyn = (value) => (value === "N" || value === "미사용" || value === "사용중지" ? "사용중지" : "사용중");
 
@@ -864,7 +864,7 @@ const CustomerFormPanel = memo(function CustomerFormPanel({
 export default function CustomerPage() {
   const pageLayout = useContext(PageRibbonContext);
   const registerPageRibbon = pageLayout?.registerPageRibbon;
-  // 기초잔액 · 여신한도: 거래처등록 권한이면 수정 (막으려면 결재·통제 설정 › 결재 · 통제 › 승인 통제 › 거래처 수정 승인)
+  // 기초잔액 · 여신한도: 거래처등록 권한이면 수정 (막으려면 결재설정 › 결재 · 통제 › 승인 통제 › 거래처 수정 승인)
   const canEditOpeningBalances = true;
   const companyid = localStorage.getItem("user_company") || "";
   const companyname = localStorage.getItem("user_companyname") || "";

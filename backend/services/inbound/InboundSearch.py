@@ -10,10 +10,8 @@ from zoneinfo import ZoneInfo
 
 from services.inbound import InboundRegister as inbound_register_module
 import xlsxwriter
-from services.masterdata import PriceUnit as price_unit_module
 
-# 단가기준이 톤인 줄은 중량을 톤으로 보여 준다 (계산 기준 = 단가단위의 '계산 기준', PriceUnit)
-_TON_LINE_SQL = f"{price_unit_module.basis_sql('d.unit', 'd.companyid')} = 'TON'"
+# 중량은 단가기준과 관계없이 모두 kg (요약 '총 입고중량 KG' · 매출현황과 같게. 12/05 결정: 톤 단가 줄을 톤으로 바꾸면 요약에서 kg와 톤이 섞였다)
 
 from excel_safety import safe_workbook_options
 
@@ -27,8 +25,7 @@ def _rows_sql(include_sales_cost: bool, include_process_cost: bool) -> str:
                   h.customcode, h.customname, d.warehousecode, d.warehousecodename, d.productname,
                   d.itemcode, d.itemname, d.materialname, d.surfacename, d.myrtle,
                   d.thickness, d.width, d.length, d.qty,
-                  CASE WHEN """ + _TON_LINE_SQL + """
-                       THEN d.weight / 1000 ELSE d.weight END AS weight,
+                  d.weight AS weight,
                   d.unitprice, d.supplyamt, d.vat, d.unitamt, d.qtyunit, d.unit, h.manager,
                   d.description AS description,   -- 매입 상세 비고만 (헤더 비고는 쓰지 않음)
                   d.created_at, COALESCE(d.updated_at, h.updated_at) AS updated_at,
@@ -52,8 +49,7 @@ def _rows_sql(include_sales_cost: bool, include_process_cost: bool) -> str:
                   h.customcode, h.customname, d.warehousecode, d.warehousecodename, d.productname,
                   d.itemcode, d.itemname, d.materialname, d.surfacename, d.myrtle,
                   d.thickness, d.width, d.length, -d.qty,
-                  -(CASE WHEN """ + _TON_LINE_SQL + """
-                         THEN d.weight / 1000 ELSE d.weight END),
+                  -d.weight,
                   d.unitprice, -d.supplyamt, -d.vat, -d.unitamt, d.qtyunit, d.unit, h.manager,
                   COALESCE(NULLIF(BTRIM(d.description), ''), NULLIF(BTRIM(h.description), '')),
                   d.created_at, COALESCE(d.updated_at, h.updated_at), d.created_by, COALESCE(d.updated_by, h.updated_by)
@@ -153,8 +149,8 @@ _SELECT_SQL = ", ".join(
     for key, _label in OUTPUT_COLUMNS
 )
 _ORDER_SQL = "r.receptdate ASC, r.receiptno ASC, r.kind_order ASC, r.lineno ASC"
-_USER_JOINS = """LEFT JOIN user01t AS cu ON cu.email = r.created_by
-                 LEFT JOIN user01t AS uu ON uu.email = r.updated_by
+_USER_JOINS = """LEFT JOIN LATERAL (SELECT u.username FROM user01t u WHERE u.email = r.created_by ORDER BY (u.companyid = r.companyid) DESC, u.companyid LIMIT 1) AS cu ON TRUE
+                 LEFT JOIN LATERAL (SELECT u.username FROM user01t u WHERE u.email = r.updated_by ORDER BY (u.companyid = r.companyid) DESC, u.companyid LIMIT 1) AS uu ON TRUE
                  LEFT JOIN CodeMaster01t AS qty_code
                    ON qty_code.companyid = r.companyid AND qty_code.groupcode = 'QTY' AND qty_code.code = r.qtyunit
                  LEFT JOIN CodeMaster01t AS price_code

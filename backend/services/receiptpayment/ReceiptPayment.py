@@ -1,4 +1,5 @@
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 
 import idempotency
@@ -204,8 +205,8 @@ def list_documents(companyid: str, page: int, page_size: int, date_from: date | 
             f"""
             SELECT h.receiptno, h.receiptdate, h.transactiontype, h.customcode, h.customname,
                    h.manager, h.description, h.created_at, h.updated_at,
-                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = h.created_by LIMIT 1), h.created_by) AS created_by,
-                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = h.updated_by LIMIT 1), h.updated_by) AS updated_by,
+                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = h.created_by ORDER BY (u.companyid = h.companyid) DESC, u.companyid LIMIT 1), h.created_by) AS created_by,
+                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = h.updated_by ORDER BY (u.companyid = h.companyid) DESC, u.companyid LIMIT 1), h.updated_by) AS updated_by,
                    COALESCE(d.line_count, 0)::integer AS line_count,
                    COALESCE(d.cashamt, 0)::numeric(15, 3) AS cashamt,
                    COALESCE(d.instrumentamt, 0)::numeric(15, 3) AS instrumentamt,
@@ -293,8 +294,8 @@ def list_detail_rows(companyid: str, page: int, page_size: int, date_from: date 
                    (COALESCE(d.totalamt, 0) + COALESCE(d.offsetamt, 0) + CASE WHEN h.transactiontype = 'RECEIPT' THEN COALESCE(d.lossamt, 0) - COALESCE(d.chargeamt, 0) ELSE COALESCE(d.chargeamt, 0) - COALESCE(d.lossamt, 0) END) AS ledgeramt,
                    d.description AS detail_description,
                    d.created_at, COALESCE(d.updated_at, h.updated_at) AS updated_at,
-                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = COALESCE(d.created_by, h.created_by) LIMIT 1), COALESCE(d.created_by, h.created_by)) AS created_by,
-                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = COALESCE(d.updated_by, h.updated_by) LIMIT 1), COALESCE(d.updated_by, h.updated_by)) AS updated_by
+                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = COALESCE(d.created_by, h.created_by) ORDER BY (u.companyid = h.companyid) DESC, u.companyid LIMIT 1), COALESCE(d.created_by, h.created_by)) AS created_by,
+                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = COALESCE(d.updated_by, h.updated_by) ORDER BY (u.companyid = h.companyid) DESC, u.companyid LIMIT 1), COALESCE(d.updated_by, h.updated_by)) AS updated_by
             {join_sql}
             LEFT JOIN LATERAL (
                 SELECT p.receiptno, ph.customname, ph.receiptdate
@@ -349,8 +350,8 @@ def get_document(companyid: str, receiptno: str):
         cursor.execute(
             """SELECT companyid, companyname, receiptno, receiptdate, transactiontype,
                       customcode, customname, manager, description, created_at, updated_at,
-                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = ReceiptPayment01t.created_by LIMIT 1), ReceiptPayment01t.created_by) AS created_by,
-                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = ReceiptPayment01t.updated_by LIMIT 1), ReceiptPayment01t.updated_by) AS updated_by
+                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = ReceiptPayment01t.created_by ORDER BY (u.companyid = ReceiptPayment01t.companyid) DESC, u.companyid LIMIT 1), ReceiptPayment01t.created_by) AS created_by,
+                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = ReceiptPayment01t.updated_by ORDER BY (u.companyid = ReceiptPayment01t.companyid) DESC, u.companyid LIMIT 1), ReceiptPayment01t.updated_by) AS updated_by
                FROM ReceiptPayment01t WHERE companyid = %s AND receiptno = %s""",
             (companyid, receiptno),
         )
@@ -366,8 +367,8 @@ def get_document(companyid: str, receiptno: str):
                       description, created_at, updated_at, source_receiptno, source_lineno,
                       processdate, discountfee, processmemo,
                       u.receiptno AS used_receiptno, u.customname AS used_customname, u.receiptdate AS used_date,
-                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = ReceiptPayment02t.created_by LIMIT 1), ReceiptPayment02t.created_by) AS created_by,
-                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = ReceiptPayment02t.updated_by LIMIT 1), ReceiptPayment02t.updated_by) AS updated_by
+                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = ReceiptPayment02t.created_by ORDER BY (u.companyid = ReceiptPayment02t.companyid) DESC, u.companyid LIMIT 1), ReceiptPayment02t.created_by) AS created_by,
+                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = ReceiptPayment02t.updated_by ORDER BY (u.companyid = ReceiptPayment02t.companyid) DESC, u.companyid LIMIT 1), ReceiptPayment02t.updated_by) AS updated_by
                FROM ReceiptPayment02t
                -- 배서: 이 증권을 넘겨준 지급 전표 (배서처 = 그 지급 전표의 거래처, 처리일 = 그 지급 전표의 일자)
                LEFT JOIN LATERAL (
@@ -451,6 +452,18 @@ def delete_lock(companyid: str, receiptno: str) -> dict | None:
                     "message": "결제·할인·부도 처리된 증권이 있어 삭제할 수 없습니다. "
                                + ("원래 수금 전표에서 먼저 처리취소를 해 주세요." if sources else "먼저 처리취소를 해 주세요."),
                     "docs": [_docs_group("수금", sources)] if sources else []}
+        # 5) 삭제는 되지만 알아 둘 연결 (안내 배지): 보유증권을 불러와 배서한 지급 → 원래 수금 전표
+        if transactiontype == "PAYMENT":
+            cursor.execute(
+                """SELECT DISTINCT source_receiptno FROM ReceiptPayment02t
+                   WHERE companyid = %s AND receiptno = %s AND COALESCE(source_receiptno, '') <> '' ORDER BY source_receiptno""",
+                (companyid, receiptno),
+            )
+            sources = [row[0] for row in cursor.fetchall()]
+            if sources:
+                return {"label": "배서 지급", "tone": "info",
+                        "message": "수금 전표의 증권을 배서한 지급입니다. 이 전표를 삭제하면 원래 증권은 '보관'으로 돌아갑니다.",
+                        "docs": [_docs_group("수금", sources)]}
     return {"label": None, "message": None, "docs": []}
 
 
@@ -871,8 +884,10 @@ def search_customers(companyid: str, query: str, limit: int = 30):
         return [_row_dict(cursor, row) for row in cursor.fetchall()]
 
 
-def _next_receiptno(cursor, companyid: str, receiptdate: date) -> str:
-    prefix = f"RP{receiptdate:%Y%m%d}"
+def _next_receiptno(cursor, companyid: str) -> str:
+    """RP + 등록한 날(KST) + 5자리. 수금일이 아니라 등록일 기준 (매입 · 매출 번호와 같은 방식)."""
+    today = datetime.now(ZoneInfo("Asia/Seoul")).date()
+    prefix = f"RP{today:%Y%m%d}"
     cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"receipt-payment:{companyid}:{prefix}",))
     cursor.execute(
         """SELECT COALESCE(MAX(substring(receiptno FROM %s)::bigint), 0)
@@ -912,7 +927,7 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
             raise ValueError(f"등록되지 않은 거래처 코드입니다: {payload['customcode']}")
         payload["customname"] = (customer[0] or payload["customname"]).strip()
         if is_new:
-            receiptno = _next_receiptno(cursor, companyid, payload["receiptdate"])
+            receiptno = _next_receiptno(cursor, companyid)
             cursor.execute(
                 """INSERT INTO ReceiptPayment01t
                    (companyid, companyname, receiptno, receiptdate, transactiontype,

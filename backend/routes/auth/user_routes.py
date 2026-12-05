@@ -42,7 +42,7 @@ def create_company_user(data: user_module.UserCreateInput, user: dict = Depends(
         if _limited(user):
             # 다른 회사 계정 생성(= 그 회사에 접속할 비밀번호를 정하는 것)은 모스코 최종관리자만 한다
             if data.companyid != user["companyid"]:
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="자기 회사에만 계정을 추가할 수 있습니다.")
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="다른 회사의 계정은 모스코 최종관리자만 만들 수 있습니다.")
             if data.authority not in {"USER", "SUBMASTER"}:
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="고객사 관리자는 일반 사용자 · 고객사 관리자 권한만 줄 수 있습니다.")
             data = data.model_copy(update={"companyname": ""})

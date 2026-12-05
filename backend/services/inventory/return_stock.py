@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from psycopg2.extras import execute_values
 
 from services.inventory import CurrentStock as current_stock_module
+from validation_messages import josa
 
 ZERO = Decimal("0")
 CENT = Decimal("0.01")
@@ -70,7 +71,7 @@ def ensure_whole_or_part(label: str, qty, weight, left_qty, left_weight) -> None
     if left_qty == 0 and left_weight > 0:
         raise ValueError(f"{label}: 수량을 모두 반품하면 중량 {left_weight:,}kg이 남습니다. 중량도 남은 양 전부로 맞춰 주세요.")
     if left_weight == 0 and left_qty > 0:
-        raise ValueError(f"{label}: 중량을 모두 반품하면 수량 {left_qty:,}이(가) 남습니다. 수량도 남은 양 전부로 맞춰 주세요.")
+        raise ValueError(f"{label}: 중량을 모두 반품하면 수량 {josa(f'{left_qty:,}', '이가')} 남습니다. 수량도 남은 양 전부로 맞춰 주세요.")
 
 
 def weight_share(qty, left_qty, left_weight) -> Decimal:

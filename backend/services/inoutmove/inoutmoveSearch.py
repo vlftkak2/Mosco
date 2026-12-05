@@ -35,8 +35,8 @@ def list_transfer_documents(
                        h.towarehousecode, h.towarehousename,
                        h.manager, h.description, h.subulyn,
                        h.created_at, h.updated_at,
-                       {user_name_sql('h.created_by')} AS created_by,
-                       {user_name_sql('h.updated_by')} AS updated_by,
+                       {user_name_sql('h.created_by', 'h.companyid')} AS created_by,
+                       {user_name_sql('h.updated_by', 'h.companyid')} AS updated_by,
                        COUNT(d.lineno)::integer AS line_count,
                        COALESCE(SUM(d.qty), 0)::numeric(15, 3) AS total_qty,
                        STRING_AGG(DISTINCT NULLIF(d.qtyunit, ''), ', ') AS qtyunit,
@@ -120,8 +120,8 @@ _DETAIL_SELECT = f"""
            source_stock.receiptdate AS stock_receiptdate,
            h.manager, h.description,
            d.created_at, COALESCE(d.updated_at, h.updated_at) AS updated_at,
-           {user_name_sql('COALESCE(d.created_by, h.created_by)')} AS created_by,
-           {user_name_sql('COALESCE(d.updated_by, h.updated_by)')} AS updated_by
+           {user_name_sql('COALESCE(d.created_by, h.created_by)', 'h.companyid')} AS created_by,
+           {user_name_sql('COALESCE(d.updated_by, h.updated_by)', 'h.companyid')} AS updated_by
     FROM inoutmove01t AS h
     JOIN inoutmove02t AS d
       ON d.companyid = h.companyid

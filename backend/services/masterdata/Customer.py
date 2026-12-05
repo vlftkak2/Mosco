@@ -18,6 +18,7 @@ conn_str = (
 )
 
 import logging
+from validation_messages import josa
 
 _logger = logging.getLogger(__name__)
 
@@ -70,7 +71,7 @@ class CustomModifyRequest(BaseModel):
     # 기초 미수금 / 기초 미지급금: 원장 시작일 이전부터 남아 있던 잔액 (MASTER/SUBMASTER만 변경 가능)
     openingreceivable: Decimal = Field(default=Decimal("0"), ge=0, max_digits=15, decimal_places=2)
     openingpayable: Decimal = Field(default=Decimal("0"), ge=0, max_digits=15, decimal_places=2)
-    # 여신한도: 부가세 포함 금액, 비움(None)/0 = 한도 없음 (MASTER/SUBMASTER만 변경 가능, 결재·통제 설정 › 결재 · 통제 › 승인 통제 › 여신 통제에서 사용)
+    # 여신한도: 부가세 포함 금액, 비움(None)/0 = 한도 없음 (MASTER/SUBMASTER만 변경 가능, 결재설정 › 결재 · 통제 › 승인 통제 › 여신 통제에서 사용)
     creditlimit: Decimal | None = Field(default=None, ge=0, max_digits=15, decimal_places=0)
 
     @field_validator("ownertype", mode="before")
@@ -272,7 +273,7 @@ def _validate_customer_references(cursor, item: CustomModifyRequest, original_ba
             (item.companyid, item.bankcode),
         )
         if not cursor.fetchone():
-            return {"success": False, "message": f"은행코드 '{item.bankcode}'은(는) 사용할 수 없습니다. 기본정보관리에서 은행을 확인해 주세요."}
+            return {"success": False, "message": "은행코드 " + josa(f"'{item.bankcode}'", "은는") + " 사용할 수 없습니다. 기본정보관리에서 은행을 확인해 주세요."}
 
     return {"success": True}
 
@@ -564,8 +565,8 @@ def CustomerList(
         cursor.execute(
             f"""
             SELECT page.*,
-                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = page.createdby LIMIT 1), page.createdby) AS createdbyname,
-                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = page.updatedby LIMIT 1), page.updatedby) AS updatedbyname,
+                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = page.createdby ORDER BY (u.companyid = page.companyid) DESC, u.companyid LIMIT 1), page.createdby) AS createdbyname,
+                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = page.updatedby ORDER BY (u.companyid = page.companyid) DESC, u.companyid LIMIT 1), page.updatedby) AS updatedbyname,
                    -- 은행명: 사용중지된 은행도 상세에서 이름으로 보이게 (목록 API 는 사용 중 은행만 준다)
                    (SELECT b.code_name FROM CodeMaster01t b
                      WHERE b.companyid = page.companyid AND b.groupcode = 'BANK' AND b.code = page.bankcode
@@ -623,8 +624,8 @@ def CustomerExport(companyid: str, search_keyword: str = None, status: str = "�
 
         cursor.execute(
             f"""SELECT c.*, b.code_name AS bankname,
-                       COALESCE((SELECT u.username FROM user01t u WHERE u.email = c.createdby LIMIT 1), c.createdby) AS createdbyname,
-                       COALESCE((SELECT u.username FROM user01t u WHERE u.email = c.updatedby LIMIT 1), c.updatedby) AS updatedbyname
+                       COALESCE((SELECT u.username FROM user01t u WHERE u.email = c.createdby ORDER BY (u.companyid = c.companyid) DESC, u.companyid LIMIT 1), c.createdby) AS createdbyname,
+                       COALESCE((SELECT u.username FROM user01t u WHERE u.email = c.updatedby ORDER BY (u.companyid = c.companyid) DESC, u.companyid LIMIT 1), c.updatedby) AS updatedbyname
                 FROM customer01t AS c
                 LEFT JOIN CodeMaster01t AS b
                   ON b.companyid = c.companyid

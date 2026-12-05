@@ -1,11 +1,11 @@
-"""결재함 · 내 결재현황 한 목록: 전자결재 문서(eappr_doc01t) + 통제 승인요청(approval_request01t).
+"""결재함 · 보낸문서함 한 목록: 전자결재 문서(eappr_doc01t) + 통제 승인요청(approval_request01t).
 
 두 종류를 같은 칸(상태 · 번호 · 구분 · 신청자 · 제목 · 결재 진행 · 일시)으로 합쳐 정렬 · 페이지를 나눈다. 새 테이블 없음.
   box = todo : 결재 대기 — 내가 결재선에 남아 있는 진행 중 건 (내 차례가 위로, 아직 차례가 아니면 'n차 대기')
         done : 결재 완료 — 내가 직접 승인 · 반려한 단계가 있는 건
         mine : 내가 올린 것 — 내가 신청한 문서(임시저장 제외) · 내가 요청한 통제 건
-  결재 문서는 그 화면의 메뉴권한(결재함: 결재 대기 · 완료, 내 결재현황: 내가 올린 것)이 있을 때만 섞는다. 통제 건은 결재선에 있거나 내가 올린 것만 (통제관리 권한자의
-  회사 전체 관리는 결재·통제 설정 › 진행 문서 › [통제 승인]).
+  결재 문서는 그 화면의 메뉴권한(결재함: 결재 대기 · 완료, 보낸문서함: 내가 올린 것)이 있을 때만 섞는다. 통제 건은 결재선에 있거나 내가 올린 것만 (통제관리 권한자의
+  회사 전체 관리는 결재설정 › 진행 문서 › [통제 승인]).
   상세는 화면이 종류별로 기존 화면(문서 상세 · 통제 상세)을 그대로 쓴다 → item 에 원래 행을 담는다.
 """
 import json
@@ -43,7 +43,7 @@ def list_box(user: dict, box: str = "todo", status: str = "", category: str = ""
         raise ValueError("상태를 다시 선택해 주세요.")
     companyid, email = user["companyid"], user.get("email")
     with_doc, with_ctl, formcode, target = _parse_category(category)
-    with_doc = with_doc and eappr._has(user, eappr.MENU_MINE if box == "mine" else eappr.MENU_INBOX)
+    with_doc = with_doc and eappr._has(user, {"mine": eappr.MENU_MINE, "done": eappr.MENU_DONE}.get(box, eappr.MENU_INBOX))
     text = q.strip()
     pattern = f"%{text}%"
 

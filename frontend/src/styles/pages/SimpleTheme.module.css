@@ -80,9 +80,12 @@
 .simple [class*="_groupRow"] td, .simple [class*="_groupHeader"] { background: var(--dk-bg-fafbfc, #fafbfc) !important; border-left-color: #e0434b !important; }
 
 /* ── 매출이익 현황(대시보드): 카드 색 줄 · 아이콘 없이, 조회기간 상자 각지게 ── */
-.simple [class*="_kpi_"] { border-color: var(--dk-ln-e1e5ea, #e1e5ea) !important; border-top: 1px solid var(--dk-ln-e1e5ea, #e1e5ea) !important; border-radius: 8px !important; box-shadow: none !important; }
-.simple [class*="_kpi_"]::before, .simple [class*="_kpi_"]::after { display: none !important; }
+/*    .kpiColor 를 함께 단 화면(홈 · 매출이익 · 채권채무 대시보드)은 카드 그림자 · 둥근 모서리를 그대로 둔다 (색 띠 · 아이콘은 빼기로, 12/06) */
+.simple:not(.kpiColor) [class*="_kpi_"] { border-color: var(--dk-ln-e1e5ea, #e1e5ea) !important; border-top: 1px solid var(--dk-ln-e1e5ea, #e1e5ea) !important; border-radius: 8px !important; box-shadow: none !important; }
+.simple:not(.kpiColor) [class*="_kpi_"]::before, .simple:not(.kpiColor) [class*="_kpi_"]::after { display: none !important; }
 .simple [class*="_kpiIcon_"] { display: none !important; }
+/* 카드 위 색 띠 없앰 (12/06) */
+.simple.kpiColor [class*="_kpi_"]::after { display: none !important; }
 .simple [class*="_kpiLabel_"] { color: var(--dk-tx-222222, #222) !important; font-size: 13px !important; }
 .simple [class*="_kpiBasis_"] { color: var(--dk-tx-999999, #999) !important; }
 .simple [class*="_kpiValue_"] { color: var(--dk-tx-222222, #222) !important; }

@@ -124,7 +124,7 @@ def list_months(companyid: str, year: int) -> dict:
             counts.setdefault(month, {})[kind] = count
         cursor.execute(
             f"""SELECT m.closemonth, m.closed_at,
-                       COALESCE((SELECT u.username FROM user01t u WHERE u.email = m.closed_by LIMIT 1), m.closed_by)
+                       COALESCE((SELECT u.username FROM user01t u WHERE u.email = m.closed_by ORDER BY (u.companyid = m.companyid) DESC, u.companyid LIMIT 1), m.closed_by)
                 FROM monthclose01t m
                 WHERE m.companyid = %s AND m.closemonth >= %s AND m.closemonth < %s""",
             (companyid, date_from, date_to),
@@ -191,7 +191,7 @@ def _ensure_no_pending_requests(cursor, companyid: str, through: date) -> None:
     cursor.execute(_PENDING_IN_PERIOD_SQL, {"companyid": companyid, "through": through})
     rows = [row[0] for row in cursor.fetchall()]
     if rows:
-        raise ValueError(f"승인 대기 {len(rows)}건을 먼저 처리해 주세요. (결재·통제 설정 › 진행 문서 › 통제 승인:{', '.join(rows[:3])}{' 외' if len(rows) > 3 else ''})")
+        raise ValueError(f"승인 대기 {len(rows)}건을 먼저 처리해 주세요. (결재설정 › 진행 문서 › 통제 승인:{', '.join(rows[:3])}{' 외' if len(rows) > 3 else ''})")
 
 
 def close_month(companyid: str, companyname: str, month: str, actor: str | None) -> dict:

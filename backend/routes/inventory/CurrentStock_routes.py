@@ -1,5 +1,6 @@
 import os
 import tempfile
+from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
@@ -15,9 +16,23 @@ router = APIRouter(
 )
 
 
+def _date_or_none(value, label: str):
+    """화면은 날짜를 'YYYY-MM-DD' 글자로 보낸다. 날짜가 아니면 DB 오류(500) 대신 400 (12/04 재검증 L5)."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"{label}을 2026-12-05 처럼 날짜로 입력해 주세요.") from None
+
+
 def _filters(itemcode="", itemname="", thickness="", width="", length="", warehousecode="", warehousecodename="",
              sourcetype="", customname="", include_zero=False, item_search="", product_search="", warehouse_search="",
              receipt_search="", date_from=None, date_to=None, remark_search=""):
+    date_from, date_to = _date_or_none(date_from, "시작일"), _date_or_none(date_to, "종료일")
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(status_code=400, detail="시작일은 종료일보다 늦을 수 없습니다.")
     return {
         "itemcode": itemcode, "itemname": itemname,
         "thickness": thickness, "width": width, "length": length,
@@ -104,14 +119,17 @@ def export_current_stock(
     include_zero: bool = Query(False),
     user: dict = Depends(security_module.get_current_user),
 ):
+    # 조건(날짜) 검사를 임시파일보다 먼저: 잘못된 날짜로 400 이 나도 서버에 파일이 남지 않게 (12/05 검토 ④)
+    filters = _filters(itemcode, itemname, thickness, width, length, warehousecode, warehousecodename,
+                       sourcetype, customname, include_zero, item_search, product_search, warehouse_search, receipt_search, date_from, date_to,
+                       remark_search)
     handle, path = tempfile.mkstemp(prefix="current_stock_", suffix=".xlsx")
     os.close(handle)
-    current_stock_module.write_current_stock_excel(
-        user["companyid"], path,
-        **_filters(itemcode, itemname, thickness, width, length, warehousecode, warehousecodename,
-                   sourcetype, customname, include_zero, item_search, product_search, warehouse_search, receipt_search, date_from, date_to,
-                   remark_search),
-    )
+    try:
+        current_stock_module.write_current_stock_excel(user["companyid"], path, **filters)
+    except BaseException:
+        os.unlink(path)
+        raise
     return FileResponse(
         path,
         filename="current_stock.xlsx",

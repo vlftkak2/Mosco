@@ -46,7 +46,7 @@ def test_inactive_customer_receipt_and_payment(api):
         assert bad.status_code == 400 and "등록되지 않은 거래처" in bad.text, bad.text
         # ⑤ 매입 · 매출 새 전표는 계속 막힌다
         sale = api.post(OUT, T01_MASTER, json=outbound_payload("2026-11-05", [outbound_line(key, 1, 100)], customcode="C002"))
-        assert sale.status_code == 400 and "사용할 수 없는 코드" in sale.json()["detail"], sale.text
+        assert sale.status_code == 400 and "사용할 수 없습니다" in sale.json()["detail"], sale.text
         purchase = api.put(IN, T01_MASTER, json=inbound_payload("2026-11-05", customcode="V001", lines=[inbound_line()]))
         assert purchase.status_code == 400 and "사용 여부를 확인" in purchase.json()["detail"], purchase.text
         # ⑥ 수금 · 지급 거래처 찾기: 사용 중 먼저, 사용중지도 표시

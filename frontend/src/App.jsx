@@ -44,6 +44,7 @@ const EApproval = lazy(pageLoaders['/EApproval']);
 const EApprovalForm = lazy(pageLoaders['/EApprovalForm']);
 const EApprovalFormManage = lazy(pageLoaders['/EApprovalFormManage']);
 const LeaveStatus = lazy(pageLoaders['/LeaveStatus']);
+const LeaveLedger = lazy(pageLoaders['/LeaveLedger']);
 const PayrollEntry = lazy(pageLoaders['/PayrollEntry']);
 const PayrollLedger = lazy(pageLoaders['/PayrollLedger']);
 const TaxInvoice = lazy(pageLoaders['/TaxInvoice']);
@@ -65,8 +66,8 @@ const ProcessMap = lazy(pageLoaders['/ProcessMap']);
 const MockIdeas = lazy(() => import('./pages/mock/MockIdeas')); // MOCK 미리보기 (확인 후 삭제)
 
 
-// control: 'inbox' | 'mine' — 결재함 · 내 결재현황은 메뉴 권한이 없어도 통제 승인 · 통제 요청이 있으면 연다 (통제 요약을 받을 때까지 기다림)
-// anyOf: 이 중 하나라도 있으면 연다 (결재·통제 설정 = 양식·결재선(EAPPROVAL_FORM) 또는 통제 설정(CONTROL_MANAGEMENT) 권한 — 탭은 화면이 권한별로 보인다)
+// control: 'inbox' | 'mine' — 대기결재함 · 완료결재함(inbox) · 보낸문서함(mine)은 메뉴 권한이 없어도 통제 승인 · 통제 요청이 있으면 연다 (통제 요약을 받을 때까지 기다림)
+// anyOf: 이 중 하나라도 있으면 연다 (결재설정 = 양식·결재선(EAPPROVAL_FORM) 또는 통제 설정(CONTROL_MANAGEMENT) 권한 — 탭은 화면이 권한별로 보인다)
 const RequireMenuAccess = ({ menuid, anyOf, control, children }) => {
   const access = useContext(MenuAccessContext);
   if (!access.loaded) return null;
@@ -79,8 +80,8 @@ const RequireMenuAccess = ({ menuid, anyOf, control, children }) => {
   return <Navigate to={access.fallbackPath || '/login'} replace />;
 };
 
-// 예전 주소 /ControlManagement (북마크 · 내메뉴 · 알림): 통제 설정은 결재 › 결재·통제 설정 › [결재 · 통제] 탭(위쪽 승인 통제 구역)으로 옮겼다
-//  ?tab=inbox|mine → 결재함 › 통제 승인 / 내 결재현황 › 통제 요청
+// 예전 주소 /ControlManagement (북마크 · 내메뉴 · 알림): 통제 설정은 결재 › 결재설정 › [결재 · 통제] 탭(위쪽 승인 통제 구역)으로 옮겼다
+//  ?tab=inbox|mine → 결재함 › 통제 승인 / 보낸문서함 › 통제 요청
 const ControlManagementRoute = () => {
   const location = useLocation();
   const tab = new URLSearchParams(location.search).get('tab');
@@ -157,18 +158,20 @@ function App() {
           <Route path="/Board" element={menuPage('CUSTOMER_SUPPORT', <Board />)} />
           <Route path="/Workplace" element={menuPage('WORKPLACE_MANAGEMENT', <Workplace />)} />
           <Route path="/MonthClose" element={menuPage('MONTH_CLOSING', <MonthClose />)} />
-          {/* 통제관리 = 통제 설정 (승인 · 내 요청은 결재함 · 내 결재현황의 통제 갈래) */}
+          {/* 통제관리 = 통제 설정 (승인 · 내 요청은 결재함 · 보낸문서함의 통제 갈래) */}
           <Route path="/ControlManagement" element={<ControlManagementRoute />} />
-          {/* 결재 문서 메뉴 4개: 같은 화면을 메뉴별로, 권한도 메뉴마다 (0028) */}
+          {/* 결재 문서 메뉴 5개: 같은 화면을 메뉴별로, 권한도 메뉴마다 (0028 · 0036 대기결재함/완료결재함) */}
           <Route path="/EApproval" element={menuPage('EAPPROVAL', <EApproval box="write" />)} />
           <Route path="/EApprovalDrafts" element={menuPage('EAPPROVAL_DRAFTS', <EApproval box="drafts" />)} />
           <Route path="/EApprovalMine" element={<RequireMenuAccess menuid="EAPPROVAL_MINE" control="mine"><EApproval box="mine" /></RequireMenuAccess>} />
           <Route path="/EApprovalInbox" element={<RequireMenuAccess menuid="EAPPROVAL_INBOX" control="inbox"><EApproval box="inbox" /></RequireMenuAccess>} />
-          {/* 결재·통제 설정 / 휴가설정: 같은 화면을 탭 묶음별로, 권한은 메뉴마다 (결재·통제 설정은 전자결재 · 승인 통제 둘 중 하나) */}
+          <Route path="/EApprovalDone" element={<RequireMenuAccess menuid="EAPPROVAL_DONE" control="inbox"><EApproval box="done" /></RequireMenuAccess>} />
+          {/* 결재설정 / 휴가설정: 같은 화면을 탭 묶음별로, 권한은 메뉴마다 (결재설정은 전자결재 · 승인 통제 둘 중 하나) */}
           <Route path="/EApprovalFormManage" element={menuPage('EAPPROVAL_FORM_MANAGE', <EApprovalFormManage />)} />
           <Route path="/EApprovalForm" element={<RequireMenuAccess menuid="EAPPROVAL_FORM" anyOf={['CONTROL_MANAGEMENT']}><EApprovalForm screen="approval" /></RequireMenuAccess>} />
           <Route path="/LeaveSetting" element={menuPage('EAPPROVAL_LEAVE_SETTING', <EApprovalForm screen="leave" />)} />
           <Route path="/LeaveStatus" element={menuPage('EAPPROVAL_LEAVE', <LeaveStatus />)} />
+          <Route path="/LeaveLedger" element={menuPage('EAPPROVAL_LEAVE_LEDGER', <LeaveLedger />)} />
           <Route path="/PayrollEntry" element={menuPage('PAYROLL', <PayrollEntry />)} />
           <Route path="/PayrollLedger" element={menuPage('PAYROLL_LEDGER', <PayrollLedger />)} />
           <Route path="/TaxInvoice" element={menuPage('TAX_INVOICE', <TaxInvoice />)} />

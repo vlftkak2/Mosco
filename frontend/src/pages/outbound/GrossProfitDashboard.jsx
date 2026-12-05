@@ -17,7 +17,7 @@ import {
 import {
   Bar, BarChart, CartesianGrid, Cell, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
-import { CustomerPicker, DashboardHeader, FillChart, KPI_PALETTE, KpiCard, KpiGrid, PeriodFilter, TrendPill, useCustomerPicker } from '../../components/common/DashboardKit';
+import { CustomerPicker, DashboardHeader, FillChart, KPI_PALETTE, KpiCard, KpiGrid, PeriodFilter, TrendPill, krw, krwBig, money, useCustomerPicker } from '../../components/common/DashboardKit';
 import { PageRibbonContext } from '../../components/layout/MainLayout';
 import sharedClasses from '../../styles/pages/ManagementShared.module.css';
 import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
@@ -76,14 +76,14 @@ const Empty = ({ loading }) => <Box className={pageClasses.empty}>{loading ? <Lo
 function buildInsights(total, prev, yoy, customers, marginDrops) {
   const items = [];
   const profitDiff = prev ? total.profit - prev.profit : null;
-  items.push({ tone: total.profit < 0 ? 'bad' : 'info', text: <>순이익 <b>{won(total.profit)}</b>, 마진율 <b>{pct(total.margin_rate)}</b>
-    {profitDiff !== null && prev?.sales ? <> — 전월보다 순이익이 <b>{compact(Math.abs(profitDiff))}원</b> {profitDiff >= 0 ? '늘었습니다' : '줄었습니다'}.</> : '입니다.'}</> });
+  items.push({ tone: total.profit < 0 ? 'bad' : 'info', text: <>순이익 <b title={won(total.profit)}>{krw(total.profit)}</b>, 마진율 <b>{pct(total.margin_rate)}</b>
+    {profitDiff !== null && prev?.sales ? <> — 전월보다 순이익이 <b>{krw(Math.abs(profitDiff))}</b> {profitDiff >= 0 ? '늘었습니다' : '줄었습니다'}.</> : '입니다.'}</> });
   if (yoy?.sales) {
     const rate = changeRate(total.sales, yoy.sales);
     items.push({ tone: rate >= 0 ? 'good' : 'warn', text: <>전년 같은 기간보다 매출이 <b>{rate >= 0 ? '+' : '−'}{Math.abs(rate).toFixed(1)}%</b> {rate >= 0 ? '늘었습니다' : '줄었습니다'}.</> });
   }
   const best = [...customers].filter((row) => row.profit > 0).sort((x, y) => y.profit - x.profit)[0];
-  if (best && total.profit > 0) items.push({ tone: 'good', text: <>순이익이 가장 큰 거래처는 <b>{best.customname}</b>({compact(best.profit)}원, 전체 순이익의 <b>{((best.profit / total.profit) * 100).toFixed(0)}%</b>)입니다.</> });
+  if (best && total.profit > 0) items.push({ tone: 'good', text: <>순이익이 가장 큰 거래처는 <b>{best.customname}</b>({krw(best.profit)}, 전체 순이익의 <b>{((best.profit / total.profit) * 100).toFixed(0)}%</b>)입니다.</> });
   if (total.sales > 0 && customers.length > 3) {
     const top3 = customers.slice(0, 3);
     const share = (top3.reduce((sum, row) => sum + row.sales, 0) / total.sales) * 100;
@@ -91,7 +91,7 @@ function buildInsights(total, prev, yoy, customers, marginDrops) {
   }
   if (total.loss_customer_count > 0) {
     const losers = customers.filter((row) => row.profit < 0).sort((x, y) => x.profit - y.profit);
-    items.push({ tone: 'bad', text: <>손해 본 거래처가 <b>{total.loss_customer_count}곳</b>, 손실 합계 <b>{won(Math.abs(total.loss_amount))}</b>입니다 ({losers.slice(0, 3).map((row) => row.customname).join(', ')}{losers.length > 3 ? ` 외 ${losers.length - 3}곳` : ''}).</> });
+    items.push({ tone: 'bad', text: <>손해 본 거래처가 <b>{total.loss_customer_count}곳</b>, 손실 합계 <b title={won(Math.abs(total.loss_amount))}>{krw(Math.abs(total.loss_amount))}</b>입니다 ({losers.slice(0, 3).map((row) => row.customname).join(', ')}{losers.length > 3 ? ` 외 ${losers.length - 3}곳` : ''}).</> });
   }
   if (marginDrops.length) {
     const worst = marginDrops[0];
@@ -123,12 +123,12 @@ const TrendChart = memo(function TrendChart({ months }) {
         const row = payload[0].payload;
         return <Paper className={pageClasses.tooltip} shadow="sm" withBorder>
           <Text size="xs" fw={700} mb={5}>{row.fullName}</Text>
-          <div className={pageClasses.tooltipRow}><span className={pageClasses.swatch} style={{ background: TREND_STRONG.profit }} />순이익<b className={row.profit < 0 ? pageClasses.kpiLoss : ''}>{won(row.profit)}</b></div>
-          <div className={pageClasses.tooltipRow}><span className={pageClasses.swatch} style={{ background: TREND_STRONG.cost }} />비용<b>{won(row.cost)}</b></div>
-          <div className={`${pageClasses.tooltipRow} ${pageClasses.tooltipTotal}`}><span className={pageClasses.swatch} />매출<b>{won(row.sales)}</b></div>
+          <div className={pageClasses.tooltipRow}><span className={pageClasses.swatch} style={{ background: TREND_STRONG.profit }} />순이익<b className={row.profit < 0 ? pageClasses.kpiLoss : ''}>{krw(row.profit)}</b></div>
+          <div className={pageClasses.tooltipRow}><span className={pageClasses.swatch} style={{ background: TREND_STRONG.cost }} />비용<b>{krw(row.cost)}</b></div>
+          <div className={`${pageClasses.tooltipRow} ${pageClasses.tooltipTotal}`}><span className={pageClasses.swatch} />매출<b>{krw(row.sales)}</b></div>
           <div className={pageClasses.tooltipRow}><span className={pageClasses.swatch} />마진율<b>{pct(row.margin)}</b></div>
-          <div className={pageClasses.tooltipRow}><span className={pageClasses.swatch} />작년 같은 달 매출<b>{won(row.lySales)}</b></div>
-          <div className={pageClasses.tooltipRow}><span className={pageClasses.swatch} />작년 같은 달 순이익<b>{won(row.lyProfit)}</b></div>
+          <div className={pageClasses.tooltipRow}><span className={pageClasses.swatch} />작년 같은 달 매출<b>{krw(row.lySales)}</b></div>
+          <div className={pageClasses.tooltipRow}><span className={pageClasses.swatch} />작년 같은 달 순이익<b>{krw(row.lyProfit)}</b></div>
         </Paper>;
       }} />
       <Bar dataKey="costPart" stackId="sales" name="비용" maxBarSize={30} isAnimationActive={false}>
@@ -144,7 +144,7 @@ const TrendChart = memo(function TrendChart({ months }) {
 
 // 서버는 원/톤으로 주고, 화면은 원/kg (÷1000) 로 보여 준다
 const perKg = (value) => (value === null || value === undefined ? null : Number(value) / 1000);
-const kgNumber = (value) => Number(value).toLocaleString('ko-KR', { maximumFractionDigits: 1 });
+const kgNumber = (value) => Math.round(Number(value)).toLocaleString('ko-KR');   // 원/kg · 대시보드는 소수점 없이
 const kgFormat = (value) => (value === null || value === undefined ? '–' : `${kgNumber(value)}원`);
 
 // 비율 막대 + 목록 (거래처 잔액 현황의 '미수금 경과 기간'과 같은 방식)
@@ -164,7 +164,7 @@ function ShareBar({ slices, total, base }) {
         <span className={pageClasses.swatch} style={{ background: slice.color }} />
         <span className={pageClasses.shareName}>{slice.name}</span>
         <span className={pageClasses.sharePct}>{((Math.max(slice.value, 0) / total) * 100).toFixed(1)}%</span>
-        <span className={pageClasses.shareValue}>{compact(slice.value)}원</span>
+        <span className={pageClasses.shareValue} title={won(slice.value)}>{krw(slice.value)}</span>
         {base && <span className={pageClasses.shareBase}>매출의 {base ? ((slice.value / base) * 100).toFixed(1) : '–'}%</span>}
       </div>)}
     </div>
@@ -184,9 +184,9 @@ function CustomerRanking({ rows, totalSales, avgMargin, onPick }) {
         <td className={pageClasses.rankName}>{row.customname || '(거래처 없음)'}</td>
         <td className={pageClasses.rankSales}>
           <span className={pageClasses.rankTrack}><span style={{ width: `${(row.sales / max) * 100}%` }} /></span>
-          <b>{compact(row.sales)}</b><small>{totalSales ? `${((row.sales / totalSales) * 100).toFixed(0)}%` : ''}</small>
+          <b title={won(row.sales)}>{krw(row.sales)}</b><small>{totalSales ? `${((row.sales / totalSales) * 100).toFixed(0)}%` : ''}</small>
         </td>
-        <td className={`${pageClasses.num} ${row.profit < 0 ? pageClasses.kpiLoss : pageClasses.strong}`}>{compact(row.profit)}</td>
+        <td className={`${pageClasses.num} ${row.profit < 0 ? pageClasses.kpiLoss : pageClasses.strong}`} title={won(row.profit)}>{krw(row.profit)}</td>
         <td className={pageClasses.num}><span className={`${pageClasses.marginPill} ${marginTone(row.margin_rate)}`}>{pct(row.margin_rate)}</span></td>
         <td><TrendPill current={row.profit} previous={row.prev_profit || null} note="" emptyText="전월 거래 없음" /></td>
       </tr>)}</tbody>
@@ -224,7 +224,7 @@ const PerTonChart = memo(function PerTonChart({ months }) {
           <Text size="xs" fw={700} mb={5}>{row.fullName}</Text>
           <div className={pageClasses.tooltipRow}><span className={pageClasses.swatch} style={{ background: COLOR.sales }} />KG당 매출<b>{kgFormat(row.sales)}</b></div>
           <div className={pageClasses.tooltipRow}><span className={pageClasses.swatch} style={{ background: COLOR.profit }} />KG당 이익<b>{kgFormat(row.profit)}</b></div>
-          <div className={`${pageClasses.tooltipRow} ${pageClasses.tooltipTotal}`}><span className={pageClasses.swatch} />판매중량<b>{row.kg.toLocaleString('ko-KR', { maximumFractionDigits: 1 })}kg</b></div>
+          <div className={`${pageClasses.tooltipRow} ${pageClasses.tooltipTotal}`}><span className={pageClasses.swatch} />판매중량<b>{Math.round(row.kg).toLocaleString('ko-KR')}kg</b></div>
         </Paper>;
       }} />
       <Bar dataKey="sales" name="KG당 매출" maxBarSize={16} radius={[4, 4, 0, 0]} isAnimationActive={false}>
@@ -354,56 +354,68 @@ export default function GrossProfitDashboard() {
     .sort((a, b) => a.drop - b.drop).slice(0, TOP_N), [data]);
   const hasPrevMargins = useMemo(() => (data?.customers || []).some((row) => row.prev_margin_rate !== null && row.prev_margin_rate !== undefined), [data]);
 
-  const tons = (Number(total?.weight || 0) / 1000).toLocaleString('ko-KR', { maximumFractionDigits: 1 });
+  const weightText = `${Math.round(Number(total?.weight || 0)).toLocaleString('ko-KR')}kg`;   // 홈 대시보드와 같은 kg · 정수
   const yoyText = (key, unit = '%') => {
     if (!yoy) return '–';
     if (unit === '%p') return yoy[key] === null || yoy[key] === undefined || total[key] === null ? '–' : `${total[key] - yoy[key] >= 0 ? '+' : '−'}${Math.abs(total[key] - yoy[key]).toFixed(1)}%p`;
     const rate = changeRate(total[key], yoy[key]);
     return rate === null ? '–' : `${rate >= 0 ? '+' : '−'}${Math.abs(rate).toFixed(1)}%`;
   };
-  const amount = (value) => Math.round(Number(value || 0)).toLocaleString('ko-KR');
-  // 카드에 마우스를 올리면 보이는 구성 (모두 서버 total 의 값, 원 단위 그대로)
+  // 카드 마우스 올림: 홈 대시보드와 같은 틀 (계산 줄 → '=' 합계 → 참고 숫자 2칸 → 안내) · 금액은 '7,209만원' 꼴, 마우스를 올리면 원 단위
   const breakdowns = total ? {
     sales: { title: '매출 구성', rows: [
-      { op: '', label: '판매 (매출 공급가)', hint: '매출등록 품목 공급가', value: won(total.sales_goods) },
-      { op: '+', label: '매출비용(+)', hint: "매출 기타비용 중 비용여부 '아니오' (매출처 부담)", value: won(total.sales_plus) },
-      { op: '=', label: '매출', value: won(total.sales), strong: true },
+      { op: '', label: '판매', hint: '매출 품목 공급가', ...money(total.sales_goods) },
+      { op: '+', label: '매출비용', hint: '매출처가 부담한 기타비용', ...money(total.sales_plus) },
+      { op: '=', label: '매출', ...money(total.sales), strong: true },
+    ], facts: [
+      { label: '판매중량', value: weightText },
+      { label: '판매 건수', value: `${Number(total.line_count || 0).toLocaleString('ko-KR')}줄` },
     ], note: '부가세 제외 · 공급가 기준' },
     cost: { title: '비용 구성', rows: [
-      { op: '', label: '매입금액', hint: '출고한 재고의 매입 원가', value: won(total.purchase_amt) },
-      { op: '+', label: '매입비용', hint: '매입 기타비용 배부분', value: won(total.purchase_cost) },
-      { op: '+', label: '가공비', hint: '가공 전표 가공금액 배부분', value: won(total.process_amt) },
-      { op: '+', label: '가공 원재료비', hint: '가공품에 들어간 원재료 원가', value: won(total.material_amt) },
-      { op: '=', label: '매출원가', value: won(total.cost_of_goods) },
-      { op: '+', label: '판매비용', hint: "매출 기타비용 중 비용여부 '예' (우리가 부담)", value: won(total.selling_cost) },
-      { op: '=', label: '비용', value: won(total.cost), strong: true },
-    ] },
+      { op: '', label: '매입금액', hint: '출고한 재고의 매입 원가', ...money(total.purchase_amt) },
+      { op: '+', label: '매입비용', hint: '매입 기타비용 나눠 넣은 몫', ...money(total.purchase_cost) },
+      { op: '+', label: '가공비', hint: '가공금액 나눠 넣은 몫', ...money(total.process_amt) },
+      { op: '+', label: '가공 원재료비', hint: '가공품에 들어간 원재료 원가', ...money(total.material_amt) },
+      { op: '+', label: '판매비용', hint: '회사가 부담한 매출 기타비용', ...money(total.selling_cost) },
+      { op: '=', label: '비용', ...money(total.cost), strong: true },
+    ], facts: [
+      { label: '매출원가', ...money(total.cost_of_goods) },
+      { label: '매출 대비 비용', value: Number(total.sales) ? `${((Number(total.cost) / Number(total.sales)) * 100).toFixed(1)}%` : '–' },
+    ], note: '매출원가 = 매입금액 + 매입비용 + 가공비 + 가공 원재료비' },
     profit: { title: '순이익 계산', rows: [
-      { op: '', label: '매출', value: won(total.sales) },
-      { op: '−', label: '매출원가', value: won(total.cost_of_goods) },
-      { op: '−', label: '판매비용', value: won(total.selling_cost) },
-      { op: '=', label: '순이익', value: won(total.profit), strong: true },
+      { op: '', label: '매출', ...money(total.sales) },
+      { op: '−', label: '매출원가', ...money(total.cost_of_goods) },
+      { op: '−', label: '판매비용', ...money(total.selling_cost) },
+      { op: '=', label: '순이익', ...money(total.profit), strong: true },
+    ], facts: [
+      { label: '손해 본 거래처', value: total.loss_customer_count ? `${total.loss_customer_count}곳` : '없음', warn: total.loss_customer_count > 0 },
+      { label: '손실 합계', ...(total.loss_customer_count ? money(Math.abs(total.loss_amount)) : { value: '–' }) },
     ] },
     margin: { title: '마진율 계산', rows: [
-      { op: '', label: '순이익', value: won(total.profit) },
-      { op: '÷', label: '매출', value: won(total.sales) },
-      { op: '=', label: '마진율', value: total.margin_rate === null ? '–' : `${Number(total.margin_rate).toFixed(2)}%`, strong: true },
+      { op: '', label: '순이익', ...money(total.profit) },
+      { op: '÷', label: '매출', ...money(total.sales) },
+      { op: '=', label: '마진율', value: total.margin_rate === null ? '–' : `${Number(total.margin_rate).toFixed(1)}%`, exact: total.margin_rate === null ? undefined : `${Number(total.margin_rate).toFixed(2)}%`, strong: true },
+    ], facts: [
+      { label: '전월 마진율', value: pct(prev?.margin_rate) },
+      { label: '전년 동월 대비', value: yoyText('margin_rate', '%p') },
     ], note: '순이익 ÷ 매출 × 100' },
     perton: { title: 'KG당 이익 계산', rows: [
-      { op: '', label: '순이익', value: won(total.profit) },
-      { op: '÷', label: '판매중량', value: `${Number(total.weight || 0).toLocaleString('ko-KR')}kg` },
+      { op: '', label: '순이익', ...money(total.profit) },
+      { op: '÷', label: '판매중량', value: weightText },
       { op: '=', label: 'KG당 이익', value: kgFormat(perKg(total.profit_per_ton)), strong: true },
-      { op: '', label: 'KG당 매출', hint: '매출 ÷ 판매중량', value: kgFormat(perKg(total.sales_per_ton)) },
-    ], note: `판매 ${Number(total.line_count || 0).toLocaleString('ko-KR')}줄 기준` },
+    ], facts: [
+      { label: 'KG당 매출', value: kgFormat(perKg(total.sales_per_ton)) },
+      { label: '판매 건수', value: `${Number(total.line_count || 0).toLocaleString('ko-KR')}줄` },
+    ], note: 'KG당 매출 = 매출 ÷ 판매중량' },
   } : {};
   const kpis = total ? [
-    { key: 'sales', palette: KPI_PALETTE.blue, icon: IconCash, label: '매출', value: amount(total.sales),
+    { key: 'sales', palette: KPI_PALETTE.blue, icon: IconCash, label: '매출', value: krwBig(total.sales),
       trend: <TrendPill current={total.sales} previous={prev?.sales} note="" emptyText="전월 실적 없음" />,
-      stats: [{ label: '판매중량', value: `${tons}톤` }, { label: '전년 동월 대비', value: yoyText('sales') }] },
-    { key: 'cost', palette: KPI_PALETTE.orange, icon: IconReceipt, label: '비용', value: amount(total.cost),
+      stats: [{ label: '판매중량', value: weightText }, { label: '전년 동월 대비', value: yoyText('sales') }] },
+    { key: 'cost', palette: KPI_PALETTE.orange, icon: IconReceipt, label: '비용', value: krwBig(total.cost),
       trend: <TrendPill current={total.cost} previous={prev?.cost} goodWhenUp={false} note="" emptyText="전월 실적 없음" />,
-      stats: [{ label: '매출원가', value: `${compact(total.cost_of_goods)}원` }, { label: '판매비용', value: `${compact(total.selling_cost)}원` }] },
-    { key: 'profit', palette: KPI_PALETTE.green, icon: IconTrendingUp, label: '순이익', value: amount(total.profit), negative: total.profit < 0,
+      stats: [{ label: '매출원가', value: krw(total.cost_of_goods) }, { label: '판매비용', value: krw(total.selling_cost) }] },
+    { key: 'profit', palette: KPI_PALETTE.green, icon: IconTrendingUp, label: '순이익', value: krwBig(total.profit), negative: total.profit < 0,
       trend: <TrendPill current={total.profit} previous={prev?.profit} note="" emptyText="전월 실적 없음" />,
       stats: [{ label: '손해 본 거래처', value: total.loss_customer_count ? `${total.loss_customer_count}곳` : '없음', warn: total.loss_customer_count > 0 }, { label: '전년 동월 대비', value: yoyText('profit') }] },
     { key: 'margin', palette: KPI_PALETTE.slate, icon: IconPercentage, label: '마진율', value: total.margin_rate === null ? '–' : Number(total.margin_rate).toFixed(1), unit: total.margin_rate === null ? '' : '%', negative: total.profit < 0,
@@ -416,7 +428,7 @@ export default function GrossProfitDashboard() {
   const insights = total ? buildInsights(total, prev, yoy, data.customers || [], marginDrops) : [];
 
   return (
-    <Box className={`${sharedClasses.pageShell} ${classes.page} ${pageClasses.page} ${simpleTheme.simple}`}>
+    <Box className={`${sharedClasses.pageShell} ${classes.page} ${pageClasses.page} ${simpleTheme.simple} ${simpleTheme.kpiColor}`}>
       <DashboardHeader parent="매출" title="매출이익 분석" note="증감은 전월 같은 기간 대비">
         <PeriodFilter value={inputs} onChange={setInputs} onSearch={() => { void search(); }} loading={loading}>
           <CustomerPicker picker={picker} onPick={pickCustomer} onClear={clearCustomer} onEnter={() => { void search(); }} />
@@ -442,9 +454,9 @@ export default function GrossProfitDashboard() {
             <div className={pageClasses.flowTop}>
               <span className={pageClasses.flowTitle}>조회기간 손익</span>
               {total ? <>
-                <div className={pageClasses.flowRow}><span>매출</span><b className={pageClasses.flowIn}>+{compact(total.sales)}원</b></div>
-                <div className={pageClasses.flowRow}><span>비용</span><b className={pageClasses.flowOut}>−{compact(total.cost)}원</b></div>
-                <div className={`${pageClasses.flowRow} ${pageClasses.flowNet}`}><span>순이익 <small>마진율 {pct(total.margin_rate)}</small></span><b>{total.profit < 0 ? '−' : '+'}{compact(Math.abs(total.profit))}원</b></div>
+                <div className={pageClasses.flowRow}><span>매출</span><b className={pageClasses.flowIn}>+{krw(total.sales)}</b></div>
+                <div className={pageClasses.flowRow}><span>비용</span><b className={pageClasses.flowOut}>−{krw(total.cost)}</b></div>
+                <div className={`${pageClasses.flowRow} ${pageClasses.flowNet}`}><span>순이익 <small>마진율 {pct(total.margin_rate)}</small></span><b>{total.profit < 0 ? '−' : '+'}{krw(Math.abs(total.profit))}</b></div>
               </> : <span className={pageClasses.flowEmpty}>{loading ? '불러오는 중…' : '데이터가 없습니다.'}</span>}
             </div>
             <div className={pageClasses.pointHead}><span className={pageClasses.pointTitle}><IconBulb size={16} stroke={1.9} />한눈에 보는 요점</span></div>
@@ -467,7 +479,7 @@ export default function GrossProfitDashboard() {
             {hasData ? <>
               <div className={pageClasses.sectionLabel}>거래처별 매출 비중</div>
               <ShareBar slices={salesSlices} total={salesSlices.reduce((sum, slice) => sum + Math.max(slice.value, 0), 0)} />
-              <div className={`${pageClasses.sectionLabel} ${pageClasses.sectionGap}`}>비용 구성 <small>총 {compact(total.cost)}원</small></div>
+              <div className={`${pageClasses.sectionLabel} ${pageClasses.sectionGap}`}>비용 구성 <small>총 {krw(total.cost)}</small></div>
               <ShareBar slices={costSlices} total={costSlices.reduce((sum, slice) => sum + Math.max(slice.value, 0), 0)} base={total.sales} />
             </> : <Empty loading={loading} />}
           </Panel>

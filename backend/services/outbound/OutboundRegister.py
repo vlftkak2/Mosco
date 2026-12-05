@@ -17,6 +17,7 @@ from services.inventory import CurrentStock as current_stock_module
 from services.masterdata import PriceUnit as price_unit_module
 from services.outbound import OutboundReturn as outbound_return_module
 from services.taxinvoice import guard as tax_invoice_guard
+from validation_messages import josa
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,14 @@ class OutboundDetailInput(BaseModel):
     adjweight: Decimal = Field(default=Decimal("0"), max_digits=15, decimal_places=3)
     unit: str = Field(min_length=1, max_length=20)
     unitprice: Decimal = Field(ge=0, max_digits=15, decimal_places=2)
+    # 직접 입력한 공급가 (없으면 기준량 × 단가). 매입등록과 같은 규칙: 부가세는 공급가의 10%
+    supplyamt: Decimal | None = Field(default=None, ge=0, max_digits=15, decimal_places=2)
     description: str = Field(default="", max_length=500)
+
+    @field_validator("supplyamt", mode="before")
+    @classmethod
+    def blank_amount_to_none(cls, value):
+        return None if value is None or not str(value).strip() else value
 
     @field_validator("stocksourcetype", "stocksourceno", "customcode", "customname", "warehousecode", "warehousecodename", "unit", "description")
     @classmethod
@@ -124,6 +132,13 @@ class OutboundManagerUpdateRequest(BaseModel):
 class OutboundPriceUpdate(BaseModel):
     lineno: int = Field(ge=1)
     unitprice: Decimal = Field(ge=0, max_digits=15, decimal_places=2)
+    # 직접 입력한 공급가 (없으면 단가로 다시 계산). 매입등록과 같은 규칙: 부가세는 공급가의 10%
+    supplyamt: Decimal | None = Field(default=None, ge=0, max_digits=15, decimal_places=2)
+
+    @field_validator("supplyamt", mode="before")
+    @classmethod
+    def blank_amount_to_none(cls, value):
+        return None if value is None or not str(value).strip() else value
 
 
 class OutboundSalesFieldsUpdateRequest(BaseModel):
@@ -177,6 +192,34 @@ def _calculate_unit_amount(
 ) -> Decimal:
     """공급가 = 기준량 × 단가. 계산 기준(basis)은 단가단위의 '계산 기준' (PriceUnit.basis_of)."""
     return price_unit_module.supply_amount(basis, weight, qty, length, unitprice)
+
+
+def _manual_supply(item) -> Decimal | None:
+    """직접 입력한 공급가 (0 · 빈 값 = 자동 계산). 매입등록과 같은 규칙."""
+    value = item.get("supplyamt")
+    if value in (None, ""):
+        return None
+    value = Decimal(str(value))
+    return value if value != 0 else None
+
+
+def _ensure_base_quantities(items, price_bases, length_of, unit_names=None, row_label=None,
+                            advice="공급가를 직접 입력하거나 다른 재고를 골라 주세요."):
+    # 매출 화면의 단가단위 칸은 잠겨 있다(재고의 매입 단가단위를 그대로 씀) → '다른 단가단위'가 아니라 공급가 직접 입력을 안내
+    """계산 기준(길이 · 수량 · 중량)의 값이 비어 0원으로 저장되는 줄을 막는다 (12/05 결정).
+    매출 길이는 입력하지 않고 재고 로트의 길이를 쓰므로 length_of(item) 로 받는다."""
+    for index, item in enumerate(items, start=1):
+        if _manual_supply(item) is not None:
+            continue   # 공급가를 직접 넣은 줄은 기준량이 비어도 0원이 되지 않는다 (매입등록과 같음)
+        unit = str(item.get("unit") or "").strip()
+        field = price_unit_module.missing_base_field(
+            price_unit_module.basis_of(price_bases, unit), item.get("weight"), item.get("qty"), length_of(item),
+            item.get("unitprice"))
+        if field:
+            label = row_label(index, item) if row_label else f"{index}행"
+            raise ValueError(price_unit_module.missing_base_message(
+                label, field, (unit_names or {}).get(unit, unit), stock_word="재고" if field == "길이" else "",
+                advice=advice))
 
 
 def list_receipts(
@@ -253,7 +296,7 @@ def list_receipts(
             )
             SELECT p.receiptno, p.receptdate, p.customcode, p.customname, p.manager, p.destination,
                    p.description, p.subulyn, p.created_at,
-                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = p.created_by LIMIT 1), p.created_by) AS created_by,
+                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = p.created_by ORDER BY (u.companyid = p.companyid) DESC, u.companyid LIMIT 1), p.created_by) AS created_by,
                    d.line_count, d.warehousecode,
                    -- Same label as the detail header when a receipt spans several warehouses.
                    CASE WHEN d.warehouse_count > 1 THEN '복수 창고 (' || d.warehouse_count || ')'
@@ -378,7 +421,7 @@ def get_receipt(companyid: str, receiptno: str):
             """SELECT companyid, companyname, receiptno, receptdate, customcode, customname,
                       manager, destination, description, COALESCE(subulyn, 'N') AS subulyn,
                       created_at, updated_at,
-                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = Outbound01t.created_by LIMIT 1), created_by) AS created_by
+                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = Outbound01t.created_by ORDER BY (u.companyid = Outbound01t.companyid) DESC, u.companyid LIMIT 1), created_by) AS created_by
                FROM Outbound01t WHERE companyid = %s AND receiptno = %s""",
             (companyid, receiptno),
         )
@@ -400,8 +443,8 @@ def get_receipt(companyid: str, receiptno: str):
                       COALESCE(stock.qty, 0) + COALESCE(own.qty, 0) AS current_qty,
                       COALESCE(stock.weight, 0) + COALESCE(own.weight, 0) AS current_weight,
                       d.created_at, COALESCE(d.updated_at, h.updated_at) AS updated_at,
-                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = d.created_by LIMIT 1), d.created_by) AS created_by,
-                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = COALESCE(d.updated_by, h.updated_by) LIMIT 1),
+                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = d.created_by ORDER BY (u.companyid = d.companyid) DESC, u.companyid LIMIT 1), d.created_by) AS created_by,
+                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = COALESCE(d.updated_by, h.updated_by) ORDER BY (u.companyid = h.companyid) DESC, u.companyid LIMIT 1),
                                COALESCE(d.updated_by, h.updated_by)) AS updated_by
                FROM Outbound02t AS d
                JOIN Outbound01t AS h ON h.companyid = d.companyid AND h.receiptno = d.receiptno
@@ -503,12 +546,12 @@ def _ensure_not_half_empty(source_key, demand: dict, stock: dict) -> None:
     left_weight = Decimal(str(stock["weight"])) - demand["weight"]
     if left_qty == 0 and left_weight > 0:
         raise ValueError(
-            f"재고 {source_key[1]} {source_key[2]}행의 수량을 모두 매출하면 중량 {left_weight:,}이(가) 남아 다시 팔 수 없습니다. "
+            f"재고 {source_key[1]} {source_key[2]}행의 수량을 모두 매출하면 중량 {josa(f'{left_weight:,}', '이가')} 남아 다시 팔 수 없습니다. "
             f"중량을 잔량 전부({Decimal(str(stock['weight'])):,})로 맞추거나 조정중량으로 차이를 넣어 주세요."
         )
     if left_weight == 0 and left_qty > 0:
         raise ValueError(
-            f"재고 {source_key[1]} {source_key[2]}행의 중량을 모두 매출하면 수량 {left_qty:,}이(가) 남아 다시 팔 수 없습니다. "
+            f"재고 {source_key[1]} {source_key[2]}행의 중량을 모두 매출하면 수량 {josa(f'{left_qty:,}', '이가')} 남아 다시 팔 수 없습니다. "
             f"수량을 잔량 전부({Decimal(str(stock['qty'])):,})로 맞춰 주세요."
         )
 
@@ -838,7 +881,7 @@ def _save_new_receipt_groups(companyid: str, companyname: str, payload: dict, ac
                     item["customcode"] = next(iter(matches))
                 customer_name = customers.get(item["customcode"])
                 if customer_name is None:
-                    raise ValueError(f"{index}행 거래처코드가 회사에서 사용할 수 없는 코드입니다: {item['customcode']}")
+                    raise ValueError(f"{index}행 거래처코드({item['customcode']})를 사용할 수 없습니다. 거래처관리에서 등록 · 사용 여부를 확인해 주세요.")
                 supplied_name = item["customname"].strip().lower()
                 if supplied_name and supplied_name not in {customer_name.lower(), item["customcode"].strip().lower()}:
                     raise ValueError(f"{index}행 거래처코드와 거래처명이 서로 다른 거래처를 가리킵니다.")
@@ -892,6 +935,8 @@ def _save_new_receipt_groups(companyid: str, companyname: str, payload: dict, ac
                 if demand["qty"] > Decimal(str(stock["qty"])) or demand["weight"] > Decimal(str(stock["weight"])):
                     raise ValueError(f"재고 {source_key[1]} {source_key[2]}행의 남은 양보다 많이 매출할 수 없습니다.")
                 _ensure_not_half_empty(source_key, demand, stock)
+            _ensure_base_quantities(items, price_bases, lambda item: source_cache[item["_source_key"]].get("length"),
+                                    price_unit_names)
 
             # One save creates one sales receipt keyed by the header (출고일자 / 매출처).
             # Detail lines keep their own source-stock warehouse, so a receipt may span warehouses.
@@ -924,10 +969,12 @@ def _save_new_receipt_groups(companyid: str, companyname: str, payload: dict, ac
                     qty = Decimal(str(item["qty"]))
                     weight = Decimal(str(item["weight"]))
                     unitprice = Decimal(str(item["unitprice"]))
-                    supplyamt = _calculate_unit_amount(
-                        weight, unitprice, price_unit_module.basis_of(price_bases, unit), qty=qty,
-                        length=Decimal(str(stock["length"] or 0)),
-                    )
+                    supplyamt = _manual_supply(item)
+                    if supplyamt is None:
+                        supplyamt = _calculate_unit_amount(
+                            weight, unitprice, price_unit_module.basis_of(price_bases, unit), qty=qty,
+                            length=Decimal(str(stock["length"] or 0)),
+                        )
                     vat = (supplyamt * Decimal("0.10")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                     unitamt = supplyamt + vat
                     detail_values.append((
@@ -1206,6 +1253,11 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                         f"수량 {stock['qty']}, 중량 {stock['weight']} 이하로 입력해 주세요."
                     )
                 _ensure_not_half_empty(source_key, demand, stock)
+            _ensure_base_quantities(
+                items, price_bases,
+                lambda item: source_cache[(item["stocksourcetype"].strip().upper(), item["stocksourceno"].strip(),
+                                           int(item["stocksourceline"]))].get("length"),
+                price_unit_names)
 
             detail_values = []
             stock_lines = []
@@ -1216,10 +1268,12 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                 qty = Decimal(str(item["qty"]))
                 weight = Decimal(str(item["weight"]))
                 unitprice = Decimal(str(item["unitprice"]))
-                supplyamt = _calculate_unit_amount(
-                    weight, unitprice, price_unit_module.basis_of(price_bases, unit), qty=qty,
-                    length=Decimal(str(stock["length"] or 0)),
-                )
+                supplyamt = _manual_supply(item)
+                if supplyamt is None:
+                    supplyamt = _calculate_unit_amount(
+                        weight, unitprice, price_unit_module.basis_of(price_bases, unit), qty=qty,
+                        length=Decimal(str(stock["length"] or 0)),
+                    )
                 vat = (supplyamt * Decimal("0.10")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 unitamt = supplyamt + vat
                 detail_values.append((
@@ -1336,17 +1390,20 @@ def update_receipt_sales_fields(companyid: str, receiptno: str, data: OutboundSa
         changes = []
         if data.prices:
             requested = {price.lineno: price.unitprice for price in data.prices}
-            # 반품이 붙은 매출의 단가를 바꾸면 반품 금액 기준이 달라진다 → 단가가 실제로 바뀌는 줄이 있으면 막는다
+            manual = {price.lineno: _manual_supply({"supplyamt": price.supplyamt}) for price in data.prices}
+            # 반품이 붙은 매출의 단가 · 공급가를 바꾸면 반품 금액 기준이 달라진다 → 실제로 바뀌는 줄이 있으면 막는다
             cursor.execute(
-                """SELECT d.lineno, d.unitprice FROM Outbound02t d
+                """SELECT d.lineno, d.unitprice, d.supplyamt FROM Outbound02t d
                    WHERE d.companyid = %s AND d.receiptno = %s AND d.lineno = ANY(%s)""",
                 (companyid, receiptno, list(requested)),
             )
-            if any(old is None or Decimal(str(old)) != requested[int(no)] for no, old in cursor.fetchall()):
+            if any(old is None or Decimal(str(old)) != requested[int(no)]
+                   or (manual[int(no)] is not None and Decimal(str(old_supply or 0)) != manual[int(no)])
+                   for no, old, old_supply in cursor.fetchall()):
                 outbound_return_module.ensure_no_returns(cursor, companyid, receiptno, "단가 수정")
                 tax_invoice_guard.ensure_not_invoiced(cursor, companyid, receiptno, "단가 수정")
             cursor.execute(
-                """SELECT lineno, qty, weight, length, unit, unitprice FROM Outbound02t
+                """SELECT lineno, qty, weight, length, unit, unitprice, supplyamt FROM Outbound02t
                    WHERE companyid = %s AND receiptno = %s AND lineno = ANY(%s)
                    FOR UPDATE""",
                 (companyid, receiptno, list(requested)),
@@ -1368,11 +1425,21 @@ def update_receipt_sales_fields(companyid: str, receiptno: str, data: OutboundSa
                 if code:
                     unit_codes.setdefault(code, code)
             price_bases = price_unit_module.load(cursor, companyid)
-            for lineno, qty, weight, length, unit, old_price in lines:
+            for lineno, qty, weight, length, unit, old_price, old_supply in lines:
                 unitprice = requested[int(lineno)]
-                if old_price is not None and Decimal(str(old_price)) == unitprice:
-                    continue  # 단가가 그대로면 금액도 그대로
+                entered = manual[int(lineno)]
+                if old_price is not None and Decimal(str(old_price)) == unitprice and (
+                        entered is None or Decimal(str(old_supply or 0)) == entered):
+                    continue  # 단가 · 공급가가 그대로면 금액도 그대로
                 unit_name = str(unit or "").strip()
+                if entered is not None:   # 공급가를 직접 넣은 줄: 그 값으로 (부가세는 10%)
+                    vat = (entered * Decimal("0.10")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    changes.append((int(lineno), unitprice, entered, vat, entered + vat))
+                    continue
+                _ensure_base_quantities(
+                    [{"unit": unit_name, "weight": weight, "qty": qty, "unitprice": unitprice}], price_bases,
+                    lambda _item: length, row_label=lambda _index, _item: f"순번 {lineno}",
+                    advice="공급가를 직접 입력하거나, 매출을 삭제한 뒤 다른 단가단위로 다시 등록해 주세요.")
                 # weight = 저장된 총중량 (조정 포함), length = 원천 재고 길이 — 저장 때 계산과 같은 값
                 supplyamt = _calculate_unit_amount(
                     Decimal(str(weight or 0)), unitprice, price_unit_module.basis_of(price_bases, unit_name),

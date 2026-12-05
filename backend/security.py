@@ -50,6 +50,40 @@ def company_menuids(companyid: str, authority: str, menuids) -> frozenset:
     return menuids - COMPANY_ADMIN_MENUS
 
 
+# 사업장 전환 (0031 법인 그룹 · 0033 사업장 계정): 같은 법인 그룹 고객사끼리 전환한다.
+# 로그인 계정(user01t.home_companyid IS NULL)이 비밀번호 · 세션을 갖고, 다른 사업장에는 그 사업장 관리자가 추가한
+# 사업장 계정(home_companyid = 로그인 계정의 고객사, 같은 이메일)이 있다. 토큰의 companyid = 지금 사업장, home = 로그인 계정의 고객사.
+# 세션 · 퇴사/중지 · 이용 상태는 로그인 계정 기준, 권한 등급 · 메뉴 권한 · 사용 여부는 지금 사업장 계정 기준.
+# 사업장 계정을 추가할 때 로그인 계정의 등급 · 메뉴를 복사해 시작하고, 이후는 그 사업장에서 고친다 (services/auth/User.py).
+# 사업장의 MASTER(모스코 MASTER 를 추가한 경우)는 그 사업장 메뉴가 모두 열린다
+# (고객사등록 같은 모스코 전용 기능은 모스코로 전환해서 쓴다 — 회사 범위가 지금 사업장이므로).
+# 모스코(001)에는 사업장 계정을 두지 않는다 (플랫폼 권한 보호): 모스코 직원은 다른 사업장으로 가도 되지만 반대는 안 된다.
+SITE_DENIED_MESSAGE = "이 사업장에 들어갈 수 없습니다. 다시 로그인해 주세요."
+
+
+def _load_sites(cursor, home: str, email: str) -> list[dict]:
+    """들어갈 수 있는 사업장: 로그인 계정의 고객사 + 사용 중인 사업장 계정이 있는 같은 그룹 · 이용 중 · 이용 기간 안 고객사 (본사가 맨 앞).
+    authority = 그 사업장 계정의 권한 (본사는 None — 로그인 계정 권한)."""
+    cursor.execute(
+        """SELECT h.companyid, h.companyname, 0 AS ord, NULL::text AS authority
+           FROM company01t h WHERE h.companyid = %(home)s
+           UNION ALL
+           SELECT s.companyid, s.companyname, 1, UPPER(COALESCE(su.authority, 'USER'))
+           FROM user01t su
+           JOIN company01t s ON s.companyid = su.companyid
+           JOIN company01t h ON h.companyid = %(home)s
+           WHERE su.home_companyid = %(home)s AND LOWER(su.email) = LOWER(%(email)s)
+             AND UPPER(COALESCE(su.useyn, 'N')) = 'Y'
+             AND h.company_group IS NOT NULL AND s.company_group = h.company_group AND s.companyid <> h.companyid
+             AND s.companyid <> '001'
+             AND UPPER(COALESCE(s.company_status, '')) = 'ACTIVE'
+             AND NOT (s.license_end IS NOT NULL AND s.license_end < (now() AT TIME ZONE 'Asia/Seoul')::date)
+           ORDER BY ord, companyid""",
+        {"home": home, "email": email},
+    )
+    return [{"companyid": str(row[0]), "companyname": row[1] or "", "authority": row[3]} for row in cursor.fetchall()]
+
+
 def _load_auth_snapshot(companyid: str, email: str) -> dict | None:
     with _connect() as connection, connection.cursor() as cursor:
         cursor.execute(
@@ -61,7 +95,8 @@ def _load_auth_snapshot(companyid: str, email: str) -> dict | None:
                       -- 이용 기간(라이선스) 종료일이 지났으면 운영사(001)를 빼고 접속을 막는다 (KST 기준)
                       (c.companyid <> '001' AND c.license_end IS NOT NULL
                        AND c.license_end < (now() AT TIME ZONE 'Asia/Seoul')::date) AS license_expired,
-                      COALESCE(ARRAY_AGG(DISTINCT m.menuid) FILTER (WHERE m.menuid IS NOT NULL), ARRAY[]::varchar[]) AS menuids
+                      COALESCE(ARRAY_AGG(DISTINCT m.menuid) FILTER (WHERE m.menuid IS NOT NULL), ARRAY[]::varchar[]) AS menuids,
+                      u.home_companyid
                FROM user01t u
                JOIN company01t c ON c.companyid = u.companyid
                LEFT JOIN usermenupermission01t p
@@ -76,27 +111,33 @@ def _load_auth_snapshot(companyid: str, email: str) -> dict | None:
                WHERE u.companyid = %s
                  AND u.email = %s
                GROUP BY u.companyid, c.companyname, u.username, u.email,
-                        u.authority, u.useyn, c.companyid, c.company_status, u.session_id, c.license_end
+                        u.authority, u.useyn, c.companyid, c.company_status, u.session_id, c.license_end, u.home_companyid
                LIMIT 1""",
             (companyid, email),
         )
         row = cursor.fetchone()
+        # 사업장 계정이면 사업장 목록은 필요 없다 (로그인 계정 쪽 스냅샷이 갖는다)
+        sites = _load_sites(cursor, companyid, email) if row and row[10] is None else []
     if not row:
         return None
     (companyid_value, companyname, username, db_email, authority, user_useyn, company_status, session_id,
-     license_expired, menuids) = row
+     license_expired, menuids, home_companyid) = row
     if str(user_useyn).upper() != "Y" or str(company_status).upper() != "ACTIVE" or license_expired:
         return None
     authority = str(authority or "USER").upper()
-    return {
+    snapshot = {
         "companyid": str(companyid_value),
         "companyname": companyname or "",
         "username": username or "",
         "email": db_email,
         "authority": authority,
         "menuids": company_menuids(str(companyid_value), authority, menuids),
+        "raw_menuids": frozenset(menuids or ()),   # 사업장에서 로그인 계정 등급으로 다시 계산할 때 쓴다
         "session_id": session_id or "",
+        "home_companyid": str(home_companyid or companyid_value),   # 사업장 계정이면 로그인 계정의 고객사
+        "sites": sites,
     }
+    return snapshot
 
 
 def _get_auth_snapshot(companyid: str, email: str) -> dict | None:
@@ -147,7 +188,8 @@ def create_access_token(user: dict) -> str:
     now = datetime.now(timezone.utc)
     payload = {
         "sub": user["user_email"],
-        "companyid": str(user["user_company"]),
+        "companyid": str(user["user_company"]),              # 지금 보는 사업장
+        "home": str(user.get("home_company") or user["user_company"]),   # 계정이 있는 고객사 (본사)
         "companyname": user.get("user_companyname", ""),
         "username": user.get("user_name", ""),
         "sid": user["session_id"],
@@ -212,30 +254,64 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         ) from error
 
+    home = str(claims.get("home") or claims["companyid"])   # 사업장 전환 전 토큰은 home 이 없다 = 본사
+    active = str(claims["companyid"])
     try:
-        snapshot = _get_auth_snapshot(str(claims["companyid"]), str(claims["sub"]))
+        snapshot = _get_auth_snapshot(home, str(claims["sub"]))
     except psycopg2.Error as error:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="계정 권한 확인에 실패했습니다.") from error
     if snapshot is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_rejected_detail(str(claims["companyid"]), str(claims["sub"])))
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_rejected_detail(home, str(claims["sub"])))
     # 계정당 활성 세션 1개: 마지막 로그인에서 발급한 세션 ID 와 다르면 다른 곳에서 다시 로그인한 것이다.
     sid = str(claims["sid"])
     if not _session_matches(sid, snapshot):
         # 캐시에 이전 세션 ID 가 남아 있을 수 있다 (로그인은 다른 워커가 처리). DB 를 다시 읽어 확인한다.
-        invalidate_user_access_cache(str(claims["companyid"]), str(claims["sub"]))
+        invalidate_user_access_cache(home, str(claims["sub"]))
         try:
-            snapshot = _get_auth_snapshot(str(claims["companyid"]), str(claims["sub"]))
+            snapshot = _get_auth_snapshot(home, str(claims["sub"]))
         except psycopg2.Error as error:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="계정 권한 확인에 실패했습니다.") from error
         if snapshot is None:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_rejected_detail(str(claims["companyid"]), str(claims["sub"])))
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_rejected_detail(home, str(claims["sub"])))
     if not _session_matches(sid, snapshot):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=SESSION_REPLACED_MESSAGE if snapshot["session_id"] else SESSION_ENDED_MESSAGE,
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return snapshot
+    return with_site(snapshot, active)
+
+
+def with_site(snapshot: dict, active: str) -> dict:
+    """본사 계정 정보에 지금 사업장을 입힌다. 들어갈 수 없는 사업장(그룹에서 빠짐 · 체크 해제 · 이용 정지)이면 401."""
+    if active == snapshot["home_companyid"]:
+        return snapshot
+    if not any(s["companyid"] == active for s in snapshot.get("sites") or ()):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=SITE_DENIED_MESSAGE, headers={"WWW-Authenticate": "Bearer"})
+    site = _get_auth_snapshot(active, snapshot["email"])   # 그 사업장 계정 (메뉴 · 사용 여부)
+    if site is None or site["home_companyid"] != snapshot["home_companyid"]:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=SITE_DENIED_MESSAGE, headers={"WWW-Authenticate": "Bearer"})
+    authority = site["authority"]   # 권한 등급 · 메뉴는 그 사업장 계정 것
+    menuids = _company_scope_menus() if authority == "MASTER" else site["menuids"]
+    return {**snapshot, "companyid": site["companyid"], "companyname": site["companyname"],
+            "authority": authority, "menuids": menuids}
+
+
+_company_menu_cache: tuple[float, frozenset] = (0.0, frozenset())
+
+
+def _company_scope_menus() -> frozenset:
+    """업무(COMPANY) 메뉴 전체 — 모스코 MASTER 가 다른 사업장에 들어갔을 때 여는 메뉴 (60초 캐시)."""
+    global _company_menu_cache
+    now = monotonic()
+    if _company_menu_cache[0] > now:
+        return _company_menu_cache[1]
+    with _connect() as connection, connection.cursor() as cursor:
+        cursor.execute("""SELECT menuid FROM menucatalog01t
+                          WHERE access_scope = 'COMPANY' AND assignable = TRUE AND UPPER(COALESCE(useyn, 'N')) = 'Y'""")
+        menus = frozenset(row[0] for row in cursor.fetchall())
+    _company_menu_cache = (now + 60, menus)
+    return menus
 
 
 def has_platform_admin_role(user: dict) -> bool:
@@ -254,9 +330,18 @@ def is_platform_company(user: dict) -> bool:
 
 
 def user_has_menu_access(companyid: str, email: str, menuid: str) -> bool:
+    """companyid 가 사업장이어도 된다 (사업장 계정이면 로그인 계정으로 그 사업장에 들어갈 수 있는지까지 확인)."""
     snapshot = _get_auth_snapshot(companyid, email)
     if not snapshot:
         return False
+    if snapshot["home_companyid"] != snapshot["companyid"]:
+        home = _get_auth_snapshot(snapshot["home_companyid"], email)
+        if not home:
+            return False
+        try:
+            snapshot = with_site(home, companyid)   # 사업장에서의 권한 (그 사업장 계정 등급 · 메뉴)
+        except HTTPException:
+            return False
     return has_platform_admin_role(snapshot) or menuid in snapshot["menuids"]
 
 

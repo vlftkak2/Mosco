@@ -201,18 +201,23 @@ export function KpiGrid({ count, children, label = '핵심 지표', flat = false
   return <div className={`${classes.kpis} ${(count || 5) <= 4 ? classes.kpisFew : ''} ${flat ? classes.kpisFlat : ''}`} aria-label={label} style={{ '--kpi-count': count || 5 }}>{children}</div>;
 }
 
-// breakdown: { title, rows: [{ op: '' | '+' | '−' | '÷' | '=', label, hint, value, strong }], note }
-//  op '=' 줄은 위에 가는 선을 긋고 굵게 (소계 · 결과)
+// breakdown: { title, basis?, rows: [{ op: '' | '+' | '−' | '÷' | '=' | '·', label, hint, value, exact?, strong }], facts?: [{ label, value, exact?, warn? }], note }
+//  op '=' 줄은 위에 가는 선을 긋고 굵게 (소계 · 결과) · basis 는 제목 옆 작은 글씨 (예: 오늘 기준)
+//  facts: 계산 아래 참고 숫자 (카드 아래 칸과 같은 2칸 배치) · exact: 줄인 금액에 마우스를 올리면 보이는 정확한 값
 export function KpiBreakdown({ breakdown, palette = KPI_PALETTE.blue }) {
+  const facts = breakdown.facts || [];
   return <div className={classes.breakdown} style={{ '--kpi-color': palette.color }}>
-    <div className={classes.breakdownTitle}>{breakdown.title}</div>
+    <div className={classes.breakdownTitle}>{breakdown.title}{breakdown.basis && <span className={classes.breakdownBasis}>{breakdown.basis}</span>}</div>
     <div className={classes.breakdownRows}>
       {breakdown.rows.map((row, index) => <div key={`${row.label}-${index}`} className={`${classes.breakdownRow} ${row.op === '=' ? classes.breakdownTotal : ''} ${row.strong ? classes.breakdownStrong : ''}`}>
         <span className={classes.breakdownOp}>{row.op === '=' ? '' : row.op}</span>
         <span className={classes.breakdownLabel}>{row.label}{row.hint && <small>{row.hint}</small>}</span>
-        <span className={classes.breakdownValue}>{row.value}</span>
+        <span className={classes.breakdownValue} title={row.exact}>{row.value}</span>
       </div>)}
     </div>
+    {facts.length > 0 && <div className={classes.breakdownFacts}>
+      {facts.map((fact) => <div key={fact.label} className={classes.breakdownFact}><span>{fact.label}</span><b className={fact.warn ? classes.warnCard : ''} title={fact.exact}>{fact.value}</b></div>)}
+    </div>}
     {breakdown.note && <div className={classes.breakdownNote}>{breakdown.note}</div>}
   </div>;
 }
@@ -241,5 +246,20 @@ export function KpiCard({ palette = KPI_PALETTE.blue, icon: Icon, label, basis, 
 
 // 차트 칸: 옆 패널 높이에 맞춰 남는 세로 공간을 다 채운다 (아래 빈 여백 없이) · 안에는 ResponsiveContainer height="100%"
 export const FillChart = ({ min = 240, children }) => <div className={classes.chartFill} style={{ minHeight: min }}><div className={classes.chartFillInner}>{children}</div></div>;
+
+// 대시보드 금액 표기: 3억 9,269만원 · 740만원 · 9,800원 (만원 아래 반올림 — 정확한 값은 money().exact 를 마우스 올림 title 로)
+export const krw = (value) => {
+  const number = Math.round(Number(value || 0));
+  const sign = number < 0 ? '−' : '';
+  const abs = Math.abs(number);
+  if (abs < 10000) return `${sign}${abs.toLocaleString('ko-KR')}원`;
+  const totalMan = Math.round(abs / 10000);
+  const eok = Math.floor(totalMan / 10000);
+  const man = totalMan % 10000;
+  if (!eok) return `${sign}${man.toLocaleString('ko-KR')}만원`;
+  return `${sign}${eok.toLocaleString('ko-KR')}억${man ? ` ${man.toLocaleString('ko-KR')}만` : ''}원`;
+};
+export const money = (value) => ({ value: krw(value), exact: `${Math.round(Number(value || 0)).toLocaleString('ko-KR')}원` });
+export const krwBig = (value) => krw(value).replace(/원$/, '');   // 카드 큰 숫자 (단위 '원'은 옆에 작게)
 
 export const kitClasses = classes;

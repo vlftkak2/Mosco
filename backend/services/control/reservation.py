@@ -16,7 +16,7 @@ def reserved_cte(companyid_param: str = "%s") -> str:
     return f"""reserved AS (
         SELECT r.sourcetype, r.sourceno, r.sourceline,
                SUM(r.qty) AS qty, SUM(r.weight) AS weight,
-               STRING_AGG(DISTINCT q.requestno || ' · ' || COALESCE((SELECT u.username FROM user01t u WHERE u.email = q.created_by LIMIT 1), q.created_by, ''), ', ') AS requests
+               STRING_AGG(DISTINCT q.requestno || ' · ' || COALESCE((SELECT u.username FROM user01t u WHERE u.email = q.created_by ORDER BY (u.companyid = q.companyid) DESC, u.companyid LIMIT 1), q.created_by, ''), ', ') AS requests
         FROM approval_request01t q CROSS JOIN LATERAL {_RECORD}
         WHERE q.companyid = {companyid_param} AND q.status IN {_ACTIVE_SQL}
         GROUP BY r.sourcetype, r.sourceno, r.sourceline

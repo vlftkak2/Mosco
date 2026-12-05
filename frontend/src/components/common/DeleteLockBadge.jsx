@@ -17,18 +17,21 @@ export function BlockingDocList({ docs }) {
 }
 
 // 저장된 전표의 상태 배지: 삭제를 막는 사유가 있으면 주황(눌러서 막는 전표 보기), 없으면 회색 savedLabel
-export default function DeleteLockBadge({ label, message, docs = [], savedLabel = '저장됨' }) {
+// info = 삭제는 되지만 알아 둘 연결(파랑 · 눌러서 연결된 전표 보기) — 예: 보유증권을 배서한 지급
+export default function DeleteLockBadge({ label, message, docs = [], savedLabel = '저장됨', info = false }) {
+  const color = info ? 'blue' : 'orange';
+  const docsTitle = info ? '연결된 전표' : '삭제를 막는 전표';
   if (!message) return <Badge color="gray" variant="light">{savedLabel}</Badge>;
-  if (!docs.length) return <Badge color="orange" variant="light" title={message}>{label || '삭제 불가'}</Badge>;
+  if (!docs.length) return <Badge color={color} variant="light" title={message}>{label || '삭제 불가'}</Badge>;
   return (
     <Popover position="bottom-end" shadow="md" withArrow width={320}>
       <Popover.Target>
-        <Badge component="button" type="button" color="orange" variant="light" className={inboundClasses.lockBadgeButton} title="눌러서 삭제를 막는 전표 보기">
+        <Badge component="button" type="button" color={color} variant="light" className={inboundClasses.lockBadgeButton} title={`눌러서 ${docsTitle} 보기`}>
           {label || '삭제 불가'} ▾
         </Badge>
       </Popover.Target>
       <Popover.Dropdown>
-        <Text size="xs" fw={700} mb={4}>삭제를 막는 전표</Text>
+        <Text size="xs" fw={700} mb={4}>{docsTitle}</Text>
         <Text size="xs" c="dimmed" mb={6}>{message}</Text>
         <BlockingDocList docs={docs} />
       </Popover.Dropdown>

@@ -37,6 +37,12 @@ _VERSION_SQL = {
 
 
 class ConcurrentModificationError(ValueError):
+    """다른 사람이 먼저 저장함 → 라우트가 ValueError 로 400 을 만들어도 main.py 처리기가 409 로 바꾼다."""
+    pass
+
+
+class TargetNotFoundError(ValueError):
+    """수정 · 삭제 대상 전표가 이미 없음 → main.py 처리기가 404 로 바꾼다."""
     pass
 
 

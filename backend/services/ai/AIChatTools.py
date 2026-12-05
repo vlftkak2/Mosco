@@ -5,7 +5,7 @@
   - 사용자에게 권한이 없는 도구는 모델에 아예 보여주지 않고, 실행 직전에 한 번 더 검사한다.
   - 회사는 항상 로그인한 사용자의 companyid. 모델이 회사를 고를 수 있는 인자는 없다.
   - 숫자는 각 화면과 같은 계산 함수 · 같은 조건(_search_conditions 등)을 써서 화면 숫자와 같다.
-  - 급여 · 휴가 · 인사(급여등록 · 급여대장 · 내 급여현황 · 내 휴가현황 · 휴가설정 · 인사기록부 등록)는 권한과 관계없이 도구도 업무 안내도 두지 않는다
+  - 급여 · 휴가 · 인사(급여등록 · 급여대장 · 나의 급여 · 나의 휴가 · 휴가설정 · 인사기록부)는 권한과 관계없이 도구도 업무 안내도 두지 않는다
     (민감 정보는 AI 로 보내지 않는다 · 모스코 MASTER 도 예외 없음). 다시 열 때는 별도 검토 후 추가한다.
 업무 안내(MENU_GUIDES)도 권한이 있는 메뉴 것만 모델에 준다.
 """
@@ -22,6 +22,7 @@ import db as _shared_db
 import security as security_module
 from services.ai.AIChatGuides import GUIDES as MENU_GUIDE_DATA   # 메뉴별 업무 안내 (요약 · 상세)
 from services.ai.AIChatGuides import GUIDE_MENUS
+from validation_messages import josa
 
 KST = ZoneInfo("Asia/Seoul")
 MAX_GROUPS = 30          # 묶음 결과 최대 줄 수 (나머지는 '기타' 합계)
@@ -68,7 +69,7 @@ def _parse_date(value: Any, label: str) -> date:
     try:
         return date.fromisoformat(text)
     except ValueError as error:
-        raise ToolError(f"{label}은(는) YYYY-MM-DD 형식이어야 합니다.") from error
+        raise ToolError(f"{josa(label, '은는')} YYYY-MM-DD 형식이어야 합니다.") from error
 
 
 def _period(args: dict) -> tuple[date, date]:
@@ -564,7 +565,7 @@ def _document_detail(user: dict, args: dict) -> dict:
         from services.process import ItemProcessRegister as module
         doc = module.get_document(companyid, receiptno)
     if not doc:
-        return {"error": f"{DOC_KINDS[kind][0]} 전표 {receiptno}을(를) 찾을 수 없습니다."}
+        return {"error": f"{DOC_KINDS[kind][0]} 전표 {josa(receiptno, '을를')} 찾을 수 없습니다."}
     if kind == "process":
         # 가공: 헤더 + 원소재(source)마다 만든 가공품(products)
         drop = {"levelno", "parentlineno", "sourcelineno", "processid", "can_edit", "planno", "created_by"}
@@ -769,7 +770,7 @@ MENU_GUIDES: dict[str, tuple[str, str]] = {menuid: (g["label"], g["summary"]) fo
 
 
 def _can_see_guide(user: dict, menuid: str) -> bool:
-    """안내를 볼 수 있는지: 그 안내에 묶인 화면 권한 중 하나라도 있으면 (예: 결재 문서 안내 = 새 문서 작성 · 결재함 등)."""
+    """안내를 볼 수 있는지: 그 안내에 묶인 화면 권한 중 하나라도 있으면 (예: 결재 문서 안내 = 문서작성 · 결재함 등)."""
     return any(security_module.has_menu(user, m) for m in GUIDE_MENUS.get(menuid, (menuid,)))
 
 

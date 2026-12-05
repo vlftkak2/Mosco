@@ -545,7 +545,7 @@ def _prepare(user: dict, company: dict, write_date: date, purpose: str, taxtype:
         )
         taken = cursor.fetchone()
         if taken:
-            raise ValueError(f"매출전표 {taken[1]}은(는) 이미 세금계산서({taken[0]})에 들어 있습니다.")
+            raise ValueError(f"매출전표 {josa(taken[1], '은는')} 이미 세금계산서({taken[0]})에 들어 있습니다.")
         cursor.execute(
             """SELECT customercode, customername, businessno, ceoname, email, address, address2, businesstype, industry
                  FROM customer01t WHERE companyid = %s AND btrim(customercode) = %s LIMIT 1""",

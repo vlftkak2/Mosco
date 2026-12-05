@@ -9,7 +9,7 @@ import {
   IconFileSpreadsheet, IconPlus, IconSearch, IconTrash,
   IconPrinter,
 } from '@tabler/icons-react';
-import { CustomerPicker, DashboardHeader, HOVER_PROPS, KPI_PALETTE, KpiBreakdown, KpiCard, KpiGrid, PeriodFilter, PillNote, TrendPill, useCustomerPicker } from '../../components/common/DashboardKit';
+import { CustomerPicker, DashboardHeader, HOVER_PROPS, KPI_PALETTE, KpiBreakdown, KpiCard, KpiGrid, PeriodFilter, PillNote, TrendPill, krw, krwBig, money, useCustomerPicker } from '../../components/common/DashboardKit';
 import usePageReactivated from '../../components/common/usePageReactivated';
 import { PageRibbonContext } from '../../components/layout/MainLayout';
 import sharedClasses from '../../styles/pages/ManagementShared.module.css';
@@ -61,11 +61,11 @@ const Empty = ({ loading, text = '데이터가 없습니다.' }) => <div classNa
 const agingBreakdown = (row, total) => ({
   title: `${row.label} 미수금`,
   rows: [
-    { op: '=', label: `${toNumber(row.customer_count)}곳`, hint: total ? `전체 미수금의 ${pct((toNumber(row.amount) / total) * 100)}` : '', value: won(row.amount), strong: true },
+    { op: '=', label: `${toNumber(row.customer_count)}곳`, hint: total ? `전체 미수금의 ${pct((toNumber(row.amount) / total) * 100)}` : '', ...money(row.amount), strong: true },
     ...(row.customers || []).map((customer) => ({
       op: '·', label: customer.customname || customer.customcode || '',
       hint: customer.oldest ? `가장 오래된 매출 ${dateText(customer.oldest)}` : '기초잔액 (날짜 미상)',
-      value: won(customer.amount),
+      ...money(customer.amount),
     })),
   ],
   note: toNumber(row.customer_count) > (row.customers || []).length
@@ -99,7 +99,7 @@ function AgingBar({ aging }) {
         <div className={`${classes.agingRow} ${toNumber(row.amount) > 0 ? classes.agingRowHover : ''}`}>
           <span className={classes.swatch} style={{ background: AGING_COLORS[row.key] || AGING_COLORS.unknown }} />
           <span className={classes.agingName}>{row.label}</span>
-          <span className={classes.agingAmount}>{won(row.amount)}</span>
+          <span className={classes.agingAmount} title={won(row.amount)}>{krw(row.amount)}</span>
         </div>
       </AgingHover>)}
     </div>
@@ -112,9 +112,9 @@ function FlowTable({ trend, side }) {
     <thead><tr><th>월</th><th className={classes.num}>{isRecv ? '매출' : '매입'}</th><th className={classes.num}>{isRecv ? '수금' : '지급'}</th><th className={classes.num}>{isRecv ? '월말 미수금' : '월말 미지급금'}</th></tr></thead>
     <tbody>{trend.map((row) => <tr key={row.month}>
       <td>{row.month}</td>
-      <td className={classes.num}>{won(isRecv ? row.sales : row.purchase)}</td>
-      <td className={classes.num}>{won(isRecv ? row.receipt : row.payment)}</td>
-      <td className={`${classes.num} ${classes.strong}`}>{won(isRecv ? row.recv_balance : row.pay_balance)}</td>
+      <td className={classes.num} title={won(isRecv ? row.sales : row.purchase)}>{krw(isRecv ? row.sales : row.purchase)}</td>
+      <td className={classes.num} title={won(isRecv ? row.receipt : row.payment)}>{krw(isRecv ? row.receipt : row.payment)}</td>
+      <td className={`${classes.num} ${classes.strong}`} title={won(isRecv ? row.recv_balance : row.pay_balance)}>{krw(isRecv ? row.recv_balance : row.pay_balance)}</td>
     </tr>)}</tbody>
   </table></div>;
 }
@@ -124,11 +124,14 @@ const pruneRows = (rows) => rows.filter((row) => !row.optional || Math.round(toN
 function buildBreakdowns(data) {
   const s = data.summary;
   const b = data.breakdown || {};
-  const r = (op, label, raw, extra = {}) => ({ op, label, raw, value: won(raw), ...extra });
+  const r = (op, label, raw, extra = {}) => ({ op, label, raw, ...money(raw), ...extra });
   const period = `${String(data.date_from).slice(0, 10)} ~ ${String(data.as_of).slice(0, 10)}`;
-  // 반품은 기간 매출 · 매입에서 뺀 값이다 (매출반품 · 매입반품 공급가)
-  const salesHint = `매출 공급가 ${won(b.sales_goods)} + 매출비용(+) ${won(b.sales_plus)}${toNumber(b.sales_return) ? ` − 매출반품 ${won(b.sales_return)}` : ''}`;
-  const purchaseHint = `매입 공급가 ${won(b.purchase_goods)} + 매입 기타비용 ${won(b.purchase_exp)} + 매입 기타비용(운송사 등) ${won(b.purchase_exp_other)} + 매출비용 '예' ${won(b.purchase_cost)} + 가공금액 ${won(b.purchase_process)}${toNumber(b.purchase_return) ? ` − 매입반품 ${won(b.purchase_return)}` : ''}`;
+  // 설명칸: 0원인 항목은 빼고 '7,209만원' 꼴로 짧게 (반품은 기간 매출 · 매입에서 뺀 값)
+  const parts = (list) => list.filter(([, amount]) => Math.round(toNumber(amount)) !== 0)
+    .map(([label, amount, minus], index) => `${index ? (minus ? ' − ' : ' + ') : (minus ? '− ' : '')}${label} ${krw(amount)}`).join('');
+  const salesHint = parts([['매출 공급가', b.sales_goods], ['매출비용', b.sales_plus], ['매출반품', b.sales_return, true]]) || '매출 공급가 + 매출비용 − 매출반품';
+  const purchaseHint = parts([['매입 공급가', b.purchase_goods], ['매입 기타비용', b.purchase_exp], ['운송사 등 기타비용', b.purchase_exp_other],
+    ['매출비용 \'예\'', b.purchase_cost], ['가공금액', b.purchase_process], ['매입반품', b.purchase_return, true]]) || '매입 공급가 + 기타비용 + 가공금액 − 매입반품';
   const receiptRows = pruneRows([
     r('', '현금', b.r_cash, { hint: '수금 전표' }),
     r('+', '어음/수표', b.r_inst, { hint: '외상매출채권 포함', optional: true }),
@@ -147,38 +150,51 @@ function buildBreakdowns(data) {
     r('+', '수금 전표의 상계', b.p_cross_offset, { hint: '상계는 미수 · 미지급 양쪽에서 빠짐', optional: true }),
     r('−', '부도', b.p_dishonor, { hint: '넘겨준 어음 부도 → 지급 되돌림', optional: true }),
   ]);
+  const rateText = (num, den, digits = 1) => (toNumber(den) > 0 ? pct((toNumber(num) / toNumber(den)) * 100, digits) : '–');
+  const change = toNumber(s.net) - toNumber(s.open_net);
   return {
-    recv: { title: '채권 (미수금) 계산', rows: pruneRows([
-      r('', '기초 미수금', s.open_receivable, { hint: '시작일 전날 잔액 (거래처관리 기초잔액 + 이전 거래)' }),
+    recv: { title: '미수금 계산', rows: [
+      r('', '기초 미수금', s.open_receivable, { hint: '시작일 전날 잔액' }),
       r('+', '기간 매출', s.period_sales, { hint: salesHint }),
-      r('−', '기간 수금', s.period_receipt, { hint: '현금 · 어음 · 상계 · 잡손실/잡이익 · 부도' }),
+      r('−', '기간 수금', s.period_receipt, { hint: '현금 · 어음 · 상계 · 잡손실 · 부도' }),
       r('=', '기말 미수금', s.receivable, { strong: true }),
-      r('·', '그중 선수금', -toNumber(b.advance_amount), { hint: `미수금이 마이너스인 거래처 ${toNumber(b.advance_count)}곳 (매출보다 더 받음)`, optional: true }),
-    ]), note: `${period} · 거래처원장 기말 미수금 합계와 같음 · 공급가 기준` },
-    pay: { title: '채무 (미지급금) 계산', rows: pruneRows([
-      r('', '기초 미지급금', s.open_payable, { hint: '시작일 전날 잔액 (거래처관리 기초잔액 + 이전 거래)' }),
+    ], facts: [
+      { label: '채권 거래처', value: `${toNumber(s.receivable_customers)}곳` },
+      toNumber(b.advance_amount) ? { label: `선수금 ${toNumber(b.advance_count)}곳 (별도)`, ...money(b.advance_amount) } : { label: '선수금', value: '없음' },
+    ], note: `${period} · 공급가 기준 · 거래처원장 합계와 같음` },
+    pay: { title: '미지급금 계산', rows: [
+      r('', '기초 미지급금', s.open_payable, { hint: '시작일 전날 잔액' }),
       r('+', '기간 매입', s.period_purchase, { hint: purchaseHint }),
-      r('−', '기간 지급', s.period_payment, { hint: '현금 · 어음 · 상계 · 잡손실/잡이익 · 부도' }),
+      r('−', '기간 지급', s.period_payment, { hint: '현금 · 어음 · 상계 · 잡이익 · 부도' }),
       r('=', '기말 미지급금', s.payable, { strong: true }),
-      r('·', '그중 선급금', -toNumber(b.prepaid_amount), { hint: `미지급금이 마이너스인 거래처 ${toNumber(b.prepaid_count)}곳 (매입보다 더 줌)`, optional: true }),
-    ]), note: `${period} · 거래처원장 기말 미지급금 합계와 같음 · 공급가 기준` },
+    ], facts: [
+      { label: '채무 거래처', value: `${toNumber(s.payable_customers)}곳` },
+      toNumber(b.prepaid_amount) ? { label: `선급금 ${toNumber(b.prepaid_count)}곳 (별도)`, ...money(b.prepaid_amount) } : { label: '선급금', value: '없음' },
+    ], note: `${period} · 공급가 기준 · 거래처원장 합계와 같음` },
     net: { title: '순잔액 계산', rows: [
-      r('', '기말 미수금 (채권)', s.receivable),
-      r('−', '기말 미지급금 (채무)', s.payable),
+      r('', '기말 미수금', s.receivable, { hint: '채권' }),
+      r('−', '기말 미지급금', s.payable, { hint: '채무' }),
       r('=', '기말 순잔액', s.net, { strong: true }),
-      r('', '기초 순잔액', s.open_net, { hint: '기초 미수금 − 기초 미지급금' }),
-    ], note: `기간 변화 ${toNumber(s.net) - toNumber(s.open_net) >= 0 ? '+' : '−'}${won(Math.abs(toNumber(s.net) - toNumber(s.open_net)))}` },
+    ], facts: [
+      { label: '기초 순잔액', ...money(s.open_net) },
+      { label: '기간 변화', value: `${change >= 0 ? '+' : '−'}${krw(Math.abs(change))}`, exact: `${change >= 0 ? '+' : '−'}${won(Math.abs(change))}` },
+    ], note: period },
     rate: { title: '회수율 계산', rows: [
       ...receiptRows,
       r('=', '기간 수금', s.period_receipt),
       r('÷', '기간 매출', s.period_sales, { hint: salesHint }),
-      { op: '=', label: '기간 회수율', value: toNumber(s.period_sales) > 0 ? pct((toNumber(s.period_receipt) / toNumber(s.period_sales)) * 100, 2) : '–', strong: true },
+      { op: '=', label: '기간 회수율', value: rateText(s.period_receipt, s.period_sales), exact: rateText(s.period_receipt, s.period_sales, 2), strong: true },
+    ], facts: [
+      { label: '매출 − 수금', ...money(toNumber(s.period_sales) - toNumber(s.period_receipt)) },
+      { label: '채권 거래처', value: `${toNumber(s.receivable_customers)}곳` },
     ], note: period },
     payment: { title: '기간 지급 구성', rows: [
       ...paymentRows,
       r('=', '기간 지급', s.period_payment, { strong: true }),
-      r('', '기간 매입', s.period_purchase, { hint: purchaseHint }),
-    ], note: `${period} · 매입 대비 지급 ${toNumber(s.period_purchase) > 0 ? pct((toNumber(s.period_payment) / toNumber(s.period_purchase)) * 100) : '–'}` },
+    ], facts: [
+      { label: '기간 매입', ...money(s.period_purchase) },
+      { label: '매입 대비 지급', value: rateText(s.period_payment, s.period_purchase) },
+    ], note: period },
   };
 }
 
@@ -196,25 +212,25 @@ function buildInsights(data) {
   }
   const late = aging.filter((row) => ['d60', 'd90', 'over90'].includes(row.key)).reduce((sum, row) => sum + toNumber(row.amount), 0);
   const over90 = toNumber(aging.find((row) => row.key === 'over90')?.amount);
-  if (late > 0) items.push({ tone: over90 > 0 ? 'bad' : 'warn', text: <>30일 넘게 회수되지 않은 미수금 <b>{won(late)}</b>{over90 > 0 ? <> (그중 90일 초과 <b>{won(over90)}</b>)</> : null} — 회수 독촉이 필요합니다.</> });
+  if (late > 0) items.push({ tone: over90 > 0 ? 'bad' : 'warn', text: <>30일 넘게 회수되지 않은 미수금 <b>{krw(late)}</b>{over90 > 0 ? <> (그중 90일 초과 <b>{krw(over90)}</b>)</> : null} — 회수 독촉이 필요합니다.</> });
   else if (receivable > 0) items.push({ tone: 'good', text: <>미수금은 모두 <b>30일 이내</b> 매출에서 생긴 금액입니다.</> });
   const sales = toNumber(summary.period_sales);
   const receipt = toNumber(summary.period_receipt);
   if (sales || receipt) {
     const gap = receipt - sales;
     items.push({ tone: gap >= 0 ? 'good' : 'info', text: gap >= 0
-      ? <>기간 중 수금이 매출보다 <b>{won(gap)}</b> 많아 미수금이 줄었습니다.</>
-      : <>기간 중 매출이 수금보다 <b>{won(-gap)}</b> 많아 미수금이 늘었습니다.</> });
+      ? <>기간 중 수금이 매출보다 <b>{krw(gap)}</b> 많아 미수금이 줄었습니다.</>
+      : <>기간 중 매출이 수금보다 <b>{krw(-gap)}</b> 많아 미수금이 늘었습니다.</> });
   }
   const prepaid = attention.filter((row) => row.kind === '선급금');
   if (prepaid.length) {
     const amount = prepaid.reduce((sum, row) => sum + Math.abs(toNumber(row.pay)), 0);
-    items.push({ tone: 'info', text: <>선급금이 <b>{prepaid.length}곳 {won(amount)}</b> 있습니다. 매입으로 정리됐는지 확인해 주세요.</> });
+    items.push({ tone: 'info', text: <>선급금이 <b>{prepaid.length}곳 {krw(amount)}</b> 있습니다. 매입으로 정리됐는지 확인해 주세요.</> });
   }
   const advance = attention.filter((row) => row.kind === '선수금');
   if (advance.length) {
     const amount = advance.reduce((sum, row) => sum + Math.abs(toNumber(row.recv)), 0);
-    items.push({ tone: 'info', text: <>선수금이 <b>{advance.length}곳 {won(amount)}</b> 있습니다.</> });
+    items.push({ tone: 'info', text: <>선수금이 <b>{advance.length}곳 {krw(amount)}</b> 있습니다.</> });
   }
   const dormant = attention.filter((row) => row.kind === '장기 미정리').length;
   if (dormant) items.push({ tone: 'warn', text: <>90일 넘게 거래 없이 잔액이 남은 거래처가 <b>{dormant}곳</b> 있습니다.</> });
@@ -346,7 +362,7 @@ export default function CustomerBalanceDashboard() {
   const summary = data?.summary;
   const net = toNumber(summary?.net);
   return (
-    <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${searchClasses.page} ${classes.page}`}>
+    <Box className={`${simpleTheme.simple} ${simpleTheme.kpiColor} ${sharedClasses.pageShell} ${searchClasses.page} ${classes.page}`}>
       <DashboardHeader parent="자금" title="채권채무 분석" note="잔액은 종료일 기준 · 증감은 시작일 전날 대비">
         <PeriodFilter value={inputs} onChange={setInputs} onSearch={() => { void search(); }} loading={loading}>
           <CustomerPicker picker={picker} onPick={pickCustomer} onClear={clearCustomer} onEnter={() => { void search(); }} />
@@ -355,20 +371,20 @@ export default function CustomerBalanceDashboard() {
 
       <div className={classes.scroll}>
         {summary && derived ? <KpiGrid count={5}>
-          <KpiCard breakdown={derived.breakdowns.recv} palette={KPI_PALETTE.blue} icon={IconCoins} label="미수금" value={Math.round(toNumber(summary.receivable)).toLocaleString('ko-KR')}
-            trend={<TrendPill mode="diff" current={summary.receivable} previous={derived.prevRecv} goodWhenUp={false} format={compact} unit="원" note="" emptyText="비교 없음" />}
-            stats={[{ label: '채권 거래처', value: `${summary.receivable_customers}곳` }, { label: '30일 넘게 밀림', value: derived.late > 0 ? `${compact(derived.late)}원` : '없음', warn: derived.late > 0 }]} />
-          <KpiCard breakdown={derived.breakdowns.pay} palette={KPI_PALETTE.orange} icon={IconReceipt} label="미지급금" value={Math.round(toNumber(summary.payable)).toLocaleString('ko-KR')}
-            trend={<TrendPill mode="diff" current={summary.payable} previous={derived.prevPay} neutral format={compact} unit="원" note="" emptyText="비교 없음" />}
+          <KpiCard breakdown={derived.breakdowns.recv} palette={KPI_PALETTE.blue} icon={IconCoins} label="미수금" value={krwBig(summary.receivable)}
+            trend={<TrendPill mode="diff" current={summary.receivable} previous={derived.prevRecv} goodWhenUp={false} format={krwBig} unit="원" note="" emptyText="비교 없음" />}
+            stats={[{ label: '채권 거래처', value: `${summary.receivable_customers}곳` }, { label: '30일 넘게 밀림', value: derived.late > 0 ? krw(derived.late) : '없음', warn: derived.late > 0 }]} />
+          <KpiCard breakdown={derived.breakdowns.pay} palette={KPI_PALETTE.orange} icon={IconReceipt} label="미지급금" value={krwBig(summary.payable)}
+            trend={<TrendPill mode="diff" current={summary.payable} previous={derived.prevPay} neutral format={krwBig} unit="원" note="" emptyText="비교 없음" />}
             stats={[{ label: '채무 거래처', value: `${summary.payable_customers}곳` }, { label: '선급금 거래처', value: derived.prepaid ? `${derived.prepaid}곳` : '없음', warn: derived.prepaid > 0 }]} />
-          <KpiCard breakdown={derived.breakdowns.net} palette={KPI_PALETTE.slate} icon={IconScale} label="순잔액" value={Math.round(net).toLocaleString('ko-KR')} negative={net < 0}
-            trend={<TrendPill mode="diff" current={net} previous={derived.prevNet} format={compact} unit="원" note="" emptyText="비교 없음" />}
-            stats={[{ label: '상태', value: net < 0 ? '채무가 더 많음' : '채권이 더 많음', warn: net < 0, good: net >= 0 }, { label: '기초', value: `${compact(derived.prevNet)}원` }]} />
+          <KpiCard breakdown={derived.breakdowns.net} palette={KPI_PALETTE.slate} icon={IconScale} label="순잔액" value={krwBig(net)} negative={net < 0}
+            trend={<TrendPill mode="diff" current={net} previous={derived.prevNet} format={krwBig} unit="원" note="" emptyText="비교 없음" />}
+            stats={[{ label: '상태', value: net < 0 ? '채무가 더 많음' : '채권이 더 많음', warn: net < 0, good: net >= 0 }, { label: '기초', value: krw(derived.prevNet) }]} />
           <KpiCard breakdown={derived.breakdowns.rate} palette={KPI_PALETTE.green} icon={IconPercentage} label="기간 회수율" value={derived.periodRate === null ? '–' : derived.periodRate.toFixed(1)} unit={derived.periodRate === null ? '' : '%'}
             trend={derived.periodRate === null ? <PillNote>기간 매출 없음</PillNote> : null}
-            stats={[{ label: '수금', value: `${compact(summary.period_receipt)}원` }, { label: '매출', value: `${compact(summary.period_sales)}원` }]} />
-          <KpiCard breakdown={derived.breakdowns.payment} palette={KPI_PALETTE.amber} icon={IconCash} label="기간 지급" value={Math.round(toNumber(summary.period_payment)).toLocaleString('ko-KR')}
-            stats={[{ label: '매입', value: `${compact(summary.period_purchase)}원` }, { label: '매입 대비 지급', value: toNumber(summary.period_purchase) > 0 ? pct((toNumber(summary.period_payment) / toNumber(summary.period_purchase)) * 100) : '–' }]} />
+            stats={[{ label: '수금', value: krw(summary.period_receipt) }, { label: '매출', value: krw(summary.period_sales) }]} />
+          <KpiCard breakdown={derived.breakdowns.payment} palette={KPI_PALETTE.amber} icon={IconCash} label="기간 지급" value={krwBig(summary.period_payment)}
+            stats={[{ label: '매입', value: krw(summary.period_purchase) }, { label: '매입 대비 지급', value: toNumber(summary.period_purchase) > 0 ? pct((toNumber(summary.period_payment) / toNumber(summary.period_purchase)) * 100) : '–' }]} />
         </KpiGrid> : <Empty loading={loading} />}
 
         <div className={classes.row2_1}>
@@ -385,9 +401,9 @@ export default function CustomerBalanceDashboard() {
             <div className={classes.flowTop}>
               <span className={classes.flowTitle}>기간 자금 흐름</span>
               {summary ? <>
-                <div className={classes.flowRow}><span>수금</span><b className={classes.flowIn}>+{compact(summary.period_receipt)}원</b></div>
-                <div className={classes.flowRow}><span>지급</span><b className={classes.flowOut}>−{compact(summary.period_payment)}원</b></div>
-                <div className={`${classes.flowRow} ${classes.flowNet}`}><span>차이</span><b>{toNumber(summary.period_receipt) - toNumber(summary.period_payment) >= 0 ? '+' : '−'}{compact(Math.abs(toNumber(summary.period_receipt) - toNumber(summary.period_payment)))}원</b></div>
+                <div className={classes.flowRow}><span>수금</span><b className={classes.flowIn}>+{krw(summary.period_receipt)}</b></div>
+                <div className={classes.flowRow}><span>지급</span><b className={classes.flowOut}>−{krw(summary.period_payment)}</b></div>
+                <div className={`${classes.flowRow} ${classes.flowNet}`}><span>차이</span><b>{toNumber(summary.period_receipt) - toNumber(summary.period_payment) >= 0 ? '+' : '−'}{krw(Math.abs(toNumber(summary.period_receipt) - toNumber(summary.period_payment)))}</b></div>
               </> : <span className={classes.flowEmpty}>{loading ? '불러오는 중…' : '데이터가 없습니다.'}</span>}
             </div>
             <div className={classes.pointHead}><span className={classes.pointTitle}><IconBulb size={16} stroke={1.9} />한눈에 보는 요점</span></div>
@@ -413,7 +429,7 @@ export default function CustomerBalanceDashboard() {
               {data.overdue.length > 0 && <div className={classes.overdue}>
                 <Text className={classes.overdueTitle}>30일 넘은 미수금 거래처</Text>
                 {data.overdue.slice(0, 5).map((row) => <button key={row.ckey} type="button" className={classes.overdueRow} onClick={() => openLedger(row.ckey)} title="누르면 거래처원장">
-                  <span>{row.customname}</span><b>{won(row.over30)}</b>
+                  <span>{row.customname}</span><b title={won(row.over30)}>{krw(row.over30)}</b>
                 </button>)}
               </div>}
             </> : <Empty loading={loading} />}

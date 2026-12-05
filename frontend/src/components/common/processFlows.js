@@ -68,7 +68,7 @@ export const PROCESS_FLOWS = [
     views: ['/InboundSearchPage'],
     notes: [
       '매입반품은 원 매입 줄의 재고를 줄이고 미지급을 줄입니다. 그 재고를 매출 · 가공 · 이동에 한 번이라도 쓰면 반품할 수 없습니다.',
-      '결재·통제 설정 › 결재 · 통제 › 승인 통제에서 매입 승인 통제를 켜면 등록 · 수정 · 삭제가 승인 후 반영됩니다.',
+      '결재설정 › 결재 · 통제 › 승인 통제에서 매입 승인 통제를 켜면 등록 · 수정 · 삭제가 승인 후 반영됩니다.',
       '저장된 매입 전표는 수정 대신 삭제 후 새로 등록합니다.',
     ],
   },
@@ -187,7 +187,7 @@ export const PROCESS_FLOWS = [
       ['/UserInfo', '/PayrollItems', '급여'], ['/PayrollItems', '/PayrollEntry'], ['/PayrollEntry', '/PayrollLedger'], ['/PayrollLedger', '/MyPayroll'],
     ],
     views: [],
-    notes: ['내 휴가현황에는 결재가 끝난(승인) 휴가만 보입니다.'],
+    notes: ['나의 휴가에는 결재가 끝난(승인) 휴가만 보입니다.'],
   },
   {
     key: '결재',

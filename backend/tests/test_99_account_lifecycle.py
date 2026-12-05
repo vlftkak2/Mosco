@@ -21,7 +21,7 @@ C, CNAME = "T06", "계정수명주기"
 ADMIN = "lc.admin@mosco-test.local"     # SUBMASTER, 모든 메뉴
 ADMIN2 = "lc.admin2@mosco-test.local"   # SUBMASTER
 HR = "lc.hr@mosco-test.local"           # 인사기록부만
-EMP = "lc.emp@mosco-test.local"         # 직원 (전자결재 · 내 급여현황)
+EMP = "lc.emp@mosco-test.local"         # 직원 (전자결재 · 나의 급여)
 APPR = "lc.appr@mosco-test.local"       # 결재선에 있는 직원
 BARE = "lc.bare@mosco-test.local"       # 기록 없는 직원
 NEW = "lc.emp.new@mosco-test.local"
@@ -39,8 +39,8 @@ def company(test_database):
         cursor.execute("""INSERT INTO company01t (companyid, companyname, company_status, licensed_seats, created_by)
                           VALUES (%s, %s, 'ACTIVE', 20, 'pytest')""", (C, CNAME))
         people = [(ADMIN, "관리자", "SUBMASTER", all_menus), (ADMIN2, "관리자2", "SUBMASTER", all_menus),
-                  (HR, "인사담당", "USER", ["HOME", "USER_MANAGEMENT"]), (EMP, "직원", "USER", ["HOME", "EAPPROVAL", "EAPPROVAL_DRAFTS", "EAPPROVAL_MINE", "EAPPROVAL_INBOX", "EAPPROVAL_LEAVE", "PAYROLL_MY"]),
-                  (APPR, "결재직원", "USER", ["HOME", "EAPPROVAL", "EAPPROVAL_DRAFTS", "EAPPROVAL_MINE", "EAPPROVAL_INBOX", "EAPPROVAL_LEAVE"]), (BARE, "새직원", "USER", ["HOME"])]
+                  (HR, "인사담당", "USER", ["HOME", "USER_MANAGEMENT"]), (EMP, "직원", "USER", ["HOME", "EAPPROVAL", "EAPPROVAL_DRAFTS", "EAPPROVAL_MINE", "EAPPROVAL_INBOX", "EAPPROVAL_DONE", "EAPPROVAL_LEAVE", "PAYROLL_MY"]),
+                  (APPR, "결재직원", "USER", ["HOME", "EAPPROVAL", "EAPPROVAL_DRAFTS", "EAPPROVAL_MINE", "EAPPROVAL_INBOX", "EAPPROVAL_DONE", "EAPPROVAL_LEAVE"]), (BARE, "새직원", "USER", ["HOME"])]
         hashed = account_module.hash_password(PASSWORD)
         for no, (email, name, authority, menus) in enumerate(people, start=1):
             SESS[email] = secrets.token_hex(16)
@@ -162,7 +162,7 @@ def test_3_delete_blocked_when_work_records(lc):
     ok(lc.put(f"{EA}/admin", ADMIN, json={"year": 2026, "leaves": [{"email": BARE, "granted": 3}]}))
     assert lc.delete("/api/company-users", ADMIN, params={"companyid": C, "email": BARE}).status_code == 409
     ok(lc.put(f"{EA}/admin", ADMIN, json={"year": 2026, "leaves": [{"email": BARE, "granted": ""}]}))
-    # 통제 승인요청만 있어도 막힌다 (내 결재현황에 신청자 이메일로 보이는 기록)
+    # 통제 승인요청만 있어도 막힌다 (보낸문서함에 신청자 이메일로 보이는 기록)
     execute("""INSERT INTO approval_request01t (companyid, requestno, target, action, op, payload, status, created_by)
                VALUES (%s, 'LC-REQ-3', 'OUTBOUND', 'CREATE', 'save', '{}'::jsonb, 'REJECTED', %s)""", (C, BARE))
     r = lc.delete("/api/company-users", ADMIN, params={"companyid": C, "email": BARE})

@@ -7,8 +7,8 @@ from excel_safety import safe_workbook_options
 from services.process import ItemProcessRegister as process_register_module
 from services.inventory.CurrentStock import user_name_sql
 
-_CREATED_BY = f"{user_name_sql('h.created_by')} AS created_by"
-_UPDATED_BY = f"{user_name_sql('h.updated_by')} AS updated_by"
+_CREATED_BY = f"{user_name_sql('h.created_by', 'h.companyid')} AS created_by"
+_UPDATED_BY = f"{user_name_sql('h.updated_by', 'h.companyid')} AS updated_by"
 
 
 def _conditions(

@@ -31,12 +31,15 @@ def get_my_permissions(user: dict = Depends(security_module.get_current_user)):
         "companyid": user["companyid"],
         "username": user["username"],
         "companyname": user["companyname"],
+        # 사업장 전환: 들어갈 수 있는 사업장 (본사가 맨 앞). 한 곳뿐이면 화면 위 전환 메뉴를 보이지 않는다.
+        "home_companyid": user["home_companyid"],
+        "sites": user.get("sites") or [],
     }
 
 
 @router.get("/favorites")
 def get_my_favorites(user: dict = Depends(security_module.get_current_user)):
-    return {"success": True, "menuids": user_menu_module.get_menu_favorites(user["companyid"], user["email"])}
+    return {"success": True, "menuids": user_menu_module.get_menu_favorites(user["home_companyid"], user["email"])}   # 즐겨찾기는 계정(본사)에
 
 
 @router.put("/favorites")
@@ -46,7 +49,7 @@ def save_my_favorites(
 ):
     return {
         "success": True,
-        "menuids": user_menu_module.save_menu_favorites(user["companyid"], user["email"], payload.menuids),
+        "menuids": user_menu_module.save_menu_favorites(user["home_companyid"], user["email"], payload.menuids),
     }
 
 

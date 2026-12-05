@@ -29,6 +29,7 @@ import { apiErrorMessage } from '../../utils/apiError';
 import { useRequestKey } from '../../utils/requestKey';
 import { loadMaster, peekMaster } from '../../utils/masterCache';
 import useExcelGrid from '../ai/useExcelGrid';
+import { withJosa } from '../../utils/josa';
 
 
 // 서버 get_document 머리의 delete_lock_* → 배지 · 삭제 창 값
@@ -939,7 +940,7 @@ export default function ItemProcessRegister() {
     if (!String(header.processdate || '').trim()) missing.push('가공일자');
     if (!String(header.customcode || '').trim()) missing.push('가공처');
     if (missing.length) {
-      notifications.show({ title: '가공 기본을 먼저 입력해 주세요', message: `${missing.join(', ')}을(를) 입력한 뒤 현재고 조회를 눌러 주세요.`, color: 'orange' });
+      notifications.show({ title: '기본 정보 입력', message: `${withJosa(missing.join(', '), '을/를')} 입력한 뒤 현재고 조회를 눌러 주세요.`, color: 'orange' });
       if (!String(header.customcode || '').trim()) focusCustomer();
       return;
     }

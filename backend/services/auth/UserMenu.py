@@ -118,8 +118,8 @@ def get_user_menu_permissions(companyid: str, useremail: str, is_master: bool):
                           THEN TRUE ELSE FALSE
                       END AS granted,
                       p.createdat AS created_at, p.updatedat AS updated_at,
-                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = p.createdby LIMIT 1), p.createdby) AS created_by,
-                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = p.updatedby LIMIT 1), p.updatedby) AS updated_by
+                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = p.createdby ORDER BY (u.companyid = p.companyid) DESC, u.companyid LIMIT 1), p.createdby) AS created_by,
+                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = p.updatedby ORDER BY (u.companyid = p.companyid) DESC, u.companyid LIMIT 1), p.updatedby) AS updated_by
                FROM menucatalog01t m
                LEFT JOIN usermenupermission01t p
                  ON p.companyid = %s

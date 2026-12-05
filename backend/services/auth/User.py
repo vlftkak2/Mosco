@@ -44,7 +44,8 @@ class UserCreateInput(BaseModel):
     companyname: str = Field(default="", max_length=100)
     username: str = Field(min_length=1, max_length=20)
     email: str = Field(min_length=3, max_length=50)
-    password: str = Field(min_length=1, max_length=128)
+    # 같은 법인 그룹 다른 고객사의 로그인 계정 이메일이면 사업장 계정으로 추가된다 (비밀번호 없음 — 0033). 그 밖에는 필수.
+    password: str = Field(default="", max_length=128)
     authority: str = "USER"
 
     @field_validator("companyid", "companyname", "username", "email", mode="before")
@@ -55,7 +56,8 @@ class UserCreateInput(BaseModel):
     @field_validator("password")
     @classmethod
     def validate_password(cls, value: str) -> str:
-        return validate_new_password(value)
+        value = str(value or "")
+        return validate_new_password(value) if value else ""
 
     @field_validator("email")
     @classmethod
@@ -175,7 +177,7 @@ def verify_password(password: str, stored_value: str) -> bool:
 def list_company_users(companyid: str):
     with _connect() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
         cursor.execute(
-            """SELECT companyid, companyname, company_status, licensed_seats
+            """SELECT companyid, companyname, company_status, licensed_seats, company_group
                FROM company01t WHERE companyid = %s""",
             (companyid,),
         )
@@ -192,19 +194,21 @@ def list_company_users(companyid: str):
         counts = cursor.fetchone()
         cursor.execute(
             """SELECT u.companyid, u.usercode, u.username, u.email, u.team, u.authority, u.useyn,
+                      u.home_companyid, (SELECT hc.companyname FROM company01t hc WHERE hc.companyid = u.home_companyid) AS home_companyname,
                       u.createdat, u.updatedat,
-                      COALESCE((SELECT x.username FROM user01t x WHERE x.email = u.created_by LIMIT 1), u.created_by) AS created_by,
-                      COALESCE((SELECT x.username FROM user01t x WHERE x.email = u.updated_by LIMIT 1), u.updated_by) AS updated_by
+                      COALESCE((SELECT x.username FROM user01t x WHERE x.email = u.created_by ORDER BY (x.companyid = u.companyid) DESC, x.companyid LIMIT 1), u.created_by) AS created_by,
+                      COALESCE((SELECT x.username FROM user01t x WHERE x.email = u.updated_by ORDER BY (x.companyid = u.companyid) DESC, x.companyid LIMIT 1), u.updated_by) AS updated_by
                FROM user01t u
                WHERE u.companyid = %s
                ORDER BY length(u.usercode), u.usercode""",   # 사용자 코드 순 (001 … 999, 1000 …)
             (companyid,),
         )
+        items = [dict(row) for row in cursor.fetchall()]
         return {
             "company": dict(company),
             "active_users": counts["active_users"],
             "total_users": counts["total_users"],
-            "items": [dict(row) for row in cursor.fetchall()],
+            "items": items,
         }
 
 
@@ -225,23 +229,60 @@ def _lock_active_company(cursor, companyid: str):
     return companyname, int(licensed_seats or 0)
 
 
+SITE_ACCOUNT_PASSWORD_MESSAGE = "사업장 계정의 비밀번호는 원래 계정에서 바꿉니다."
+
+
+def _site_link_home(cursor, companyid: str, email: str) -> dict | None:
+    """이 이메일의 로그인 계정이 같은 법인 그룹의 다른 고객사에 있으면 그 계정 (사업장 계정으로 추가할 수 있음). 모스코(001)에는 안 됨."""
+    if companyid == "001":
+        return None
+    cursor.execute(
+        """SELECT u.companyid, u.email, c.companyname, UPPER(COALESCE(u.authority, 'USER')) AS authority
+           FROM user01t u
+           JOIN company01t c ON c.companyid = u.companyid
+           JOIN company01t t ON t.companyid = %s
+           WHERE LOWER(u.email) = LOWER(%s) AND u.home_companyid IS NULL AND u.companyid <> t.companyid
+             AND t.company_group IS NOT NULL AND c.company_group = t.company_group
+           LIMIT 1""",
+        (companyid, email),
+    )
+    row = cursor.fetchone()
+    return dict(row) if row else None
+
+
+def _has_site_accounts(cursor, companyid: str, email: str) -> bool:
+    cursor.execute("SELECT 1 FROM user01t WHERE home_companyid = %s AND LOWER(email) = LOWER(%s) LIMIT 1", (companyid, email))
+    return cursor.fetchone() is not None
+
+
 def create_user(
     data: UserCreateInput,
     *,
     created_by: str = "",
 ):
-    _validate_authority_company(data.companyid, data.authority)
     with _connect() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
         _companyname, licensed_seats = _lock_active_company(cursor, data.companyid)
 
+        # 로그인 이메일은 시스템 전체에서 하나 (0032). 같은 법인 그룹 다른 고객사의 로그인 계정 이메일이면
+        # 이 고객사의 사업장 계정으로 추가한다 (비밀번호 없음 · 권한과 메뉴는 이 고객사에서 따로 — 0033).
         # Serialize registrations for the same email, including across different companies.
         cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(LOWER(%s), 0))", (data.email,))
         cursor.execute(
-            """SELECT 1 FROM user01t WHERE LOWER(email) = LOWER(%s) LIMIT 1""",
-            (data.email,),
+            """SELECT 1 FROM user01t WHERE LOWER(email) = LOWER(%s) AND (home_companyid IS NULL OR companyid = %s) LIMIT 1""",
+            (data.email, data.companyid),
         )
+        home = None
         if cursor.fetchone():
-            raise ValueError("이미 등록된 이메일입니다.")
+            home = _site_link_home(cursor, data.companyid, data.email)
+            cursor.execute("SELECT 1 FROM user01t WHERE companyid = %s AND LOWER(email) = LOWER(%s)", (data.companyid, data.email))
+            if not home or cursor.fetchone():
+                raise ValueError("이미 등록된 이메일입니다.")
+        elif not data.password:
+            raise ValueError("비밀번호를 입력해 주세요.")
+        # 사업장 계정은 로그인 계정의 권한 등급 · 메뉴를 복사해 시작한다 (이후는 이 사업장에서 고친다)
+        authority = home["authority"] if home else data.authority
+        if not home:
+            _validate_authority_company(data.companyid, authority)
 
         cursor.execute(
             """SELECT COUNT(*)::integer AS active_users FROM user01t
@@ -261,17 +302,31 @@ def create_user(
         usercode = cursor.fetchone()["next_code"]
         cursor.execute(
             """INSERT INTO user01t
-               (companyid, usercode, username, email, password, authority, useyn, created_by)
-               VALUES (%s, %s, %s, %s, %s, %s, 'Y', %s)
-               RETURNING companyid, usercode, username, email, team, authority, useyn""",
-            (data.companyid, usercode, data.username, data.email, hash_password(data.password), data.authority,
-             created_by or None),
+               (companyid, usercode, username, email, password, authority, useyn, home_companyid, created_by)
+               VALUES (%s, %s, %s, %s, %s, %s, 'Y', %s, %s)
+               RETURNING companyid, usercode, username, email, team, authority, useyn, home_companyid""",
+            (data.companyid, usercode, data.username,
+             home["email"] if home else data.email,                      # 사업장 계정은 로그인 계정과 같은 이메일 그대로
+             None if home else hash_password(data.password), authority,
+             home["companyid"] if home else None, created_by or None),
         )
         created_user = dict(cursor.fetchone())
+        if home:
+            created_user["home_companyname"] = home["companyname"]
+            # 업무(COMPANY) 메뉴만 복사 (모스코 전용 메뉴는 사업장에서 쓰지 않는다)
+            cursor.execute(
+                """INSERT INTO usermenupermission01t (companyid, useremail, menuid, useyn, createdby)
+                   SELECT %s, %s, p.menuid, 'Y', %s
+                   FROM usermenupermission01t p
+                   JOIN menucatalog01t m ON m.menuid = p.menuid AND m.access_scope = 'COMPANY'
+                   WHERE p.companyid = %s AND LOWER(p.useremail) = LOWER(%s) AND UPPER(COALESCE(p.useyn, 'N')) = 'Y'
+                   ON CONFLICT (companyid, useremail, menuid) DO NOTHING""",
+                (data.companyid, created_user["email"], created_by or None, home["companyid"], home["email"]),
+            )
         # 새 계정은 업무 메뉴 권한 없이 시작한다 (최소 권한). 관리자가 메뉴권한관리에서 필요한 메뉴만 부여한다.
         # 단, 고객사 관리자(SUBMASTER)는 기본 관리 메뉴(메뉴권한관리 · 계정관리)를 켜고 시작한다.
-        if data.authority == "SUBMASTER":
-            _grant_admin_menus(cursor, data.companyid, data.email, created_by)
+        if authority == "SUBMASTER":
+            _grant_admin_menus(cursor, data.companyid, created_user["email"], created_by)
         # 계정을 지우면 메뉴 권한도 FK(ON DELETE CASCADE)로 함께 지워져, 같은 이메일로 다시 만들어도 예전 권한이 살아나지 않는다.
         return created_user
 
@@ -347,10 +402,10 @@ def deactivation_impacts(cursor, companyid: str, email: str) -> dict:
         blocking.append(f"전자결재({refs['eappr_forms']})")
         items.append(f"전자결재 양식 결재선({refs['eappr_forms']})에 있어, 사용중지하면 그 양식의 신청이 막힙니다.")
     if refs["control_wait"]:
-        items.append(f"승인 대기 중인 통제 요청 {refs['control_wait']}건이 이 직원 차례에서 멈춥니다 결재자를 바꿔야 진행됩니다.")
+        items.append(f"승인 대기 중인 통제 요청 {refs['control_wait']}건이 이 직원 차례에서 멈춥니다. 결재자를 바꿔야 진행됩니다.")
     if refs["eappr_wait"]:
-        items.append(f"결재 대기 중인 전자결재 문서 {refs['eappr_wait']}건이 이 직원 차례에서 멈춥니다 결재자를 바꿔야 진행됩니다.")
-    message = "이 직원은 결재자로 지정되어 있습니다. 사용중지하기 전에 결재·통제 설정에서 결재선을 바꿔 주세요."
+        items.append(f"결재 대기 중인 전자결재 문서 {refs['eappr_wait']}건이 이 직원 차례에서 멈춥니다. 결재자를 바꿔야 진행됩니다.")
+    message = "이 직원은 결재자로 지정되어 있습니다. 사용중지하기 전에 결재설정에서 결재선을 바꿔 주세요."
     # 퇴직 확인창용 한 줄 요약 (예: "통제 매입등록 · 대기 통제 1건 · 대기 결재 1건")
     brief = [f"통제 {' · '.join(TARGET_NAMES.get(r['target'], r['target']) for r in lines)}" if lines else "",
              f"전자결재 {refs['eappr_forms']}" if refs["eappr_forms"] else "",
@@ -377,13 +432,22 @@ def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email
             raise LookupError("고객사를 찾을 수 없습니다.")
 
         cursor.execute(
-            """SELECT useyn, authority FROM user01t
+            """SELECT useyn, authority, home_companyid FROM user01t
                WHERE companyid = %s AND LOWER(email) = LOWER(%s) FOR UPDATE""",
             (data.companyid, data.original_email),
         )
         current = cursor.fetchone()
         if not current:
             raise LookupError("사용자 계정을 찾을 수 없습니다.")
+        email_changed = data.email.strip().lower() != data.original_email.strip().lower()
+        if current["home_companyid"]:   # 사업장 계정: 이메일 · 비밀번호는 원래(로그인) 계정 것
+            if email_changed:
+                raise ValueError("사업장 계정의 이메일은 바꿀 수 없습니다.")
+            if data.password:
+                raise ValueError(SITE_ACCOUNT_PASSWORD_MESSAGE)
+            # 사업장 계정의 MASTER 는 모스코(001) 로그인 계정을 추가한 경우에만 (다른 회사 직원을 플랫폼 관리자로 올리지 않는다)
+            if data.authority == "MASTER" and current["home_companyid"] != "001":
+                raise ValueError("최종관리자 권한은 모스코 계정에만 줄 수 있습니다.")
 
         current_useyn = str(current["useyn"] or "N").upper()
         current_authority = str(current["authority"] or "USER").upper()
@@ -404,7 +468,8 @@ def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email
             # 다른 회사 계정 · 모스코(001) 직원 계정의 비밀번호는 모스코 최종관리자(MASTER)만 바꾼다.
             if data.password and not is_self and (data.companyid != actor_companyid or actor_companyid == "001"):
                 raise PermissionError("이 계정의 비밀번호는 모스코 최종관리자만 바꿀 수 있습니다.")
-        _validate_authority_company(data.companyid, data.authority)
+        if not current["home_companyid"]:
+            _validate_authority_company(data.companyid, data.authority)
         next_useyn = data.useyn
         # 고객사 관리자(SUBMASTER)가 마지막 남은 활성 관리자를 일반 사용자로 내리거나 중지하면 그 회사를 관리할 사람이 없어진다
         if (data.companyid != "001" and current_authority == "SUBMASTER" and current_useyn == "Y"
@@ -434,7 +499,7 @@ def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email
             retired = cursor.fetchone()["retiredate"]
             if retired:
                 raise ValueError(f"퇴사일({retired.isoformat()})이 등록된 계정이라 사용으로 바꿀 수 없습니다. "
-                                 "인사기록부 등록에서 퇴사일을 지운 뒤 다시 시도해 주세요.")
+                                 "인사기록부에서 퇴사일을 지운 뒤 다시 시도해 주세요.")
             if str(company["company_status"] or "").upper() != "ACTIVE":
                 raise ValueError("이용 중인 고객사에서만 계정을 사용 상태로 바꿀 수 있습니다.")
             cursor.execute(
@@ -452,15 +517,14 @@ def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email
                 raise ApproverDeactivationWarning(impacts)
 
         cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(LOWER(%s), 0))", (data.email,))
-        cursor.execute(
-            """SELECT 1 FROM user01t
-               WHERE LOWER(email) = LOWER(%s)
-                 AND NOT (companyid = %s AND LOWER(email) = LOWER(%s))
-               LIMIT 1""",
-            (data.email, data.companyid, data.original_email),
-        )
-        if cursor.fetchone():
-            raise ValueError("이미 등록된 이메일입니다.")
+        if email_changed:
+            # 이메일은 시스템 전체에서 하나: 다른 계정(어느 회사든, 사업장 계정 포함)과 겹치면 막는다
+            cursor.execute("SELECT 1 FROM user01t WHERE LOWER(email) = LOWER(%s) LIMIT 1", (data.email,))
+            if cursor.fetchone():
+                raise ValueError("이미 등록된 이메일입니다.")
+            if _has_site_accounts(cursor, data.companyid, data.original_email):
+                raise ValueError("다른 사업장에 사업장 계정이 있는 계정은 이메일을 바꿀 수 없습니다. "
+                                 "사업장 계정을 먼저 지운 뒤 바꿔 주세요.")
         # 결재자의 이메일(로그인 ID)을 바꾸면 결재선 · 대기 중인 결재가 옛 이메일을 가리켜 멈추고 통제가 꺼진다 → 막는다
         if data.email.strip().lower() != data.original_email.strip().lower():
             approver_refs = _approver_references(cursor, data.companyid, data.original_email)
@@ -581,13 +645,16 @@ def delete_user(companyid: str, email: str, *, actor: dict | None = None):
             raise LookupError("고객사를 찾을 수 없습니다.")
 
         cursor.execute(
-            """SELECT username, authority, useyn FROM user01t
+            """SELECT username, authority, useyn, home_companyid FROM user01t
                WHERE companyid = %s AND LOWER(email) = LOWER(%s) FOR UPDATE""",
             (companyid, email),
         )
         target = cursor.fetchone()
         if not target:
             raise LookupError("삭제할 사용자 계정을 찾을 수 없습니다.")
+        if not target["home_companyid"] and _has_site_accounts(cursor, companyid, email):
+            raise ValueError(f"{target['username'] or email} 계정은 다른 사업장에 사업장 계정이 있어 삭제할 수 없습니다. "
+                             "사업장 계정을 먼저 지우거나 사용중지로 바꿔 주세요.")
 
         if actor:   # 모스코 MASTER 가 아닌 관리자
             actor_companyid = str(actor.get("companyid") or "")

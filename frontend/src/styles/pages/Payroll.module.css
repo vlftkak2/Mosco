@@ -1,4 +1,4 @@
-/* 급여관리 (pages/payroll: 급여입력 · 급여대장 · 내 급여현황) — 골격은 User.module.css, 모양은 파로스형 간결 디자인
+/* 급여관리 (pages/payroll: 급여입력 · 급여대장 · 나의 급여) — 골격은 User.module.css, 모양은 파로스형 간결 디자인
    버튼은 3색만: 주 동작 빨강 #e0434b · 보조 남색 #3b4a62 · 취소 회색 #8b95a3 */
 
 /* 조회 조건 줄 */
@@ -92,7 +92,7 @@
 .groupPay { background: var(--dk-bg-fbf5f5, #fbf5f5) !important; }
 .groupDed { background: var(--dk-bg-f5f7fb, #f5f7fb) !important; }
 
-/* 내 급여현황 */
+/* 나의 급여 */
 .myLayout { display: grid; min-height: 0; flex: 1 1 0; grid-template-columns: 260px minmax(0, 1fr); gap: 11px; }
 .myList { display: flex; min-height: 0; flex-direction: column; overflow: hidden; border: 1px solid var(--dk-ln-e1e5ea, #e1e5ea); border-radius: 8px; background: var(--dk-bg-ffffff, #fff); }
 .myListHead { flex: 0 0 auto; padding: 12px 14px; border-bottom: 1px solid var(--dk-ln-e4e4e4, #e4e4e4); color: var(--dk-tx-222222, #222); font-size: 14px; font-weight: 700; }
@@ -126,7 +126,7 @@
 .navBtn:hover { border-color: #e0434b; color: var(--dk-tx-e0434b, #e0434b); }
 .monthPick { position: relative; display: inline-flex; min-width: 128px; height: 32px; align-items: center; justify-content: center; padding: 0 10px; cursor: pointer; }
 .monthPick span { color: var(--dk-tx-222222, #222); font-size: 18px; font-weight: 700; letter-spacing: -.4px; }
-.monthPick input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.monthPick input, .monthPick select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .paydate { display: inline-flex; align-items: center; gap: 8px; color: var(--dk-tx-222222, #222); font-size: 13px; font-weight: 600; }
 
 /* 단계: ① 급여 만들기 → ② 입력 · 확인 → ③ 마감 */
@@ -230,7 +230,7 @@
 .ledgerGrid tbody tr { cursor: default; }
 .ledgerGrid td:nth-child(2) { box-shadow: inset -1px 0 var(--dk-ln-dcdfe4, #dcdfe4); }
 
-/* ── 내 급여현황 (2차: 연도 요약 + 차트 | 명세서 + 월별 표) ───────── */
+/* ── 나의 급여 (2차: 연도 요약 + 차트 | 명세서 + 월별 표) ───────── */
 .myScroll { display: flex; min-height: 0; flex: 1 1 0; flex-direction: column; gap: 10px; overflow: auto; padding-bottom: 6px; }
 .myScroll > .monthCard { margin-bottom: 0; }
 .myEmpty { padding: 80px 20px; text-align: center; }
@@ -344,3 +344,10 @@ span.formText { font-weight: 500; }
 .kpis dd.kpiText small { margin-left: 6px; }
 /* 소계 · 합계 이름 칸: 옆 고정 칸까지 글자가 이어지게 */
 .nowrapCell { overflow: visible !important; white-space: nowrap; font-weight: 700; }
+
+/* 휴가현황 (LeaveLedger): 결재중 주황 · 미등록 회색 · 잔여 굵게 · 머리줄 안내 */
+.lgPending { color: var(--dk-tx-d97706, #d97706) !important; }
+.lgMuted { color: var(--dk-tx-aaaaaa, #aaa); font-size: 12px; }
+.lgStrong { color: var(--dk-tx-222222, #222); font-weight: 600; }
+.lgHint { min-width: 0; margin-left: auto; overflow: hidden; color: var(--dk-tx-aaaaaa, #aaa); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.grid tbody tr.lgRetired td, .grid tbody tr.lgRetired td b { color: var(--dk-tx-9aa3af, #9aa3af) !important; font-weight: 500; }

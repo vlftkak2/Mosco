@@ -6,6 +6,7 @@ export const SESSION_REPLACED_MESSAGE = '다른 곳에서 같은 계정으로 �
 export const SESSION_ENDED_MESSAGE = '접속이 종료되었습니다. 다시 로그인해 주세요.';
 export const SESSION_EXPIRED_MESSAGE = '로그인이 만료되었습니다. 다시 로그인해 주세요.';
 export const SESSION_RETIRED_PREFIX = '퇴직 처리된 계정입니다';   // 서버 security.RETIRED_PREFIX
+export const SITE_DENIED_MESSAGE = '이 사업장에 들어갈 수 없습니다. 다시 로그인해 주세요.';   // 서버 security.SITE_DENIED_MESSAGE (사업장 체크 해제 · 그룹 해제)
 export const LOGIN_NOTICE_KEY = 'login_notice';
 
 export const AUTH_KEYS = ['access_token', 'user_name', 'user_email', 'user_company', 'user_companyname', 'user_authority'];
@@ -28,7 +29,7 @@ function isApiUrl(url) {
 }
 
 function noticeFor(detail) {
-  if (detail === SESSION_REPLACED_MESSAGE || detail === SESSION_ENDED_MESSAGE) return detail;
+  if (detail === SESSION_REPLACED_MESSAGE || detail === SESSION_ENDED_MESSAGE || detail === SITE_DENIED_MESSAGE) return detail;
   if (detail.startsWith(SESSION_RETIRED_PREFIX)) return detail;   // 퇴직 처리로 접속 종료
   return SESSION_EXPIRED_MESSAGE;
 }
@@ -38,6 +39,7 @@ function noticeFor(detail) {
 export function installSessionGuard() {
   if (installed) return;
   installed = true;
+  installAccountSwitchGuard();
   axios.interceptors.response.use(undefined, (error) => {
     const response = error?.response;
     const url = error?.config?.url;
@@ -50,6 +52,30 @@ export function installSessionGuard() {
       window.location.assign('/login');
     }
     return Promise.reject(error);
+  });
+}
+
+// 다른 탭에서 다른 법인(또는 다른 계정)으로 로그인하면 이 탭도 그 토큰으로 요청하게 된다
+// → 화면은 예전 법인인데 저장은 새 법인으로 들어가는 일을 막으려고, 이 탭을 새 법인 화면으로 다시 연다.
+export const ACCOUNT_SWITCH_NOTICE_KEY = 'account_switch_notice';
+const accountOf = () => {
+  try { return `${localStorage.getItem('user_company') || ''}|${(localStorage.getItem('user_email') || '').toLowerCase()}`; } catch { return '|'; }
+};
+export function installAccountSwitchGuard() {
+  const opened = accountOf();
+  if (opened === '|') return;   // 로그인 전 화면 (로그인 화면은 그대로 둔다)
+  window.addEventListener('storage', (event) => {
+    if (!['access_token', 'user_company', 'user_email'].includes(event.key) || redirecting) return;
+    const now = accountOf();
+    let token = '';
+    try { token = localStorage.getItem('access_token') || ''; } catch { /* 무시 */ }
+    if (!token || now === '|' || now === opened) return;   // 로그아웃은 다음 요청의 401 이 처리한다
+    redirecting = true;
+    let name = '';
+    try { name = localStorage.getItem('user_companyname') || ''; } catch { /* 무시 */ }
+    try { sessionStorage.setItem(ACCOUNT_SWITCH_NOTICE_KEY, name); } catch { /* 저장 불가여도 이동은 한다 */ }
+    clearAllDirty();   // 예전 법인 화면의 입력은 저장하지 않는다 (새 법인으로 잘못 들어가지 않게)
+    window.location.assign('/HomePage');
   });
 }
 

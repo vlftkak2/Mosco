@@ -1,6 +1,6 @@
 """승인 통제 전체 점검 (T04 전용 회사): 통제 대상 · 동작마다 요청 → 권한 → 승인 / 반려 / 취소 → 데이터.
 
-역할 (메뉴권한으로만 나눔 — 화면의 결재함 · 내 결재현황 통제 갈래와 같은 기준)
+역할 (메뉴권한으로만 나눔 — 화면의 결재함 · 보낸문서함 통제 갈래와 같은 기준)
   ADMIN     : SUBMASTER, 모든 메뉴 (통제관리 · 전자결재 포함), 결재선에 없음 → 통제 설정 · 결재선 · 승인함 보기 ·
               결재자 변경 · 관리자 반려, 승인 불가
   APPROVER  : USER, 업무 메뉴만 (통제관리 · 전자결재 없음), 기본 결재선의 1차 → 승인 · 반려
@@ -187,7 +187,7 @@ def test_01_permissions_and_settings(api):
     # 다른 회사 결재선에 영향 없음
     assert scalar("SELECT COUNT(*) FROM control_line01t WHERE approver = %s AND companyid <> %s", (APPROVER, C)) == 0
 
-    # 요약 (메뉴 · 결재함 / 내 결재현황 통제 갈래가 쓰는 값)
+    # 요약 (메뉴 · 결재함 / 보낸문서함 통제 갈래가 쓰는 값)
     s = ok(api.get("/api/control/summary", REQ))
     assert (s["active"], s["can_manage"], s["is_approver"]) == (True, False, False), s
     s = ok(api.get("/api/control/summary", APPROVER))
@@ -799,10 +799,10 @@ def test_17_approver_deactivation_warning(api):
     settings(api)
     # 예전 승인자 테이블은 없음
     assert scalar("SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'control_approver01t'") == 0
-    assert one("SELECT menuname FROM menucatalog01t WHERE menuid = 'CONTROL_MANAGEMENT'")["menuname"] == "결재·통제 설정(승인 통제)"
+    assert one("SELECT menuname FROM menucatalog01t WHERE menuid = 'CONTROL_MANAGEMENT'")["menuname"] == "결재설정(승인 통제)"
 
 
-# ── 18) 결재·통제 설정 › 진행 문서 › [통제 승인]: 멈춘 요청이 위로, 결재자 변경 · 관리자 반려 ──
+# ── 18) 결재설정 › 진행 문서 › [통제 승인]: 멈춘 요청이 위로, 결재자 변경 · 관리자 반려 ──
 def test_18_admin_pending_list(api):
     import security
     settings(api, lines={**{t: [APPROVER] for t in TARGETS}, "CUSTOMER": [APPROVER, APPROVER2]})
@@ -845,8 +845,8 @@ def test_18_admin_pending_list(api):
     settings(api)
 
 
-# ── 19) 결재함 · 내 결재현황 한 목록 (결재 문서 + 통제 요청) ─────────────────
-DOC_MENUS = ("EAPPROVAL", "EAPPROVAL_DRAFTS", "EAPPROVAL_MINE", "EAPPROVAL_INBOX", "EAPPROVAL_LEAVE")   # 결재 문서 화면 권한 (0028 부터 화면마다)
+# ── 19) 결재함 · 보낸문서함 한 목록 (결재 문서 + 통제 요청) ─────────────────
+DOC_MENUS = ("EAPPROVAL", "EAPPROVAL_DRAFTS", "EAPPROVAL_MINE", "EAPPROVAL_INBOX", "EAPPROVAL_DONE", "EAPPROVAL_LEAVE")   # 결재 문서 화면 권한 (0028 부터 화면마다)
 
 
 def _grant(email, menuid, on=True):
@@ -893,7 +893,7 @@ def test_19_unified_box(api):
         s = ok(api.get("/api/control/summary", ADMIN))
         assert s["pending"] == 0 and s["pending_all"] >= 1 and not s["is_approver"]
         assert ctl in [d["docno"] for d in ok(api.get("/api/control/admin/pending", ADMIN))["docs"]]
-        # 내 결재현황: 내가 올린 것만
+        # 보낸문서함: 내가 올린 것만
         #  (앞 테스트의 처리 끝난 기록도 있으므로 진행중으로 좁혀 비교)
         assert set(_keys(_box(api, REQ, "mine", status="PENDING"))) == {("doc", doc), ("control", ctl)}
         assert _box(api, REQ2, "mine", status="PENDING")["total"] == 0 and _box(api, APPROVER, "mine", status="PENDING")["total"] == 0
@@ -915,7 +915,7 @@ def test_19_unified_box(api):
         p1, p2 = _box(api, REQ, "mine", status="PENDING", page_size=1), _box(api, REQ, "mine", status="PENDING", page_size=1, page=2)
         assert p1["total"] == 2 and len(p1["items"]) == 1 and len(p2["items"]) == 1 and p1["items"][0]["no"] != p2["items"][0]["no"]
         assert _box(api, REQ, "mine", status="PENDING", page_size=1, page=9)["total"] == 2
-        # 내 결재현황 권한이 없으면 문서는 빠지고 통제만 (403 이 아님)
+        # 보낸문서함 권한이 없으면 문서는 빠지고 통제만 (403 이 아님)
         _grant(REQ, "EAPPROVAL_MINE", False)
         assert _keys(_box(api, REQ, "mine", status="PENDING")) == [("control", ctl)]
         _grant(REQ, "EAPPROVAL_MINE", True)
@@ -930,7 +930,7 @@ def test_19_unified_box(api):
         assert _keys(_box(api, APPROVER, "done", q="박스")) and set(_keys(_box(api, APPROVER, "done", q="박스"))) == {("doc", doc), ("control", ctl)}
         assert _box(api, APPROVER2, "todo")["items"][0]["my_turn"]
         assert _box(api, APPROVER2, "done", q="박스거래처")["total"] == 0
-        # 상태 거르기 (내 결재현황): 문서 완료 · 통제 진행중
+        # 상태 거르기 (보낸문서함): 문서 완료 · 통제 진행중
         assert _keys(_box(api, REQ, "mine", status="APPROVED", category="DOC")) == [("doc", doc)]
         assert _keys(_box(api, REQ, "mine", status="PENDING")) == [("control", ctl)]
         mine_ctl = next(r for r in _box(api, REQ, "mine", status="PENDING")["items"] if r["kind"] == "control")

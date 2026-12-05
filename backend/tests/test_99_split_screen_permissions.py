@@ -1,8 +1,8 @@
 """메뉴권한은 화면 하나에 하나 (0028). 화면 권한만 받은 사람은 그 화면 API 만 쓴다.
-- 결재함 / 내 결재현황 / 임시저장함 / 새 문서 작성 은 각각 따로
+- 대기결재함 / 완료결재함 / 보낸문서함 / 임시저장함 / 문서작성 은 각각 따로 (0036: 결재함 → 대기 · 완료)
 - 급여대장 · 급여설정 은 급여등록과 따로
-- 휴가설정 · 양식관리 는 결재·통제 설정(전자결재)과 따로 (휴가설정 없으면 연차 정보 안 보임)
-- 결재자가 될 수 있는 사람 = 결재함 권한이 있는 사람"""
+- 휴가설정 · 양식관리 는 결재설정(전자결재)과 따로 (휴가설정 없으면 연차 정보 안 보임)
+- 결재자가 될 수 있는 사람 = 대기결재함 권한이 있는 사람 (완료결재함 권한만으로는 안 됨)"""
 import secrets
 
 import pytest
@@ -13,13 +13,15 @@ from services.eapproval import EApproval as eappr
 import db as _db
 
 C = "T01"
-INBOX = "split.inbox@mosco-test.local"      # 결재함만
-MINE = "split.mine@mosco-test.local"        # 내 결재현황만
+INBOX = "split.inbox@mosco-test.local"      # 대기결재함만
+DONE = "split.done@mosco-test.local"        # 완료결재함만
+MINE = "split.mine@mosco-test.local"        # 보낸문서함만
 LEDGER = "split.ledger@mosco-test.local"    # 급여대장만
 LEAVE = "split.leave@mosco-test.local"      # 휴가설정만
 FORMS = "split.forms@mosco-test.local"      # 양식관리만
 MENUS = {
     INBOX: ["EAPPROVAL_INBOX"],
+    DONE: ["EAPPROVAL_DONE"],
     MINE: ["EAPPROVAL_MINE"],
     LEDGER: ["PAYROLL_LEDGER"],
     LEAVE: ["EAPPROVAL_LEAVE_SETTING"],
@@ -55,9 +57,10 @@ def call(api):
 
 def test_catalog_one_row_per_screen():
     names = {r["menuid"]: r["menuname"] for r in rows("SELECT menuid, menuname FROM menucatalog01t WHERE assignable")}
-    assert names["EAPPROVAL"] == "새 문서 작성"
-    assert names["EAPPROVAL_INBOX"] == "결재함"
-    assert names["EAPPROVAL_MINE"] == "내 결재현황"
+    assert names["EAPPROVAL"] == "문서작성"
+    assert names["EAPPROVAL_INBOX"] == "대기결재함"
+    assert names["EAPPROVAL_DONE"] == "완료결재함"
+    assert names["EAPPROVAL_MINE"] == "보낸문서함"
     assert names["EAPPROVAL_DRAFTS"] == "임시저장함"
     assert names["EAPPROVAL_FORM_MANAGE"] == "양식관리"
     assert names["EAPPROVAL_LEAVE_SETTING"] == "휴가설정"
@@ -73,6 +76,11 @@ def test_eapproval_boxes_are_separate(call):
     assert call("GET", MINE, "/api/eapproval/docs", params={"box": "mine"}).status_code == 200
     assert call("GET", MINE, "/api/eapproval/docs", params={"box": "todo"}).status_code == 403
     assert call("GET", MINE, "/api/eapproval/my-leave").status_code == 403
+    # 0036: 대기결재함 · 완료결재함도 따로
+    assert call("GET", INBOX, "/api/eapproval/docs", params={"box": "done"}).status_code == 403
+    assert call("GET", DONE, "/api/eapproval/docs", params={"box": "done"}).status_code == 200
+    assert call("GET", DONE, "/api/eapproval/docs", params={"box": "todo"}).status_code == 403
+    assert call("POST", DONE, "/api/eapproval/docs/X/approve", json={}).status_code in (403, 404, 422)
 
 
 def test_payroll_ledger_separate(call):
@@ -98,4 +106,5 @@ def test_approver_needs_inbox(call):
     with _db.connect() as conn, conn.cursor() as cursor:
         state = eappr._approver_state(cursor, C)
     assert state[INBOX]["problem"] == ""
-    assert state[MINE]["problem"] == "결재함 권한 없음"
+    assert state[MINE]["problem"] == "대기결재함 권한 없음"
+    assert state[DONE]["problem"] == "대기결재함 권한 없음"   # 완료결재함만으로는 결재자가 될 수 없다

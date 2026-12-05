@@ -20,6 +20,7 @@ Two usage styles are supported so existing service code keeps its behaviour:
 import contextvars
 import logging
 import os
+import re
 import threading
 from contextlib import contextmanager
 
@@ -104,13 +105,23 @@ _CONTENTION_MESSAGES = {
 }
 
 
+_JOSA_MARK = re.compile(r"(\S+?)(을\(를\)|은\(는\)|이\(가\)|과\(와\))")
+
+
+def _fix_josa(text: str) -> str:
+    """DB 함수 문구의 '순번 5은(는)' → '순번 5는' (DB 함수는 그대로 두고 화면에 보여 줄 때만 맞춘다)."""
+    from validation_messages import josa  # 순환 import 방지
+
+    return _JOSA_MARK.sub(lambda m: josa(m.group(1), m.group(2)[0] + m.group(2)[2]), text)
+
+
 def _friendly_error(error: Exception) -> Exception | None:
     pgcode = getattr(error, "pgcode", None) or ""
     # DB 규칙(트리거)이 막은 경우: 'MOSCO:' 뒤 문구를 그대로 사용자에게 보여 준다 (예: 승인요청에 예약된 재고)
     if pgcode == "P0001":
         text = str(getattr(getattr(error, "diag", None), "message_primary", None) or error).strip()
         if text.startswith("MOSCO:"):
-            return ValueError(text[len("MOSCO:"):].strip())
+            return ValueError(_fix_josa(text[len("MOSCO:"):].strip()))
     message = _CONTENTION_MESSAGES.get(pgcode)
     return DatabaseContentionError(message) if message else None
 

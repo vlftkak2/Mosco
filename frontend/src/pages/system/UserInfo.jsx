@@ -244,7 +244,7 @@ export default function UserInfo() {
       <Box component="nav" className={classes.breadcrumb}>
         <Text component="span" className={classes.breadcrumbParent}>인사</Text>
         <Text component="span" className={classes.breadcrumbChevron}>›</Text>
-        <Text component="span" className={classes.breadcrumbCurrent}>인사기록부 등록</Text>
+        <Text component="span" className={classes.breadcrumbCurrent}>인사기록부</Text>
       </Box>
 
       <div className={`${classes.workspace} ${own.workspace}`}>

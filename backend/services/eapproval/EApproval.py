@@ -19,21 +19,23 @@ from services.eapproval import CustomForm as custom_form
 from validation_messages import josa
 
 KST = ZoneInfo("Asia/Seoul")
-# 메뉴별 권한 = 화면 하나에 하나 (0028). 결재·통제 설정은 구역이 둘이라 전자결재(MENU_FORM) · 승인 통제(통제 모듈)로 나뉜다.
-MENU_DOC = "EAPPROVAL"                       # 새 문서 작성
+# 메뉴별 권한 = 화면 하나에 하나 (0028). 결재설정은 구역이 둘이라 전자결재(MENU_FORM) · 승인 통제(통제 모듈)로 나뉜다.
+MENU_DOC = "EAPPROVAL"                       # 문서작성
 MENU_DRAFTS = "EAPPROVAL_DRAFTS"             # 임시저장함
-MENU_MINE = "EAPPROVAL_MINE"                 # 내 결재현황 (내가 신청한 문서 · 회수)
-MENU_INBOX = "EAPPROVAL_INBOX"               # 결재함 (결재 · 반려) — 결재선에 넣을 수 있는 직원도 이 권한으로 정한다
-MENU_LEAVE = "EAPPROVAL_LEAVE"               # 내 휴가현황
-MENU_FORM = "EAPPROVAL_FORM"                 # 결재·통제 설정(전자결재): 양식 사용 · 결재선 · 진행 문서
+MENU_MINE = "EAPPROVAL_MINE"                 # 보낸문서함 (내가 신청한 문서 · 회수)
+MENU_INBOX = "EAPPROVAL_INBOX"               # 대기결재함 (결재 · 반려) — 결재선에 넣을 수 있는 직원도 이 권한으로 정한다
+MENU_DONE = "EAPPROVAL_DONE"                 # 완료결재함 (내가 승인 · 반려한 문서 조회) — 0036
+MENU_LEAVE = "EAPPROVAL_LEAVE"               # 나의 휴가
+MENU_FORM = "EAPPROVAL_FORM"                 # 결재설정(전자결재): 양식 사용 · 결재선 · 진행 문서
 MENU_FORM_MANAGE = "EAPPROVAL_FORM_MANAGE"   # 양식관리 (양식 추가 · 수정 · 분류)
 MENU_LEAVE_SETTING = "EAPPROVAL_LEAVE_SETTING"   # 휴가설정 (휴가 시간 · 연차 발생 일수)
-DOC_MENUS = (MENU_DOC, MENU_DRAFTS, MENU_MINE, MENU_INBOX)
+MENU_LEAVE_LEDGER = "EAPPROVAL_LEAVE_LEDGER"     # 휴가현황 (직원별 연차 사용 · 월별) — 0038
+DOC_MENUS = (MENU_DOC, MENU_DRAFTS, MENU_MINE, MENU_INBOX, MENU_DONE)
 
 FORMS = [("LEAVE", "휴가신청서", 1), ("TRIP", "출장신청서", 2), ("REPORT", "업무보고서", 3)]
 FORM_NAME = {code: name for code, name, _ in FORMS}   # 기본 양식 (입력칸 · 검사를 코드가 정함). 그 밖의 formcode(C001 …)는 추가 양식
 PLATFORM_COMPANY = "001"   # HTML 서식은 모스코 회사만
-# 양식 분류 (새 문서 작성 화면의 묶음) — 회사별 공통코드 codemaster01t 의 EAPPR_CATEGORY 그룹 (새 테이블 없음).
+# 양식 분류 (문서작성 화면의 묶음) — 회사별 공통코드 codemaster01t 의 EAPPR_CATEGORY 그룹 (새 테이블 없음).
 #  양식(eappr_form01t.category)에는 분류 코드를 둔다 → 분류 이름을 바꿔도 양식은 그대로 따라간다.
 #  처음 쓸 때 기본 4개를 만들고, 담당자가 양식관리 > [분류 관리]에서 추가 · 이름 · 순서 · 삭제(쓰는 양식이 없을 때만).
 #  분류를 안 골랐거나 지워진 코드면: 휴가신청서는 '인사'(HR), 그 밖은 '일반'(GEN) — 없으면 첫 번째 분류.
@@ -135,7 +137,7 @@ def save_categories(user: dict, items: list[dict]) -> dict:
                        VALUES (%s, COALESCE((SELECT companyname FROM company01t WHERE companyid = %s), ''), %s, %s, %s, %s, %s, 'Y', CURRENT_TIMESTAMP, %s)""",
                     (companyid, companyid, CATEGORY_GROUP, CATEGORY_GROUP_NAME, code, item["name"], order, actor))
         return {"categories": _categories(cursor, companyid)}
-STATUS_LABEL = {"DRAFT": "임시저장", "PENDING": "진행중", "APPROVED": "완료", "REJECTED": "반려"}   # 결재함 · 내 결재현황 · 통제 요청과 같은 이름
+STATUS_LABEL = {"DRAFT": "임시저장", "PENDING": "진행중", "APPROVED": "완료", "REJECTED": "반려"}   # 결재함 · 보낸문서함 · 통제 요청과 같은 이름
 STEP_LABEL = {"WAIT": "대기", "APPROVED": "승인", "REJECTED": "반려"}
 
 # 휴가 종류: 연차 · 반차 · 반반차만 연차에서 뺀다
@@ -291,9 +293,9 @@ def leave_status(user: dict, year: int | None = None, email: str | None = None) 
 
 
 def my_leave(user: dict, year: int | None = None) -> dict:
-    """내 휴가현황: 결재가 끝난(승인) 휴가만. 연도별 발생 · 사용 · 잔여 + 선택한 해의 승인된 휴가 내역.
+    """나의 휴가: 결재가 끝난(승인) 휴가만. 연도별 발생 · 사용 · 잔여 + 선택한 해의 승인된 휴가 내역.
     연차 차감은 연차 · 반차 · 반반차만, 휴가가 속한 해는 시작일 기준 (연차 현황과 같은 규칙)."""
-    _require(user, MENU_LEAVE, "내 휴가현황")
+    _require(user, MENU_LEAVE, "나의 휴가")
     companyid, email = user["companyid"], user.get("email")
     today = _today()
     year = int(year or today.year)
@@ -331,6 +333,79 @@ def my_leave(user: dict, year: int | None = None) -> dict:
         base = g if g is not None else Decimal(0)
         rows.append({"year": y, "registered": g is not None, "granted": float(base), "used": float(u), "remain": float(base - u)})
     return {"year": year, "today": today.isoformat(), "years": rows, "current": next(r for r in rows if r["year"] == year), "items": items}
+
+
+def _month_split(kind: str, start: date, end: date, days: Decimal, year: int) -> dict:
+    """휴가 하루하루를 달에 나눈다 (평일만). 반차 · 반반차는 그날의 달. 해를 넘긴 날은 12월로,
+    평일 수가 신청일수와 다르면(옛 문서 등) 시작일의 달로 몰아 월별 합계 = 사용 일수가 되게 한다."""
+    if kind in PART_DAYS or end < start:
+        return {start.month: days}
+    split, current = {}, start
+    while current <= end:
+        if current.weekday() < 5:
+            month = current.month if current.year == year else 12
+            split[month] = split.get(month, Decimal(0)) + 1
+        current += timedelta(days=1)
+    return split if sum(split.values(), Decimal(0)) == days else {start.month: days}
+
+
+def leave_ledger(user: dict, year: int | None = None) -> dict:
+    """휴가현황 (관리자): 그 해에 재직한 직원별 부여 · 사용 · 결재중 · 잔여 · 사용률 + 월별 사용 (승인된 연차 · 반차 · 반반차).
+    휴가가 속한 해는 시작일 기준 (나의 휴가 · 연차 현황과 같은 규칙). 직원 범위는 급여대장과 같다 (그 해에 재직한 사람)."""
+    _require(user, MENU_LEAVE_LEDGER, "휴가현황")
+    companyid = user["companyid"]
+    today = _today()
+    year = int(year or today.year)
+    first, last = date(year, 1, 1), date(year, 12, 31)
+    with _db.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            """SELECT u.email, u.username, COALESCE(u.empno, '') AS empno, COALESCE(u.team, '') AS team, COALESCE(u.position, '') AS position,
+                      u.hiredate, u.retiredate, l.granted_days
+                 FROM user01t u
+                 LEFT JOIN eappr_leave01t l ON l.companyid = u.companyid AND l.useremail = u.email AND l.leaveyear = %s
+                WHERE u.companyid = %s AND (UPPER(COALESCE(u.useyn, 'N')) = 'Y' OR u.retiredate IS NOT NULL)
+                  AND (u.hiredate IS NULL OR u.hiredate <= %s) AND (u.retiredate IS NULL OR u.retiredate >= %s)
+                ORDER BY COALESCE(u.empno, '') = '', u.empno, u.username""",
+            (year, companyid, last, first),
+        )
+        people = _rows(cursor)
+        cursor.execute(
+            """SELECT created_by, status, content FROM eappr_doc01t
+                WHERE companyid = %s AND formcode = 'LEAVE' AND status IN ('APPROVED', 'PENDING')
+                  AND content->>'kind' = ANY(%s) AND LEFT(content->>'date_from', 4) = %s""",
+            (companyid, list(DEDUCT_KINDS), str(year)),
+        )
+        docs = _rows(cursor)
+    usage = {}   # email → {"used", "pending", "months": {1: …}}
+    for d in docs:
+        c = d["content"] or {}
+        try:
+            start = date.fromisoformat(str(c.get("date_from"))[:10])
+            end = date.fromisoformat(str(c.get("date_to") or c.get("date_from"))[:10])
+            days = Decimal(str(c.get("days") or 0))
+        except (ValueError, InvalidOperation):
+            continue
+        mine = usage.setdefault(d["created_by"], {"used": Decimal(0), "pending": Decimal(0), "months": {}})
+        if d["status"] == "PENDING":
+            mine["pending"] += days
+            continue
+        mine["used"] += days
+        for month, value in _month_split(c.get("kind"), start, end, days, year).items():
+            mine["months"][month] = mine["months"].get(month, Decimal(0)) + value
+    rows = []
+    for p in people:
+        u = usage.get(p["email"]) or {"used": Decimal(0), "pending": Decimal(0), "months": {}}
+        granted = Decimal(p["granted_days"]) if p["granted_days"] is not None else None
+        base = granted or Decimal(0)
+        retired = p["retiredate"] is not None and p["retiredate"] <= today
+        rows.append({
+            "useremail": p["email"], "username": p["username"], "empno": p["empno"], "team": p["team"], "position": p["position"],
+            "hiredate": p["hiredate"].isoformat() if p["hiredate"] else "", "retiredate": p["retiredate"].isoformat() if p["retiredate"] else "",
+            "status": "RETIRED" if retired else "ACTIVE", "registered": granted is not None,
+            "granted": float(base), "used": float(u["used"]), "pending": float(u["pending"]), "remain": float(base - u["used"] - u["pending"]),
+            **{f"m{m}": float(u["months"].get(m, 0)) for m in range(1, 13)},
+        })
+    return {"year": year, "today": today.isoformat(), "items": rows}
 
 
 # ── 양식 내용 검사 ─────────────────────────────────────────────────
@@ -434,11 +509,11 @@ def _lock_own_draft(cursor, companyid: str, docno: str, email: str) -> dict:
 
 
 def _require_write(user: dict, docno: str | None):
-    """새 문서는 '새 문서 작성', 임시저장 문서를 이어 쓰거나 신청 · 삭제하는 것은 '새 문서 작성' 또는 '임시저장함'."""
+    """새 문서는 '문서작성', 임시저장 문서를 이어 쓰거나 신청 · 삭제하는 것은 '문서작성' 또는 '임시저장함'."""
     if docno:
         _require_any(user, (MENU_DOC, MENU_DRAFTS), "임시저장함")
     else:
-        _require(user, MENU_DOC, "새 문서 작성")
+        _require(user, MENU_DOC, "문서작성")
 
 
 def save_draft(user: dict, formcode: str, content: dict, docno: str | None = None) -> dict:
@@ -485,11 +560,11 @@ def submit(user: dict, formcode: str, content: dict, docno: str | None = None) -
             raise ValueError(f"{josa(formname, '은는')} 현재 사용하지 않는 양식입니다.")
         line = _form_lines(cursor, companyid).get(formcode) or []
         if not line:
-            raise ValueError(f"{formname}의 결재선이 없습니다. 결재·통제 설정에서 결재선을 먼저 지정해 주세요.")
+            raise ValueError(f"{formname}의 결재선이 없습니다. 결재설정에서 결재선을 먼저 지정해 주세요.")
         names = _user_names(cursor, companyid)
         inactive = [names.get(a, {}).get("name", a) for a in line if not names.get(a, {}).get("active")]
         if inactive:
-            raise ValueError(f"결재선의 {josa(', '.join(inactive), '이가')} 사용할 수 없는 계정입니다. 결재·통제 설정에서 결재선을 수정해 주세요.")
+            raise ValueError(f"결재선의 {josa(', '.join(inactive), '이가')} 사용할 수 없는 계정입니다. 결재설정에서 결재선을 수정해 주세요.")
         if formcode == "LEAVE":
             kind = normalized["kind"]
             if kind in PART_DAYS:
@@ -565,7 +640,7 @@ def _lock_doc(cursor, companyid: str, docno: str):
 
 
 def approve(user: dict, docno: str, comment: str = "") -> dict:
-    _require(user, MENU_INBOX, "결재함")   # 권한을 회수한 결재자는 결재할 수 없다 (결재·통제 설정 › 진행 문서에서 '결재 멈춤'으로 보이는 것과 같게)
+    _require(user, MENU_INBOX, "대기결재함")   # 권한을 회수한 결재자는 결재할 수 없다 (결재설정 › 진행 문서에서 '결재 멈춤'으로 보이는 것과 같게)
     companyid, email = user["companyid"], user.get("email")
     with _db.connect() as connection, connection.cursor() as cursor:
         status, step, _writer = _lock_doc(cursor, companyid, docno)
@@ -592,7 +667,7 @@ def approve(user: dict, docno: str, comment: str = "") -> dict:
 
 
 def reject(user: dict, docno: str, comment: str) -> dict:
-    _require(user, MENU_INBOX, "결재함")
+    _require(user, MENU_INBOX, "대기결재함")
     companyid, email = user["companyid"], user.get("email")
     comment = (comment or "").strip()
     if not comment:
@@ -621,7 +696,7 @@ def reject(user: dict, docno: str, comment: str) -> dict:
 
 def withdraw(user: dict, docno: str) -> dict:
     """회수: 아직 아무도(신청자 본인 단계 제외) 결재하지 않았을 때만, 임시저장으로 되돌린다."""
-    _require(user, MENU_MINE, "내 결재현황")
+    _require(user, MENU_MINE, "보낸문서함")
     companyid, email = user["companyid"], user.get("email")
     with _db.connect() as connection, connection.cursor() as cursor:
         status, _step, writer = _lock_doc(cursor, companyid, docno)
@@ -665,7 +740,7 @@ def _decorate(row: dict, names: dict) -> dict:
 def list_docs(user: dict, box: str = "mine", status: str = "", formcode: str = "", q: str = "",
               date_from=None, date_to=None, page: int = 1, page_size: int = 30) -> dict:
     """box: drafts 임시저장함 · mine 신청내역 · todo 결재할 문서(내 차례 + 아직 차례가 오지 않은 대기) · done 내가 결재한 문서."""
-    box_menu = {"drafts": (MENU_DRAFTS, "임시저장함"), "mine": (MENU_MINE, "내 결재현황")}.get(box, (MENU_INBOX, "결재함"))
+    box_menu = {"drafts": (MENU_DRAFTS, "임시저장함"), "mine": (MENU_MINE, "보낸문서함"), "done": (MENU_DONE, "완료결재함")}.get(box, (MENU_INBOX, "대기결재함"))
     _require(user, *box_menu)
     companyid, email = user["companyid"], user.get("email")
     where, params = ["d.companyid = %s"], [companyid]
@@ -745,7 +820,7 @@ def get_doc(user: dict, docno: str) -> dict:
         )
         steps = _rows(cursor)
         is_writer = doc["writer"] == email and any(_has(user, m) for m in (MENU_DOC, MENU_DRAFTS, MENU_MINE))
-        in_line = any(s["approver"] == email for s in steps) and _has(user, MENU_INBOX)
+        in_line = any(s["approver"] == email for s in steps) and (_has(user, MENU_INBOX) or _has(user, MENU_DONE))   # 결재는 대기결재함 권한만 (can_approve)
         if not (is_writer or in_line):
             raise PermissionError("이 문서를 볼 권한이 없습니다.")
         if doc["status"] == "DRAFT" and not is_writer:
@@ -775,7 +850,7 @@ def get_doc(user: dict, docno: str) -> dict:
 def summary(user: dict) -> dict:
     """헤더 알림: 내가 결재할 문서 (최근 8건) + 내 문서의 결과 — 반려(최근 2주, 숫자에 포함) · 최종 승인(최근 7일, 알림만)."""
     companyid, email = user["companyid"], user.get("email")
-    can_inbox, can_mine = _has(user, MENU_INBOX), _has(user, MENU_MINE)   # 결재할 문서 = 결재함, 내 문서 결과 = 내 결재현황
+    can_inbox, can_mine = _has(user, MENU_INBOX), _has(user, MENU_MINE)   # 결재할 문서 = 결재함, 내 문서 결과 = 보낸문서함
     if not (can_inbox or can_mine):
         return {"enabled": False, "todo": 0, "items": [], "my_rejected": 0, "rejected_items": [], "approved_items": []}
     with _db.connect() as connection, connection.cursor() as cursor:
@@ -820,7 +895,7 @@ def notify_stamp(user: dict) -> dict:
 
 
 def forms_for_writer(user: dict) -> dict:
-    """작성 화면: 사용 중인 양식 + 양식별 결재선(이름) + 내 연차 현황. 결재함 · 내 결재현황도 양식 목록(구분 필터)으로 쓴다."""
+    """작성 화면: 사용 중인 양식 + 양식별 결재선(이름) + 내 연차 현황. 결재함 · 보낸문서함도 양식 목록(구분 필터)으로 쓴다."""
     _require_any(user, DOC_MENUS, "전자결재")
     companyid = user["companyid"]
     with _db.connect() as connection, connection.cursor() as cursor:
@@ -843,7 +918,7 @@ def forms_for_writer(user: dict) -> dict:
 
 # ── 결재양식관리 (관리자) ───────────────────────────────────────────
 def admin_settings(user: dict, year: int | None = None) -> dict:
-    """결재·통제 설정(전자결재) · 양식관리 · 휴가설정이 같이 읽는다. 직원별 연차는 휴가설정 권한이 있을 때만 싣는다."""
+    """결재설정(전자결재) · 양식관리 · 휴가설정이 같이 읽는다. 직원별 연차는 휴가설정 권한이 있을 때만 싣는다."""
     _require_any(user, (MENU_FORM, MENU_FORM_MANAGE, MENU_LEAVE_SETTING), "결재 관리")
     companyid = user["companyid"]
     year = year or _today().year
@@ -869,7 +944,7 @@ def admin_settings(user: dict, year: int | None = None) -> dict:
                ORDER BY u.username, u.email""",
             (year, companyid),
         )
-        users = _rows(cursor)   # 결재선 고를 직원 목록 (결재·통제 설정) · 연차 표 (휴가설정)
+        users = _rows(cursor)   # 결재선 고를 직원 목록 (결재설정) · 연차 표 (휴가설정)
         with_leave = _has(user, MENU_LEAVE_SETTING)   # 직원별 연차 · 입사일은 휴가설정 권한이 있을 때만
         for row in users:
             if not with_leave:
@@ -913,9 +988,9 @@ def _clean_times(times: dict) -> dict:
 
 def save_admin(user: dict, forms: list[dict] | None = None, year: int | None = None, leaves: list[dict] | None = None,
                times: dict | None = None) -> dict:
-    # 저장하는 구역별 권한: 양식 사용 · 결재선 = 결재·통제 설정(전자결재), 휴가 시간 · 연차 = 휴가설정
+    # 저장하는 구역별 권한: 양식 사용 · 결재선 = 결재설정(전자결재), 휴가 시간 · 연차 = 휴가설정
     if forms:
-        _require(user, MENU_FORM, "결재·통제 설정(전자결재)")
+        _require(user, MENU_FORM, "결재설정(전자결재)")
     if times is not None or leaves is not None:
         _require(user, MENU_LEAVE_SETTING, "휴가설정")
     if not forms and times is None and leaves is None:
@@ -1110,7 +1185,7 @@ def preview_template(user: dict, template: str) -> dict:
 
 # ── 결재양식관리 · 진행 문서 (멈춘 문서 풀기) ───────────────────────
 def _approver_state(cursor, companyid: str) -> dict:
-    """직원별 결재 가능 여부: 사용 중인 계정 + 결재함 권한 (모스코 MASTER 는 항상)."""
+    """직원별 결재 가능 여부: 사용 중인 계정 + 대기결재함 권한 (모스코 MASTER 는 항상)."""
     cursor.execute(
         """SELECT u.email, u.username, u.team, u.position, UPPER(COALESCE(u.useyn, 'N')) = 'Y' AS active,
                   (u.companyid = '001' AND UPPER(COALESCE(u.authority, '')) = 'MASTER')
@@ -1121,7 +1196,7 @@ def _approver_state(cursor, companyid: str) -> dict:
     )
     out = {}
     for email, name, team, position, active, has_menu in cursor.fetchall():
-        problem = "" if active and has_menu else ("사용 중지 계정" if not active else "결재함 권한 없음")
+        problem = "" if active and has_menu else ("사용 중지 계정" if not active else "대기결재함 권한 없음")
         out[email] = {"name": name or email, "team": team or "", "position": position or "", "problem": problem}
     return out
 
@@ -1134,7 +1209,7 @@ _USABLE_SQL = """UPPER(COALESCE(u.useyn, 'N')) = 'Y' AND ((u.companyid = '001' A
 
 def admin_pending(user: dict, q: str = "", formcode: str = "", date_from=None, date_to=None, page: int = 1, page_size: int = 30) -> dict:
     """결재중인 문서 (결재가 멈춘 문서가 위로) — 조회 조건 · 페이징. 30건만 결재선 · 이름을 붙인다."""
-    _require(user, MENU_FORM, "결재·통제 설정(전자결재)")
+    _require(user, MENU_FORM, "결재설정(전자결재)")
     companyid = user["companyid"]
     where, params = ["d.companyid = %s", "d.status = 'PENDING'"], [companyid]
     if formcode:
@@ -1202,7 +1277,7 @@ def admin_pending(user: dict, q: str = "", formcode: str = "", date_from=None, d
 
 def admin_change_approver(user: dict, docno: str, step: int, approver: str) -> dict:
     """아직 결재하지 않은 단계의 결재자를 바꾼다 (퇴사 · 권한 회수 · 장기 부재). 신청자 본인 · 같은 문서에 이미 남은 결재자는 안 됨."""
-    _require(user, MENU_FORM, "결재·통제 설정(전자결재)")
+    _require(user, MENU_FORM, "결재설정(전자결재)")
     companyid, actor = user["companyid"], user.get("email")
     approver = str(approver or "").strip()
     with _db.connect() as connection, connection.cursor() as cursor:
@@ -1232,6 +1307,11 @@ def admin_change_approver(user: dict, docno: str, step: int, approver: str) -> d
                        (companyid, docno, approver, step))
         if cursor.fetchone():
             raise ValueError(f"{josa(info['name'], '은는')} 이 문서의 다른 단계에 이미 결재자로 있습니다.")
+        # 이미 앞 단계를 승인한 사람을 다른 단계에 넣으면 한 사람이 두 번 승인하게 된다 (승인 통제와 같은 규칙, 12/05)
+        cursor.execute("""SELECT 1 FROM eappr_step01t WHERE companyid = %s AND docno = %s AND status = 'APPROVED'
+                          AND (approver = %s OR updated_by = %s)""", (companyid, docno, approver, approver))
+        if cursor.fetchone():
+            raise ValueError(f"{josa(info['name'], '은는')} 이 문서를 이미 승인해 다른 단계 결재자로 지정할 수 없습니다.")
         cursor.execute(
             """UPDATE eappr_step01t SET approver = %s, updatedat = CURRENT_TIMESTAMP, updated_by = %s
                WHERE companyid = %s AND docno = %s AND step = %s""",
@@ -1244,7 +1324,7 @@ def admin_change_approver(user: dict, docno: str, step: int, approver: str) -> d
 
 def admin_force_reject(user: dict, docno: str, reason: str) -> dict:
     """관리자 반려: 결재를 이어갈 수 없는 문서를 끝낸다. 지금 단계에 '관리자 반려'로 사유를 남기고, 신청자는 다시 작성할 수 있다."""
-    _require(user, MENU_FORM, "결재·통제 설정(전자결재)")
+    _require(user, MENU_FORM, "결재설정(전자결재)")
     companyid, actor = user["companyid"], user.get("email")
     reason = (reason or "").strip()
     if not reason:

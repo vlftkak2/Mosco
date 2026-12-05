@@ -14,6 +14,7 @@ from services.inventory import CurrentStock as current_stock_module
 from services.inventory import stock_cost as stock_cost_module
 from services.control import reservation as reservation_module
 from services.masterdata import PriceUnit as price_unit_module
+from validation_messages import josa
 
 logger = logging.getLogger(__name__)
 
@@ -208,7 +209,7 @@ def list_receipts(
             SELECT p.receiptno, p.receptdate, p.customcode, p.customname, p.manager,
                    p.description,
                    p.subulyn, p.created_at,
-                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = p.created_by LIMIT 1), p.created_by) AS created_by,
+                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = p.created_by ORDER BY (u.companyid = p.companyid) DESC, u.companyid LIMIT 1), p.created_by) AS created_by,
                    d.line_count, d.warehousecode, d.warehousecodename, d.total_qty, d.qtyunit,
                    d.total_weight, d.unit, d.supply_amount, d.vat_amount,
                    (d.supply_amount + d.vat_amount)::numeric(15, 2) AS total_amount,
@@ -264,8 +265,8 @@ def get_receipt(companyid: str, receiptno: str):
                       d.warehousecode, d.warehousecodename, d.materialcode, d.materialname,
                       d.surfacecode, d.surfacename, d.myrtle, h.manager AS manager, d.description,
                       d.created_at, COALESCE(d.updated_at, h.updated_at) AS updated_at,
-                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = d.created_by LIMIT 1), d.created_by) AS created_by,
-                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = COALESCE(d.updated_by, h.updated_by) LIMIT 1),
+                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = d.created_by ORDER BY (u.companyid = d.companyid) DESC, u.companyid LIMIT 1), d.created_by) AS created_by,
+                      COALESCE((SELECT u.username FROM user01t u WHERE u.email = COALESCE(d.updated_by, h.updated_by) ORDER BY (u.companyid = h.companyid) DESC, u.companyid LIMIT 1),
                                COALESCE(d.updated_by, h.updated_by)) AS updated_by
                FROM Inbound02t AS d
                JOIN Inbound01t AS h ON h.companyid = d.companyid AND h.receiptno = d.receiptno
@@ -415,8 +416,9 @@ def _insert_inbound_expenses(cursor, companyid: str, companyname: str, receiptno
             matches = cursor.fetchall()
             if len(matches) != 1:
                 raise ValueError(
-                    f"{index}행 기타비용 구분 '{costname}'"
-                    + ("이(가) 사용 중인 일반코드에 여러 개 있습니다." if matches else "은(는) 사용 중인 일반코드가 아닙니다.")
+                    f"{index}행 기타비용 구분 "
+                    + (josa(f"'{costname}'", "이가") + " 사용 중인 일반코드에 여러 개 있습니다." if matches
+                       else josa(f"'{costname}'", "은는") + " 사용 중인 일반코드가 아닙니다.")
                     + " 목록에서 선택해 주세요."
                 )
             costcode = str(matches[0][0]).strip()
@@ -586,11 +588,11 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                     name_match = find_option(submitted_name)
                     match = code_match or name_match
                     if not match or (code_match and name_match and code_match[0] != name_match[0]):
-                        unit_errors.append(f"{index}행 {label}({submitted_name or submitted_code})을(를) 사용할 수 없습니다. 기초코드 관리에 등록된 사용 중인 항목을 선택해 주세요.")
+                        unit_errors.append(f"{index}행 {label}({submitted_name or submitted_code}){josa(label, '을를')[-1]} 사용할 수 없습니다. 기초코드 관리에 등록된 사용 중인 항목을 선택해 주세요.")
                     else:
                         item[code_field], item[name_field] = match
             if unit_errors:
-                raise ValueError("단위 코드를 확인해 주세요: " + " / ".join(unit_errors[:5]))
+                raise ValueError("기초코드 항목을 확인해 주세요: " + " / ".join(unit_errors[:5]))
 
             cursor.execute(
                 "SELECT itemcode, itemname FROM ItemCode01t WHERE companyid = %s AND UPPER(BTRIM(use_yn)) = 'Y' AND itemcode = ANY(%s)",
@@ -603,11 +605,20 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                 name = item["itemname"].strip()
                 master_name = master_items.get(code)
                 if master_name is None:
-                    item_errors.append(f"{index}행 사용중 상태의 품목코드가 아니거나 미등록({code})")
+                    item_errors.append(f"{index}행 품목코드({code})가 없거나 사용중지 상태입니다")
                 elif master_name != name:
                     item_errors.append(f"{index}행 품목명이 품목코드와 다릅니다({code}: {master_name})")
             if item_errors:
                 raise ValueError("품목코드와 품목명을 확인해 주세요: " + " / ".join(item_errors[:5]))
+            # 계산 기준(길이 · 수량 · 중량)의 값이 비면 0원으로 저장되던 것을 막는다 (공급가를 직접 넣은 줄은 그대로)
+            for index, item in enumerate(items, start=1):
+                if item.get("supplyamt") not in (None, "") and Decimal(str(item["supplyamt"])) != 0:
+                    continue
+                field = price_unit_module.missing_base_field(
+                    price_unit_module.basis_of(price_bases, item["unit"]),
+                    item.get("weight"), item.get("qty"), item.get("length"), item.get("unitprice"))
+                if field:
+                    raise ValueError(price_unit_module.missing_base_message(f"{index}행", field))
 
             created_receipts = []
             for (header_receptdate, customcode, warehousecode), group_items in grouped_items.items():

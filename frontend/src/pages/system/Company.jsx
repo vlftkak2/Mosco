@@ -42,6 +42,8 @@ const PAGE_SIZE_OPTIONS = [15, 20, 50, 100].map((value) => ({ value: String(valu
 const DEFAULT_PAGE_SIZE = 15;
 let postcodeScriptPromise;
 const COMPANY_COLUMNS = [
+  { key: 'company_group', label: '법인 그룹', width: 90 },
+  { key: 'group_head_yn', label: '구분', width: 70 },
   { key: 'companyid', label: '고객사코드', width: 90 },
   { key: 'companyname', label: '고객사명', width: 150 },
   { key: 'plan_code', label: '서비스유형', width: 90 },
@@ -111,6 +113,8 @@ const emptyCompany = () => ({
   license_end: '',
   stock_open_yn: 'N',
   stock_open_date: '',
+  group_head_yn: 'N',  // 그룹 본사 (0035): 그룹마다 하나, 목록에 '본사' 표시
+  company_group: '',   // 법인 그룹: 같은 회사의 사업장(고객사)들을 묶는다 → 계정이 사업장을 전환해 쓴다 (모스코도 가능 · 단 모스코는 본사로만)
   license_unit_price: 0,
   ai_monthly_limit: null,   // AI 월 호출 한도 (비우면 제한 없음)
   ai_used_month: 0,
@@ -139,6 +143,8 @@ const normalizeCompany = (row = {}) => ({
   license_end: String(row.license_end ?? '').slice(0, 10),
   stock_open_yn: row.stock_open_yn === 'Y' ? 'Y' : 'N',
   stock_open_date: String(row.stock_open_date ?? '').slice(0, 10),
+  company_group: String(row.company_group ?? ''),
+  group_head_yn: row.group_head_yn === 'Y' ? 'Y' : 'N',
   active_users: Number(row.active_users || 0),
   total_users: Number(row.total_users || 0),
 });
@@ -365,6 +371,8 @@ export default function Company() {
         license_end: draft.license_end || null,
         stock_open_yn: draft.stock_open_yn === 'Y' ? 'Y' : 'N',
         stock_open_date: draft.stock_open_yn === 'Y' ? (draft.stock_open_date || null) : null,
+        company_group: String(draft.company_group ?? '').trim().toUpperCase(),
+        group_head_yn: String(draft.company_group ?? '').trim() && draft.group_head_yn === 'Y' ? 'Y' : 'N',
         license_unit_price: Number(draft.license_unit_price || 0),
         ai_monthly_limit: draft.ai_monthly_limit === null || draft.ai_monthly_limit === '' ? null : Number(draft.ai_monthly_limit),
       };
@@ -501,18 +509,20 @@ export default function Company() {
               </colgroup>
               <Table.Thead>
                 <Table.Tr>
-                  {COMPANY_COLUMNS.map((column) => <Table.Th key={column.key} className={pickerClasses.resizableHead}>{column.label}<ColumnResizeHandle column={column} columns={companyCols} /></Table.Th>)}
+                  {COMPANY_COLUMNS.map((column) => <Table.Th key={column.key} className={pickerClasses.resizableHead} style={['company_status', 'group_head_yn', 'plan_code'].includes(column.key) ? { textAlign: 'center' } : undefined}>{column.label}<ColumnResizeHandle column={column} columns={companyCols} /></Table.Th>)}
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>
                 {companies.length ? companies.map((company) => (
                   <Table.Tr key={company.companyid} className={`${classes.clickableRow} ${selectedId === company.companyid ? classes.selectedRow : ''}`} onClick={() => handleSelect(company)}>
+                    <Table.Td className={classes.codeCell} title={company.company_group || ''}>{company.company_group || '-'}</Table.Td>
+                    <Table.Td style={{ textAlign: 'center' }}>{company.company_group ? (company.group_head_yn === 'Y' ? '본사' : '사업장') : '-'}</Table.Td>
                     <Table.Td className={classes.codeCell} title={company.companyid}>{company.companyid}</Table.Td>
                     <Table.Td title={company.companyname}>{company.companyname}</Table.Td>
-                    <Table.Td>
+                    <Table.Td style={{ textAlign: 'center' }}>
                       <Badge size="sm" variant="light" radius="sm" color={PLAN_COLOR[company.plan_code] || 'gray'}>{PLAN_LABEL[company.plan_code] || company.plan_code}</Badge>
                     </Table.Td>
-                    <Table.Td><Badge size="sm" variant="light" color={company.company_status === 'ACTIVE' ? 'teal' : company.company_status === 'SUSPENDED' ? 'orange' : 'gray'}>{STATUS_LABEL[company.company_status] || company.company_status}</Badge></Table.Td>
+                    <Table.Td style={{ textAlign: 'center' }}><Badge size="sm" variant="light" color={company.company_status === 'ACTIVE' ? 'teal' : company.company_status === 'SUSPENDED' ? 'orange' : 'gray'}>{STATUS_LABEL[company.company_status] || company.company_status}</Badge></Table.Td>
                     <Table.Td>{Number(company.licensed_seats || 0).toLocaleString('ko-KR')}</Table.Td>
                     <Table.Td className={classes.numCell}>{company.license_fee ? Number(company.license_fee).toLocaleString('ko-KR') : '-'}</Table.Td>
                     <Table.Td className={classes.numCell} title="이번 달 AI 호출 / 월 한도">
@@ -619,6 +629,17 @@ export default function Company() {
                   <ErpDateInput label="공개 동의일" value={draft.stock_open_date} disabled={draft.stock_open_yn !== 'Y'}
                     onChange={(event) => updateDraft('stock_open_date', event.currentTarget.value)} />
                   </>}
+                  {/* 법인 그룹: 같은 회사의 사업장(고객사)들을 묶는다 → 계정관리에서 계정마다 들어갈 사업장을 체크. 모스코(001)는 본사로만 */}
+                  <TextInput label="법인 그룹" placeholder="없음" maxLength={20} value={draft.company_group}
+                    onChange={(event) => {
+                      const group = event.currentTarget.value.toUpperCase().replace(/[^A-Z0-9ㄱ-ㅎㅏ-ㅣ가-힣_-]/g, '');   // 한글 입력 중 낱자(ㄱ, ㅏ)는 남겨 둠
+                      updateDraft('company_group', group);
+                      if (!group) updateDraft('group_head_yn', 'N');
+                    }} />
+                  {/* 그룹 본사(루트): 그룹마다 하나. 목록 법인 그룹 칸에 '본사' 표시 */}
+                  <Select label="그룹 본사" data={[{ value: 'Y', label: '본사' }, { value: 'N', label: '사업장' }]}
+                    value={draft.company_group ? draft.group_head_yn : 'N'} disabled={!draft.company_group}
+                    onChange={(value) => updateDraft('group_head_yn', value === 'Y' ? 'Y' : 'N')} allowDeselect={false} />
                   <div className={classes.usage}>
                     <span className={classes.usageLabel}>계정 사용률</span>
                     <Progress className={classes.usageBar} value={usagePercent} size="sm" radius="xl" color={usagePercent >= 100 ? 'red' : usagePercent >= 80 ? 'orange' : 'teal'} />

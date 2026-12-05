@@ -1,4 +1,4 @@
-// 내 급여현황 (메뉴: PAYROLL_MY) — 로그인한 직원 본인의 급여만 본다. 마감된 달만 보인다.
+// 나의 급여 (메뉴: PAYROLL_MY) — 로그인한 직원 본인의 급여만 본다. 마감된 달만 보인다.
 // 위: 연도 고르기 + 연봉(환산) · 연간 누적 / 가운데: 월별 추이 차트 | 고른 달 명세서(인쇄) / 아래: 월별 상세 내역 표(칼럼 너비 조절)
 // 차트 막대나 표 줄을 누르면 그달 명세서가 열린다.
 // 서버: backend/services/payroll/Payroll.py (my_slips — 회사 + 본인 이메일로만 조회)
@@ -39,7 +39,7 @@ export default function MyPayroll() {
     } catch (error) {
       if (my === seq.current) {
         setItems([]);
-        notifications.show({ title: '내 급여현황 조회 실패', message: apiErrorMessage(error, '급여를 불러오지 못했습니다.'), color: 'red' });
+        notifications.show({ title: '나의 급여 조회 실패', message: apiErrorMessage(error, '급여를 불러오지 못했습니다.'), color: 'red' });
       }
     }
   }, []);
@@ -88,7 +88,7 @@ export default function MyPayroll() {
     <Box component="nav" className={classes.breadcrumb}>
       <Text component="span" className={classes.breadcrumbParent}>인사</Text>
       <Text component="span" className={classes.breadcrumbChevron}>›</Text>
-      <Text component="span" className={classes.breadcrumbCurrent}>내 급여현황</Text>
+      <Text component="span" className={classes.breadcrumbCurrent}>나의 급여</Text>
     </Box>
 
     {!items ? <div className={pc.placeholder}><Loader size="sm" color="red" /></div>

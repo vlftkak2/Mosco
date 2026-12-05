@@ -75,6 +75,13 @@ const focusNext = (event) => {
   fields[fields.indexOf(event.currentTarget) + 1]?.focus();
 };
 
+// 오류 문구 앞 직원 표시: 이름(사원번호 …) — 동명이인 구분 (서버 일괄저장 오류와 같은 형식)
+const staffLabel = (item) => {
+  const name = String(item?.username || '').trim();
+  const empno = String(item?.empno || '').trim();
+  return name && empno ? `${name}(사원번호 ${empno})` : name || (empno ? `사원번호 ${empno}` : '직원');
+};
+
 // 금액 칸: 쉼표 표시, 숫자만 (signed 면 음수 허용)
 function MoneyInput({ value, onChange, signed = false, disabled, label, onKeyDown = focusNext, ...rest }) {
   const text = value === '' || value === '-' ? value : won(value);
@@ -184,7 +191,7 @@ export default function PayrollEntry() {
           gridPending.current.delete(email);
           setGridEdits((now) => (now[email] ? { ...now, [email]: { ...now[email], ...Object.fromEntries(DED_ITEMS.map((d) => [d.key, result[d.key]])) } } : now));
         } catch (error) {
-          notifications.show({ title: '공제 계산 실패', message: apiErrorMessage(error, '공제를 계산하지 못했습니다.'), color: 'red' });
+          notifications.show({ title: '공제 계산 실패', message: `${staffLabel(item)} 급여: ${apiErrorMessage(error, '공제를 계산하지 못했습니다.')}`, color: 'red' });
         }
       }, 300);
       return { ...cur, [email]: row };
@@ -202,7 +209,14 @@ export default function PayrollEntry() {
       const pending = rows.filter((row) => gridPending.current.has(row.useremail));
       pending.forEach((row) => { window.clearTimeout(gridTimers.current[row.useremail]); gridPending.current.delete(row.useremail); });
       await Promise.all(pending.map(async (row) => {
-        const { data: calc } = await axios.post('/api/payroll/calc', { payym, slip: row.slip }, authConfig());
+        let calc;
+        try {
+          ({ data: calc } = await axios.post('/api/payroll/calc', { payym, slip: row.slip }, authConfig()));
+        } catch (error) {
+          // 어느 직원 금액이 틀렸는지 알 수 있게 (서버 일괄저장 오류와 같은 '이름(사원번호 …) 급여:' 형식)
+          if (!error?.response) throw error;
+          throw new Error(`${staffLabel(items.find((item) => item.useremail === row.useremail))} 급여: ${apiErrorMessage(error, '공제를 계산하지 못했습니다.')}`);
+        }
         row.slip = { ...row.slip, ...Object.fromEntries(DED_ITEMS.map((d) => [d.key, calc[d.key]])) };
       }));
       const { data: result } = await axios.put('/api/payroll/slips/bulk', { payym, paydate, rows }, authConfig());
@@ -212,7 +226,7 @@ export default function PayrollEntry() {
     } catch (error) {
       notifications.show({ title: '일괄 저장 실패', message: apiErrorMessage(error, '급여를 저장하지 못했습니다.'), color: 'red' });
     } finally { setSaving(false); }
-  }, [gridEdits, load, paydate, payym, selected]);
+  }, [gridEdits, items, load, paydate, payym, selected]);
 
   const changeYm = (value) => {
     if (!value) return;
@@ -362,17 +376,17 @@ export default function PayrollEntry() {
   const toggleClose = () => {
     const close = !closed;
     if (close) {
-      const message = [dirty ? '저장하지 않은 내용은 버려집니다.' : '', todoCount ? `지급액이 없는 직원이 ${todoCount}명 있습니다.` : '', '마감하면 직원이 내 급여현황에서 명세서를 봅니다.'].filter(Boolean).join(' ');
+      const message = [dirty ? '저장하지 않은 내용은 버려집니다.' : '', todoCount ? `지급액이 없는 직원이 ${todoCount}명 있습니다.` : '', '마감하면 직원이 나의 급여에서 명세서를 봅니다.'].filter(Boolean).join(' ');
       setAsk({ title: `${ymLabel(payym)} 급여를 마감할까요?`, target: `${items.length}명 · 실지급액 ${won(totals.net)}원`, message, confirmLabel: '마감', action: () => { void runToggleClose(true); } });
       return;
     }
-    setAsk({ title: '급여 마감을 취소할까요?', target: ymLabel(payym), message: '마감을 취소하면 직원 화면의 [내 급여현황]에서 이 달 급여가 보이지 않습니다.', confirmLabel: '마감 취소', action: () => { void runToggleClose(false); } });
+    setAsk({ title: '급여 마감을 취소할까요?', target: ymLabel(payym), message: '마감을 취소하면 직원 화면의 [나의 급여]에서 이 달 급여가 보이지 않습니다.', confirmLabel: '마감 취소', action: () => { void runToggleClose(false); } });
   };
   const runToggleClose = async (close) => {
     setBusy(true);
     try {
       await axios.post('/api/payroll/close', { payym, close }, authConfig());
-      notifications.show({ title: close ? '마감 완료' : '마감 취소', message: close ? `${ymLabel(payym)} 급여를 마감했습니다. 직원이 내 급여현황에서 볼 수 있습니다.` : `${ymLabel(payym)} 급여를 다시 고칠 수 있습니다.`, color: 'teal' });
+      notifications.show({ title: close ? '마감 완료' : '마감 취소', message: close ? `${ymLabel(payym)} 급여를 마감했습니다. 직원이 나의 급여에서 볼 수 있습니다.` : `${ymLabel(payym)} 급여를 다시 고칠 수 있습니다.`, color: 'teal' });
       setDirty(false);
       await load(payym, selected);
     } catch (error) {

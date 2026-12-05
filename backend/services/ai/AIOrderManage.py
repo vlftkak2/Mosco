@@ -204,9 +204,9 @@ def list_orders(companyid, start_date=None, end_date=None, buyer=None, orderid=N
         cur.execute(f"""
             SELECT h.orderid, h.buyer, h.recipient, h.orderdate, h.duedate, h.deliverylocation, (h.analysis_request_id IS NULL) AS manual,
                    h.username, h.useremail, h.created_at, h.updated_at,
-                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = COALESCE(h.created_by, h.useremail) LIMIT 1),
+                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = COALESCE(h.created_by, h.useremail) ORDER BY (u.companyid = h.companyid) DESC, u.companyid LIMIT 1),
                             COALESCE(h.created_by, h.useremail)) AS created_by,
-                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = h.updated_by LIMIT 1), h.updated_by) AS updated_by,
+                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = h.updated_by ORDER BY (u.companyid = h.companyid) DESC, u.companyid LIMIT 1), h.updated_by) AS updated_by,
                    (SELECT COUNT(*) FROM aiorder02t d WHERE d.companyid=h.companyid AND d.orderid=h.orderid) AS item_count,
                    (SELECT COALESCE(SUM(d.weight_kg), 0) FROM aiorder02t d
                     WHERE d.companyid=h.companyid AND d.orderid=h.orderid) AS total_weight,
@@ -225,16 +225,17 @@ def get_order(companyid, orderid):
         if not header:
             return None
         header = dict(header)
-        cur.execute("""SELECT COALESCE((SELECT username FROM user01t WHERE email = %(c)s LIMIT 1), %(c)s) AS created_by_name,
-                              COALESCE((SELECT username FROM user01t WHERE email = %(u)s LIMIT 1), %(u)s) AS updated_by_name""",
-                    {"c": header.get("created_by") or header.get("useremail"), "u": header.get("updated_by")})
+        # 같은 이메일 계정이 여러 법인에 있을 수 있어(0030) 이 법인 계정 이름을 먼저
+        cur.execute("""SELECT COALESCE((SELECT username FROM user01t WHERE email = %(c)s ORDER BY (companyid = %(cid)s) DESC, companyid LIMIT 1), %(c)s) AS created_by_name,
+                              COALESCE((SELECT username FROM user01t WHERE email = %(u)s ORDER BY (companyid = %(cid)s) DESC, companyid LIMIT 1), %(u)s) AS updated_by_name""",
+                    {"c": header.get("created_by") or header.get("useremail"), "u": header.get("updated_by"), "cid": companyid})
         header.update(cur.fetchone())
         cur.execute(f"""
             SELECT lineno, itemname, steelgrade, surface, size, thickness, width, length,
                    quantity, quantity_unit, weight_kg, notes, quantity_raw, weight_raw,
                    optimize_status, sortno, created_at, updated_at,
-                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = aiorder02t.created_by LIMIT 1), aiorder02t.created_by) AS created_by,
-                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = aiorder02t.updated_by LIMIT 1), aiorder02t.updated_by) AS updated_by
+                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = aiorder02t.created_by ORDER BY (u.companyid = aiorder02t.companyid) DESC, u.companyid LIMIT 1), aiorder02t.created_by) AS created_by,
+                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = aiorder02t.updated_by ORDER BY (u.companyid = aiorder02t.companyid) DESC, u.companyid LIMIT 1), aiorder02t.updated_by) AS updated_by
             FROM aiorder02t WHERE companyid=%s AND orderid=%s ORDER BY {LINE_ORDER_SQL}
         """, (companyid, orderid))
         items = [as_dict(row) for row in cur.fetchall()]

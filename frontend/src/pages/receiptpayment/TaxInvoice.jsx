@@ -20,6 +20,7 @@ import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import userClasses from '../../styles/pages/User.module.css';
 import pc from '../../styles/pages/Payroll.module.css';
 import ti from '../../styles/pages/TaxInvoice.module.css';
+import { withJosa } from '../../utils/josa';
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } });
 const won = (value) => Number(value || 0).toLocaleString('ko-KR');
@@ -241,7 +242,7 @@ export default function TaxInvoice() {
   const ready = Boolean(setup?.configured && !setup?.missing?.length && setup?.issuer?.cert_ok);
   const problems = [
     !setup?.configured && '세금계산서 연동 키가 서버에 설정되지 않았습니다 (관리자 문의).',
-    setup?.missing?.length > 0 && `사업장관리에서 ${setup.missing.join(' · ')}을(를) 입력해 주세요.`,
+    setup?.missing?.length > 0 && `사업장관리에서 ${withJosa(setup.missing.join(' · '), '을/를')} 입력해 주세요.`,
     setup?.configured && !setup?.missing?.length && !setup?.issuer?.cert_ok && '위의 [인증서 등록]으로 공동인증서를 먼저 등록해 주세요.',
     setup && !isEmail(setup.manageremail) && '공급자 담당자 이메일을 정해 주세요 (공급자 › 담당자 이메일 › 변경).',
     groups.some((g) => !isEmail(g.email)) && '받는 이메일이 없는 거래처가 있습니다.',
@@ -390,7 +391,7 @@ export default function TaxInvoice() {
                       : !emailOf(row) ? <span className={ti.waiting}>이메일 입력 필요</span> : <span className={pc.stateDone}>발행 가능</span>,
                 };
                 const titles = { customer: row.customname, item: row.itemtext, email: emailOf(row),
-                  state: why ? `거래처관리에서 ${row.missing.join(' · ')}을(를) 입력해 주세요` : row.invoiceno || '' };
+                  state: why ? `거래처관리에서 ${withJosa(row.missing.join(' · '), '을/를')} 입력해 주세요` : row.invoiceno || '' };
                 return <tr key={row.receiptno} className={`${on ? pc.selected : ''} ${row.invoiceno ? ti.done : ''}`} onClick={() => { if (!row.invoiceno && !why) toggle(row); }}>
                   {TARGET_COLUMNS.map((c, i) => bodyCell(TARGET_COLUMNS, targetCols, i, content[c.key], {
                     title: titles[c.key], className: c.key === 'box' ? ti.boxCell : '', onClick: c.key === 'box' ? (e) => e.stopPropagation() : undefined,

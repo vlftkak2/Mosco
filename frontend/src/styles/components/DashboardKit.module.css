@@ -88,6 +88,13 @@
 .breakdownTotal { margin-top: 3px; padding-top: 6px; border-top: 1px solid var(--dk-ln-e1e7ef, #e1e7ef); }
 .breakdownTotal .breakdownLabel, .breakdownTotal .breakdownValue { color: var(--dk-tx-1f2a3a, #1f2a3a); font-weight: 700; }
 .breakdownStrong .breakdownValue { color: var(--kpi-color); font-size: 13px; }
+.breakdownBasis { margin-left: 6px; color: var(--dk-tx-9aa5b4, #9aa5b4); font-size: 11px; font-weight: 500; }
+/* 계산 아래 참고 숫자: 카드 아래 칸(kpiStats)과 같은 2칸 배치 */
+.breakdownFacts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--dk-ln-e1e7ef, #e1e7ef); }
+.breakdownFact { display: flex; min-width: 0; flex-direction: column; gap: 1px; }
+.breakdownFact span { overflow: hidden; color: var(--dk-tx-8b95a3, #8b95a3); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.breakdownFact b { overflow: hidden; color: var(--dk-tx-2b3a50, #2b3a50); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.breakdownFact b.warnCard { color: var(--kpi-color); }
 .breakdownNote { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--dk-ln-e1e7ef, #e1e7ef); color: var(--dk-tx-8a94a3, #8a94a3); font-size: 11px; line-height: 1.4; }
 
 /* ── 조회 줄: 시작일 – 종료일 | 거래처 | 조회 (꾸밈 아이콘 없이, 32px · 각진 칸 · 빨간 조회 버튼) ── */

@@ -5,6 +5,7 @@ from psycopg2.extras import execute_values
 import db as _shared_db
 from services.masterdata import CodeUsage as code_usage_module
 from services.masterdata import PriceUnit as price_unit_module
+from validation_messages import josa
 
 
 logger = logging.getLogger(__name__)
@@ -72,8 +73,8 @@ def list_groups(companyid: str) -> list[dict]:
                 SELECT cm.groupcode, cm.groupname, cm.code, cm.code_name,
                        cm.property1, cm.property2, cm.property3, cm.property4,
                        cm.sort_order, cm.use_yn, cm.description,
-                       COALESCE((SELECT u.username FROM user01t u WHERE u.email = cm.created_by LIMIT 1), cm.created_by),
-                       COALESCE((SELECT u.username FROM user01t u WHERE u.email = cm.updated_by LIMIT 1), cm.updated_by)
+                       COALESCE((SELECT u.username FROM user01t u WHERE u.email = cm.created_by ORDER BY (u.companyid = cm.companyid) DESC, u.companyid LIMIT 1), cm.created_by),
+                       COALESCE((SELECT u.username FROM user01t u WHERE u.email = cm.updated_by ORDER BY (u.companyid = cm.companyid) DESC, u.companyid LIMIT 1), cm.updated_by)
                 FROM CodeMaster01t cm
                 WHERE cm.companyid = %s AND cm.groupcode = ANY(%s)
                 ORDER BY cm.groupcode, cm.sort_order, cm.code
@@ -326,6 +327,44 @@ def _check_price_basis(cursor, companyid: str, items: list[dict]) -> list[dict]:
     return result
 
 
+def _price_unit_name_conflicts(cursor, companyid: str) -> dict:
+    """단가단위 전체(사용중지 포함)에서 이름이 겹치거나 이름이 다른 코드와 같은 경우 → {(코드, 코드): 안내 문구}.
+    대소문자 · 앞뒤 공백은 구분하지 않는다 (Kg / kg / ' Kg ' 은 같은 이름)."""
+    cursor.execute(
+        """SELECT BTRIM(code), BTRIM(COALESCE(code_name, '')) FROM CodeMaster01t
+           WHERE companyid = %s AND groupcode = 'PRICE_UNIT' ORDER BY code""",
+        (companyid,),
+    )
+    rows = cursor.fetchall()
+    seen_names: dict[str, str] = {}
+    codes = {code.upper(): code for code, _name in rows}
+    conflicts: dict = {}
+    for code, name in rows:
+        key = name.upper()
+        if not key:
+            continue
+        if key in seen_names:
+            conflicts.setdefault(("NAME", seen_names[key], code),
+                                 f"단가단위 '{name}' 이름이 겹칩니다 (코드 {seen_names[key]} · {code}). 다른 이름을 써 주세요.")
+        else:
+            seen_names[key] = code
+        other = codes.get(key)
+        if other is not None and other != code:
+            conflicts.setdefault(("CODE", other, code),
+                                 f"단가단위 '{name}' 이름이 다른 단가단위의 코드({other})와 같습니다. 다른 이름을 써 주세요.")
+    return conflicts
+
+
+def _ensure_price_unit_names_unique(cursor, companyid: str, before: dict | None = None) -> None:
+    """저장 뒤 단가단위 이름이 겹치면 막는다 (12/05 결정).
+    매출상세는 단가단위를 이름으로 저장해, 같은 이름이 둘이면 어느 계산 기준인지 알 수 없어 금액이 틀어졌다.
+    before = 저장 전에 이미 있던 겹침 → 그것 때문에 그룹 저장(순서 변경 · 추가 · 사용중지)이 영영 막히지 않게
+    이번 저장으로 새로 생긴 겹침만 막는다 (12/05 검토 ②)."""
+    for key, message in _price_unit_name_conflicts(cursor, companyid).items():
+        if key not in (before or {}):
+            raise CodeMasterConflictError(message)
+
+
 def save_group(companyid: str, companyname: str, groupcode: str, items: list[dict], actor: str | None = None) -> bool:
     groupname = GROUP_NAMES.get(groupcode)
     if groupname is None:
@@ -351,7 +390,7 @@ def save_group(companyid: str, companyname: str, groupcode: str, items: list[dic
                 code = item["code"]
                 if item.get("is_new"):
                     if code in existing_codes:
-                        raise CodeMasterConflictError(f"코드 {code}은(는) 이미 등록되어 있습니다. 다시 조회해 주세요.")
+                        raise CodeMasterConflictError(f"코드 {josa(code, '은는')} 이미 등록되어 있습니다. 다시 조회해 주세요.")
                     properties = [None, None, None, None]
                     properties[_group_property_index(groupcode) - 1] = item.get("property") or None
                     insert_rows.append(
@@ -363,7 +402,7 @@ def save_group(companyid: str, companyname: str, groupcode: str, items: list[dic
                     continue
 
                 if code not in existing_codes:
-                    raise CodeMasterConflictError(f"코드 {code}이(가) 변경되었거나 삭제되었습니다. 다시 조회해 주세요.")
+                    raise CodeMasterConflictError(f"코드 {josa(code, '이가')} 변경되었거나 삭제되었습니다. 다시 조회해 주세요.")
                 update_rows.pop(code, None)
                 update_rows[code] = (
                     code, item["codename"], item.get("property") or None, item["sortorder"],
@@ -385,8 +424,9 @@ def save_group(companyid: str, companyname: str, groupcode: str, items: list[dic
                 rename_error = code_usage_module.common_code_rename_error(cursor, companyid, groupcode, renames)
                 if rename_error:
                     raise CodeMasterConflictError(rename_error)
+            names_before = _price_unit_name_conflicts(cursor, companyid) if groupcode == "PRICE_UNIT" else {}
             _insert_codes(cursor, insert_rows,
-                          lambda row: f"코드 {row[4]}은(는) 이미 등록되어 있습니다. 다시 조회해 주세요.")
+                          lambda row: f"코드 {josa(row[4], '은는')} 이미 등록되어 있습니다. 다시 조회해 주세요.")
             if update_rows:
                 rows = list(update_rows.values())
                 cursor.execute(
@@ -401,6 +441,8 @@ def save_group(companyid: str, companyname: str, groupcode: str, items: list[dic
                     """,
                     (actor or None, *([row[i] for row in rows] for i in range(6)), companyid, groupcode),
                 )
+            if groupcode == "PRICE_UNIT":
+                _ensure_price_unit_names_unique(cursor, companyid, names_before)
         return True
     except CodeMasterConflictError:
         raise
@@ -505,7 +547,10 @@ def save_bulk_items(companyid: str, companyname: str, items: list[dict], actor: 
                     *properties, item["sortorder"], ACTIVE_VALUE if item.get("use", True) else INACTIVE_VALUE,
                     item.get("description") or None, actor or None,
                 ))
+            names_before = _price_unit_name_conflicts(cursor, companyid) if "PRICE_UNIT" in groupcodes else {}
             _insert_codes(cursor, insert_rows, lambda row: f"이미 등록된 코드입니다: {row[2]} / {row[4]}")
+            if "PRICE_UNIT" in groupcodes:
+                _ensure_price_unit_names_unique(cursor, companyid, names_before)
         return len(items)
     except CodeMasterConflictError:
         raise

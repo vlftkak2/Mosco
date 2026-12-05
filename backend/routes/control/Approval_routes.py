@@ -7,7 +7,7 @@ import security as security_module
 from services.control import Approval as approval_module
 
 
-# 승인 통제: 통제 설정(결재 › 결재·통제 설정 › 결재 · 통제 › 승인 통제) · 요청 목록 · 승인 · 반려 · 취소 (화면은 결재함 › 통제 승인, 내 결재현황 › 통제 요청).
+# 승인 통제: 통제 설정(결재 › 결재설정 › 결재 · 통제 › 승인 통제) · 요청 목록 · 승인 · 반려 · 취소 (화면은 결재함 › 통제 승인, 보낸문서함 › 통제 요청).
 router = APIRouter(prefix="/api/control", tags=["control"])
 
 
@@ -106,7 +106,7 @@ def cancel_request(requestno: str, user: dict = Depends(security_module.get_curr
     return _call(approval_module.cancel, user, requestno)
 
 
-# 관리자(통제관리 권한): 결재·통제 설정 › 진행 문서 › [통제 승인] — 대기 중인 요청 (결재가 멈춘 요청이 위로)
+# 관리자(통제관리 권한): 결재설정 › 진행 문서 › [통제 승인] — 대기 중인 요청 (결재가 멈춘 요청이 위로)
 @router.get("/admin/pending")
 def admin_pending(
     q: str = Query(default="", max_length=100),

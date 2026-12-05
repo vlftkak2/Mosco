@@ -1,4 +1,4 @@
-"""승인 통제 (설정: 결재 › 결재·통제 설정 › 결재 · 통제 › 승인 통제 · 결재: 결재함 › 통제 승인).
+"""승인 통제 (설정: 결재 › 결재설정 › 결재 · 통제 › 승인 통제 · 결재: 결재함 › 통제 승인).
 
 담당자가 거래처 · 매입 · 매출 · 수금/지급을 등록 · 수정 · 삭제할 때, 그 대상 · 동작이 통제로 켜져 있고 금액 기준을 넘으면
 바로 저장하지 않고 승인요청(approval_request01t)으로 보관한다. 승인자가 승인하면 보관한 입력 내용을
@@ -38,6 +38,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
 import db as _db
+import idempotency
 from services.closing import MonthClose as month_close_module
 from services.control import reservation as reservation_module
 from services.masterdata import PriceUnit as price_unit_module
@@ -63,7 +64,7 @@ TARGET_LABEL = {"CUSTOMER": "거래처", "INBOUND": "매입", "OUTBOUND": "매�
 ACTION_LABEL = {"CREATE": "등록", "UPDATE": "수정", "DELETE": "삭제"}
 # 수정 중에서도 무엇을 바꾸는지 (목록 구분 칸: 매출 단가 수정 · 매입 담당자 수정)
 OP_LABEL = {"manager": "담당자 수정", "sales_fields": "단가 수정"}
-# 상태 이름은 결재함 · 내 결재현황 · 전자결재와 같게 (요청 취소 = 회수)
+# 상태 이름은 결재함 · 보낸문서함 · 전자결재와 같게 (요청 취소 = 회수)
 STATUS_LABEL = {"PENDING": "진행중", "PROCESSING": "진행중", "APPROVED": "완료", "REJECTED": "반려", "CANCELED": "회수"}
 ZERO = Decimal("0")
 
@@ -98,7 +99,7 @@ def can_manage(user: dict) -> bool:
 
 def _require_manager(user: dict, what: str = "이 작업"):
     if not can_manage(user):
-        raise PermissionError(f"{josa(what, '은는')} 결재·통제 설정(승인 통제) 권한이 있는 직원만 할 수 있습니다.")
+        raise PermissionError(f"{josa(what, '은는')} 결재설정(승인 통제) 권한이 있는 직원만 할 수 있습니다.")
 
 
 MAX_STEPS = 10
@@ -144,7 +145,7 @@ def _request_steps(cursor, companyid: str, target: str, reasons: list, requester
         cursor.execute("SELECT email, username FROM user01t WHERE companyid = %s AND email = ANY(%s)", (companyid, inactive))
         names = dict(cursor.fetchall())
         raise ValueError(f"{TARGET_LABEL.get(target, target)} 결재선의 {josa(', '.join(names.get(e) or e for e in inactive), '이가')} 사용할 수 없는 계정입니다. "
-                         "결재·통제 설정에서 결재선을 수정해 주세요.")
+                         "결재설정에서 결재선을 수정해 주세요.")
     line = [email for email in line if email != requester]
     if not line:
         return None
@@ -286,7 +287,7 @@ def _policy(cursor, companyid: str, target: str, action: str):
     return (bool(row and row[0]), _num(row[1]) if row and row[1] else ZERO)
 
 
-REQUEST_PREFIX = "CA"   # 통제 승인 (전자결재 문서는 EA) — 결재함 · 내 결재현황에서 같은 모양: 종류-년도-일련번호
+REQUEST_PREFIX = "CA"   # 통제 승인 (전자결재 문서는 EA) — 결재함 · 보낸문서함에서 같은 모양: 종류-년도-일련번호
 
 
 def _next_requestno(cursor, companyid: str) -> str:
@@ -368,8 +369,20 @@ def _line_vat(supply: Decimal) -> Decimal:
     return (supply * Decimal("0.10")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def _price_changes(item: dict) -> dict:
+    """단가 수정 요청의 줄별 (새 단가, 직접 입력한 공급가 또는 None)."""
+    result = {}
+    for p in item.get("prices") or []:
+        if p.get("lineno") is None:
+            continue
+        supply = p.get("supplyamt")
+        supply = _num(supply) if supply not in (None, "") and _num(supply) != 0 else None
+        result[int(p.get("lineno"))] = (p.get("unitprice"), supply)
+    return result
+
+
 def _sales_credit_amount(cursor, companyid: str, receiptno: str, price_changes: dict | None = None, with_vat: bool = False) -> Decimal:
-    """저장된 매출전표 금액 (물품 + 매출처 부담 기타비용). price_changes={순번: 새 단가} 면 바뀐 단가로 다시 계산.
+    """저장된 매출전표 금액 (물품 + 매출처 부담 기타비용). price_changes={순번: (새 단가, 직접 공급가|None)} 면 바뀐 값으로 다시 계산.
     with_vat=True: 부가세 포함 (여신 통제), False: 공급가 (요청 상세의 '금액 합계')."""
     from services.outbound import OutboundRegister as outbound_module   # 순환 참조 방지
 
@@ -381,7 +394,10 @@ def _sales_credit_amount(cursor, companyid: str, receiptno: str, price_changes: 
     bases = price_unit_module.load(cursor, companyid) if price_changes else {}
     goods = ZERO
     for lineno, qty, weight, length, unit, old_price, supply, vat in lines:
-        new_price = (price_changes or {}).get(int(lineno))
+        new_price, entered = (price_changes or {}).get(int(lineno), (None, None))
+        if entered is not None:   # 공급가 직접 입력 (매출등록 · 매입등록과 같은 규칙)
+            goods += entered + (_line_vat(entered) if with_vat else ZERO)
+            continue
         if new_price is None or (old_price is not None and _num(old_price) == _num(new_price)):
             goods += _num(supply) + (_num(vat) if with_vat else ZERO)
             continue
@@ -510,8 +526,7 @@ def _credit_check(cursor, companyid: str, op: str, data: dict, ref_no: str | Non
             (_num(exp.get("supplyamt")) + _num(exp.get("vat")) for exp in item.get("expenses") or []
              if str(exp.get("purchaseyn") or "N").strip().upper() != "Y"), ZERO)
     else:   # 단가 수정
-        prices = {int(p.get("lineno")): p.get("unitprice") for p in (item.get("prices") or []) if p.get("lineno") is not None}
-        this = _sales_credit_amount(cursor, companyid, ref_no, prices, with_vat=True)
+        this = _sales_credit_amount(cursor, companyid, ref_no, _price_changes(item), with_vat=True)
     old = _sales_credit_amount(cursor, companyid, existing, with_vat=True) if existing else ZERO
     balance = ledger_module.receivable_balance(cursor, companyid, code, exclude_docno=existing, with_vat=True)
     pending = _pending_credit(cursor, companyid, code)
@@ -788,17 +803,20 @@ def _compute_changes(cursor, companyid: str, target: str, op: str, action: str, 
         if op == "sales_fields":
             if item.get("destination") is not None and not _same(row[1], item.get("destination")):
                 changes.append(_change("착지", row[1], item.get("destination")))
-            prices = {int(p.get("lineno")): p.get("unitprice") for p in item.get("prices") or [] if p.get("lineno") is not None}
+            prices = _price_changes(item)
             if prices:
                 cursor.execute(
-                    """SELECT lineno, itemname, thickness, width, length, unitprice FROM outbound02t
+                    """SELECT lineno, itemname, thickness, width, length, unitprice, supplyamt FROM outbound02t
                        WHERE companyid = %s AND receiptno = %s AND lineno = ANY(%s) ORDER BY lineno""",
                     (companyid, ref_no, list(prices)),
                 )
-                for lineno, name, th, wd, ln, old_price in cursor.fetchall():
-                    if _num(old_price) != _num(prices[int(lineno)]):
-                        label = " ".join(x for x in (f"{lineno}행 {name or ''}".strip(), _spec_text(th, wd, ln)) if x) + " 단가"
-                        changes.append(_change(label, _fmt_num(old_price, 0), _fmt_num(prices[int(lineno)], 0)))
+                for lineno, name, th, wd, ln, old_price, old_supply in cursor.fetchall():
+                    new_price, entered = prices[int(lineno)]
+                    head = " ".join(x for x in (f"{lineno}행 {name or ''}".strip(), _spec_text(th, wd, ln)) if x)
+                    if _num(old_price) != _num(new_price):
+                        changes.append(_change(head + " 단가", _fmt_num(old_price, 0), _fmt_num(new_price, 0)))
+                    if entered is not None and _num(old_supply) != entered:
+                        changes.append(_change(head + " 공급가", _fmt_num(old_supply, 2), _fmt_num(entered, 2)))
                 before = _sales_credit_amount(cursor, companyid, ref_no)
                 after = _sales_credit_amount(cursor, companyid, ref_no, prices)
                 if before.quantize(Decimal("1")) != after.quantize(Decimal("1")):
@@ -846,7 +864,7 @@ def _ensure_exists(cursor, companyid: str, target: str, ref_no: str):
         cursor.execute(f"SELECT 1 FROM {table} WHERE companyid = %s AND receiptno = %s", (companyid, ref_no))
         missing = f"전표 {josa(ref_no, '을를')} 찾을 수 없습니다. 목록을 새로고침해 주세요."
     if cursor.fetchone() is None:
-        raise ValueError(missing)
+        raise idempotency.TargetNotFoundError(missing)
 
 
 def ensure_no_pending(cursor, companyid: str, target: str, ref_no: str):
@@ -1043,7 +1061,7 @@ def ensure_bulk_allowed(user: dict, target: str, action: str, what: str) -> None
         if _request_steps(cursor, companyid, target, ["ACTION"], user.get("email")) is None:
             return
     raise ValueError(f"승인통제가 켜져 있어 {josa(what, '을를')} 할 수 없습니다. "
-                     "거래처관리에서 거래처별로 수정해 승인을 요청하거나, 결재·통제 설정 관리자에게 문의해 주세요.")
+                     "거래처관리에서 거래처별로 수정해 승인을 요청하거나, 결재설정 관리자에게 문의해 주세요.")
 
 
 def intercept(user: dict, target: str, action: str, op: str, data: dict, summary: str,
@@ -1354,7 +1372,7 @@ def force_reject(user: dict, requestno: str, reason: str) -> dict:
 
 
 def admin_pending(user: dict, q: str = "", target: str = "", date_from=None, date_to=None, page: int = 1, page_size: int = 30) -> dict:
-    """결재·통제 설정 › 진행 문서 › [통제 승인]: 대기 중인 요청 (결재가 멈춘 요청이 위로). 통제관리 권한자만.
+    """결재설정 › 진행 문서 › [통제 승인]: 대기 중인 요청 (결재가 멈춘 요청이 위로). 통제관리 권한자만.
     전자결재 진행 문서(EApproval.admin_pending)와 같은 모양으로 돌려준다 → 화면이 같은 표 · 결재자 변경 · 관리자 반려 창을 쓴다.
       blocked = 지금 단계 결재자가 사용중지(결재가 진행되지 않음), warn = 뒤 단계 결재자가 사용중지(그 단계에서 멈출 예정)
       통제 결재자는 메뉴 권한 없이 결재할 수 있으므로 '사용 중 계정'만 본다."""
@@ -1435,8 +1453,8 @@ def summary(user: dict) -> dict:
         cursor.execute(f"SELECT COUNT(*) FROM approval_request01t q WHERE q.companyid = %s AND {_MY_TURN_SQL}", (companyid, email))
         my_turn = cursor.fetchone()[0]
         # 알림 창 목록 (최근 순 8건): 내 차례인 요청 + 내 요청의 결과 — 반려(최근 2주, 다시 요청할 일) · 최종 승인(최근 7일, 알림만)
-        #  진행 중인 내 요청 · 내가 회수한 요청은 알리지 않는다 (내 결재현황에서 본다)
-        #  (승인 통제 권한자의 회사 전체 대기 건은 알림이 아니라 결재·통제 설정 › 진행 문서 › [통제 승인] — pending_all)
+        #  진행 중인 내 요청 · 내가 회수한 요청은 알리지 않는다 (보낸문서함에서 본다)
+        #  (승인 통제 권한자의 회사 전체 대기 건은 알림이 아니라 결재설정 › 진행 문서 › [통제 승인] — pending_all)
         rows = []
         if approver:
             cursor.execute(f"""SELECT {_REQUEST_COLUMNS} FROM {_REQUEST_FROM}
@@ -1553,7 +1571,7 @@ def list_requests(user: dict, scope: str = "inbox", status: str = "", target: st
         params.append(email)
     else:
         # 결재함: 내가 결재선에 있는 요청만 (지난 처리 기록 포함) — 승인 통제 권한자도 같다
-        #  (회사 전체 관리는 admin_pending = 결재·통제 설정 › 진행 문서 › [통제 승인])
+        #  (회사 전체 관리는 admin_pending = 결재설정 › 진행 문서 › [통제 승인])
         if not can_manage(user):
             with _db.connect() as connection, connection.cursor() as cursor:
                 if not _is_approver(cursor, companyid, email):

@@ -136,8 +136,8 @@ def export_items(companyid: str, query: str = ""):
         cursor.execute(
             f"""
             SELECT {_SELECT_COLUMNS},
-                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = ItemCode01t.created_by LIMIT 1), created_by),
-                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = ItemCode01t.updated_by LIMIT 1), updated_by)
+                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = ItemCode01t.created_by ORDER BY (u.companyid = ItemCode01t.companyid) DESC, u.companyid LIMIT 1), created_by),
+                   COALESCE((SELECT u.username FROM user01t u WHERE u.email = ItemCode01t.updated_by ORDER BY (u.companyid = ItemCode01t.companyid) DESC, u.companyid LIMIT 1), updated_by)
             FROM ItemCode01t WHERE {where} ORDER BY itemcode
             """,
             params,

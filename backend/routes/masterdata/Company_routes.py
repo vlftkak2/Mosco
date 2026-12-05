@@ -41,7 +41,7 @@ def create_company(data: company_module.CompanyInput, user: dict = Depends(requi
 def update_company(companyid: str, data: company_module.CompanyInput, user: dict = Depends(require_master)):
     try:
         item = company_module.update_company(companyid, data, actor=user.get("email"))
-        security_module.invalidate_user_access_cache(companyid)
+        security_module.invalidate_all_access_cache()   # 그룹 · 이용 상태가 바뀌면 다른 회사 계정의 사업장 목록도 바뀐다
         return {"success": True, "item": item}
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error

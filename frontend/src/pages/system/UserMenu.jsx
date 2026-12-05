@@ -56,14 +56,14 @@ const MENU_SECTIONS = [
   },
   { label: '재고', menuids: ['STOCK_CURRENT', 'STOCK_HISTORY', 'STOCK_INITIAL', 'INOUTMOVE_REGISTER', 'INOUTMOVE_SEARCH'] },
   { label: '자금', menuids: ['RECEIPT_PAYMENT', 'RECEIPT_PAYMENT_SEARCH', 'INSTRUMENT_STATUS', 'CUSTOMER_LEDGER', 'CUSTOMER_BALANCE_DASHBOARD'] },
-  // 메뉴(화면) 하나에 권한 하나 (0028). 결재·통제 설정만 구역이 둘이라 권한도 둘 (전자결재 · 승인 통제)
+  // 메뉴(화면) 하나에 권한 하나 (0028). 결재설정만 구역이 둘이라 권한도 둘 (전자결재 · 승인 통제)
   {
     label: '인사',
-    menuids: ['USER_MANAGEMENT', 'EAPPROVAL_LEAVE', 'EAPPROVAL_LEAVE_SETTING', 'PAYROLL', 'PAYROLL_LEDGER', 'PAYROLL_MY', 'PAYROLL_ITEMS'],
+    menuids: ['USER_MANAGEMENT', 'EAPPROVAL_LEAVE', 'EAPPROVAL_LEAVE_LEDGER', 'EAPPROVAL_LEAVE_SETTING', 'PAYROLL', 'PAYROLL_LEDGER', 'PAYROLL_MY', 'PAYROLL_ITEMS'],
   },
   {
     label: '결재',
-    menuids: ['EAPPROVAL', 'EAPPROVAL_DRAFTS', 'EAPPROVAL_MINE', 'EAPPROVAL_INBOX', 'EAPPROVAL_FORM_MANAGE', 'EAPPROVAL_FORM', 'CONTROL_MANAGEMENT'],
+    menuids: ['EAPPROVAL', 'EAPPROVAL_DRAFTS', 'EAPPROVAL_MINE', 'EAPPROVAL_INBOX', 'EAPPROVAL_DONE', 'EAPPROVAL_FORM_MANAGE', 'EAPPROVAL_FORM', 'CONTROL_MANAGEMENT'],
   },
   { label: '소통', menuids: ['CUSTOMER_SUPPORT'] },
   { label: '설정', menuids: ['DATA_CODE', 'DATA_ITEM', 'DATA_CUSTOMER', 'WORKPLACE_MANAGEMENT', 'MONTH_CLOSING'] },
@@ -76,6 +76,7 @@ const MENU_SECTION_BY_ID = Object.fromEntries(
   MENU_SECTIONS.flatMap((section, index) => section.menuids.map((menuid) => [menuid, index])),
 );
 const OTHER_SECTION_LABEL = '기타';
+const permKey = (companyid, email) => `${companyid || ''}|${String(email || '').toLowerCase()}`;
 
 
 const MENU_USER_COLUMNS = [
@@ -120,6 +121,8 @@ export default function UserMenu() {
   const [selectedEmail, setSelectedEmail] = useState('');
   const [menus, setMenus] = useState([]);
   const [selectedMenuids, setSelectedMenuids] = useState([]);
+  // 오른쪽 표가 지금 누구의 권한인지: 선택한 사용자와 다르면(응답 전) 표를 비우고 저장을 막는다
+  const [menusKey, setMenusKey] = useState('');
   const [loadingCompanies, setLoadingCompanies] = useState(false);
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [loadingMenus, setLoadingMenus] = useState(false);
@@ -137,15 +140,17 @@ export default function UserMenu() {
     () => users.find((user) => user.email === selectedEmail && user.companyid === companyid) || null,
     [companyid, selectedEmail, users],
   );
+  const permsReady = Boolean(selectedUser) && menusKey === permKey(companyid, selectedUser.email);
+  const shownMenus = useMemo(() => (permsReady ? menus : []), [menus, permsReady]);
   const selectedMenuSet = useMemo(() => new Set(selectedMenuids), [selectedMenuids]);
   // 잠긴 메뉴(고객사의 계정관리 · 메뉴권한관리: 권한으로 정해짐)는 체크를 바꿀 수 없고 저장에서도 뺀다
-  const editableMenus = useMemo(() => menus.filter((menu) => !menu.locked), [menus]);
-  const lockedGrantedIds = useMemo(() => menus.filter((menu) => menu.locked && menu.granted).map((menu) => menu.menuid), [menus]);
+  const editableMenus = useMemo(() => shownMenus.filter((menu) => !menu.locked), [shownMenus]);
+  const lockedGrantedIds = useMemo(() => shownMenus.filter((menu) => menu.locked && menu.granted).map((menu) => menu.menuid), [shownMenus]);
   const allSelected = editableMenus.length > 0 && editableMenus.every((menu) => selectedMenuSet.has(menu.menuid));
   const partiallySelected = editableMenus.some((menu) => selectedMenuSet.has(menu.menuid)) && !allSelected;
   const menuGroups = useMemo(() => {
     const groups = new Map();
-    menus.forEach((menu) => {
+    shownMenus.forEach((menu) => {
       const index = MENU_SECTION_BY_ID[menu.menuid] ?? MENU_SECTIONS.length;
       if (!groups.has(index)) {
         groups.set(index, { key: index, label: MENU_SECTIONS[index]?.label || OTHER_SECTION_LABEL, items: [] });
@@ -153,7 +158,7 @@ export default function UserMenu() {
       groups.get(index).items.push(menu);
     });
     return Array.from(groups.values()).sort((a, b) => a.key - b.key);
-  }, [menus]);
+  }, [shownMenus]);
   const userPageCount = Math.max(1, Math.ceil(users.length / userPageSize));
   const currentUserPage = Math.min(userPage, userPageCount);
   const pagedUsers = useMemo(
@@ -203,6 +208,8 @@ export default function UserMenu() {
     setSelectedEmail('');
     setMenus([]);
     setSelectedMenuids([]);
+    setMenusKey('');
+    latestPermKeyRef.current = '';
     try {
       const { data } = await axios.get('/api/user-menu/users', {
         ...authConfig(),
@@ -228,42 +235,80 @@ export default function UserMenu() {
     }
   }, []);
 
-  const loadPermissions = useCallback(async (targetCompanyid, useremail) => {
+  // 사용자별 권한은 한 번 읽으면 기억해 두고(조회·고객사 변경·탭 복귀 때 비움), 목록에 마우스를 올리면 미리 읽는다 → 사용자를 바꾸면 바로 보인다
+  const permCacheRef = useRef(new Map());
+  const permInflightRef = useRef(new Map());
+  const permCacheGenRef = useRef(0);
+  const latestPermKeyRef = useRef('');
+  const clearPermCache = useCallback(() => {
+    permCacheGenRef.current += 1;
+    permCacheRef.current.clear();
+    permInflightRef.current.clear();
+  }, []);
+  const fetchPermissionRows = useCallback((targetCompanyid, useremail) => {
+    const key = permKey(targetCompanyid, useremail);
+    if (permCacheRef.current.has(key)) return Promise.resolve(permCacheRef.current.get(key));
+    if (permInflightRef.current.has(key)) return permInflightRef.current.get(key);
+    const generation = permCacheGenRef.current;
+    const request = axios.get('/api/user-menu/permissions', {
+      ...authConfig(),
+      params: { companyid: targetCompanyid, useremail },
+    }).then(({ data }) => {
+      const rows = data.items || [];
+      if (generation === permCacheGenRef.current) permCacheRef.current.set(key, rows);
+      return rows;
+    }).finally(() => {
+      if (permInflightRef.current.get(key) === request) permInflightRef.current.delete(key);
+    });
+    permInflightRef.current.set(key, request);
+    return request;
+  }, []);
+  const prefetchPermissions = useCallback((useremail) => {
+    if (companyid && useremail) fetchPermissionRows(companyid, useremail).catch(() => {});
+  }, [companyid, fetchPermissionRows]);
+
+  const loadPermissions = useCallback(async (targetCompanyid, useremail, { force = false } = {}) => {
+    const key = permKey(targetCompanyid, useremail);
+    latestPermKeyRef.current = key;
     if (!targetCompanyid || !useremail) {
       setMenus([]);
       setSelectedMenuids([]);
+      setMenusKey('');
       return;
     }
+    if (force) permCacheRef.current.delete(key);
     setLoadingMenus(true);
     try {
-      const { data } = await axios.get('/api/user-menu/permissions', {
-        ...authConfig(),
-        params: { companyid: targetCompanyid, useremail },
-      });
-      const rows = data.items || [];
+      const rows = await fetchPermissionRows(targetCompanyid, useremail);
+      // 빠르게 다른 사용자를 누른 경우: 늦게 온 응답은 버린다
+      if (latestPermKeyRef.current !== key) return;
       setMenus(rows);
       setSelectedMenuids(rows.filter((menu) => menu.granted).map((menu) => menu.menuid));
+      setMenusKey(key);
     } catch (error) {
+      if (latestPermKeyRef.current !== key) return;
       setMenus([]);
       setSelectedMenuids([]);
+      setMenusKey('');
       notifications.show({
         title: '메뉴 권한 조회 실패',
         message: errorMessage(error, '사용자의 메뉴 권한을 불러오지 못했습니다.'),
         color: 'red',
       });
     } finally {
-      setLoadingMenus(false);
+      if (latestPermKeyRef.current === key) setLoadingMenus(false);
     }
-  }, []);
+  }, [fetchPermissionRows]);
 
   // 탭에 돌아오면 지금 조건 그대로 다시 불러온다 (다른 탭에서 데이터가 바뀌었을 수 있음)
-  usePageReactivated(() => { void loadCompanies(); });
+  usePageReactivated(() => { clearPermCache(); void loadCompanies(); });
   useEffect(() => { void loadCompanies(); }, [loadCompanies]);
   useEffect(() => {
     const preferredEmail = preferredEmailRef.current;
     preferredEmailRef.current = '';
+    clearPermCache();
     void loadUsers(companyid, preferredEmail);
-  }, [companyid, loadUsers]);
+  }, [clearPermCache, companyid, loadUsers]);
   useEffect(() => {
     if (selectedUser) void loadPermissions(companyid, selectedUser.email);
   }, [companyid, loadPermissions, selectedUser]);
@@ -277,7 +322,7 @@ export default function UserMenu() {
   }, []);
 
   const handleSave = useCallback(async () => {
-    if (!companyid || !selectedUser) {
+    if (!companyid || !selectedUser || !permsReady) {
       notifications.show({
         title: '사용자 선택 필요',
         message: '메뉴 권한을 저장할 사용자를 선택해 주세요.',
@@ -303,7 +348,7 @@ export default function UserMenu() {
       if (selectedUser.email.toLowerCase() === String(localStorage.getItem('user_email') || '').toLowerCase()) {
         window.dispatchEvent(new Event('menu-permissions-changed'));
       }
-      await loadPermissions(companyid, selectedUser.email);
+      await loadPermissions(companyid, selectedUser.email, { force: true });
     } catch (error) {
       notifications.show({
         title: '메뉴 권한 저장 실패',
@@ -313,15 +358,16 @@ export default function UserMenu() {
     } finally {
       setSaving(false);
     }
-  }, [companyid, loadPermissions, menus, selectedMenuids, selectedUser]);
+  }, [companyid, loadPermissions, menus, permsReady, selectedMenuids, selectedUser]);
 
   const handleSearch = useCallback(async () => {
+    clearPermCache();
     await loadUsers(companyid, selectedEmail);
-  }, [companyid, loadUsers, selectedEmail]);
+  }, [clearPermCache, companyid, loadUsers, selectedEmail]);
 
   useErpPageRibbon({
     onSearch: handleSearch,
-    onSave: selectedUser && !saving ? handleSave : undefined,
+    onSave: permsReady && !saving ? handleSave : undefined,
     showExcel: false,
     useSaveColor: false,
   });
@@ -399,6 +445,7 @@ export default function UserMenu() {
                     key={`${user.companyid}:${user.email}`}
                     className={selectedEmail === user.email ? classes.selectedRow : ''}
                     onClick={() => setSelectedEmail(user.email)}
+                    onMouseEnter={() => prefetchPermissions(user.email)}
                   >
                     <Table.Td title={user.usercode || ''}>{user.usercode || ''}</Table.Td>
                     <Table.Td className={classes.nameCell} title={user.username}>{user.username}</Table.Td>
@@ -466,7 +513,7 @@ export default function UserMenu() {
             <Group gap={8} wrap="nowrap">
               <span className={classes.titleIcon}><IconShieldLock size={15} /></span>
               <Text className={classes.sectionTitle}>메뉴 권한</Text>
-              <Badge className={classes.countBadge} variant="light" color={selectedMenuids.length ? 'red' : 'gray'} radius="sm">{selectedMenuids.length} / {menus.length}</Badge>
+              <Badge className={classes.countBadge} variant="light" color={selectedMenuids.length ? 'red' : 'gray'} radius="sm">{permsReady ? selectedMenuids.length : 0} / {shownMenus.length}</Badge>
             </Group>
             {selectedUser && (
               <Group gap={7} wrap="nowrap" className={classes.selectedUserInfo}>
@@ -498,7 +545,7 @@ export default function UserMenu() {
                   <Table.Th className={`${pickerClasses.resizableHead} ${classes.checkColumn}`}>
                     <span className={classes.headCheck}>
                       <Checkbox size="xs" color="red" radius={3} aria-label="모든 메뉴 접근 허용"
-                        checked={allSelected} indeterminate={partiallySelected} disabled={!selectedUser || editableMenus.length === 0}
+                        checked={allSelected} indeterminate={partiallySelected} disabled={!permsReady || editableMenus.length === 0}
                         onChange={(event) => setSelectedMenuids(event.currentTarget.checked
                           ? [...editableMenus.map((menu) => menu.menuid), ...lockedGrantedIds] : lockedGrantedIds)} />
                       접근
@@ -513,7 +560,7 @@ export default function UserMenu() {
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>
-                {menus.length ? menuGroups.map((group) => {
+                {shownMenus.length ? menuGroups.map((group) => {
                   const grantedCount = group.items.filter((menu) => selectedMenuSet.has(menu.menuid)).length;
                   return [
                     <Table.Tr key={`group:${group.key}`} className={classes.groupRow}>
@@ -533,7 +580,7 @@ export default function UserMenu() {
                         <Table.Td className={classes.checkColumn}>
                           <Checkbox size="xs" color="red" radius={3}
                             checked={selectedMenuSet.has(menu.menuid)}
-                            disabled={!selectedUser || menu.locked}
+                            disabled={!permsReady || menu.locked}
                             title={menu.locked ? menu.locked_reason : undefined}
                             onChange={(event) => toggleMenu(menu.menuid, event.currentTarget.checked)}
                             onClick={(event) => event.stopPropagation()}
@@ -552,7 +599,7 @@ export default function UserMenu() {
                     <Table.Td colSpan={PERM_COLUMNS.length} className={classes.emptyCell}>
                       <div className={classes.empty}>
                         <strong>
-                          {loadingMenus
+                          {loadingMenus || (selectedUser && !permsReady)
                             ? '조회 중...'
                             : selectedUser
                               ? '권한을 부여할 수 있는 메뉴가 없습니다.'

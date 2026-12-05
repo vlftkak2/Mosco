@@ -13,8 +13,8 @@ import { useNavigate, useLocation, useOutlet, UNSAFE_LocationContext as Location
 import { clearAIOrderPageSession } from '../../pages/ai/AIOrderPageSession';
 import { clearAIOrderDraft } from '../../pages/ai/AIOrderDraft';
 import {
-  IconBox, IconChevronDown, IconClipboardCheck, IconCoin, IconHome, IconKey, IconLayoutSidebar, IconLogout, IconMessages, IconSettings,
-  IconBell, IconDots, IconHourglass, IconReload, IconSearch, IconShieldLock, IconShoppingCart, IconTool, IconTrendingUp, IconUserCircle, IconUsers,
+  IconBox, IconChevronDown, IconClipboardCheck, IconWallet, IconHome, IconKey, IconLayoutSidebar, IconLogout, IconMessage, IconSettings,
+  IconBell, IconDots, IconHourglass, IconReload, IconSearch, IconShield, IconShieldLock, IconShoppingCart, IconTool, IconTrendingUp, IconUserCircle, IconUsers,
 } from '@tabler/icons-react';
 import '@mantine/notifications/styles.css';
 import { notifications } from '@mantine/notifications';
@@ -24,8 +24,8 @@ import Steel119Logo from './Steel119Logo';
 import AIAssistant from './AIAssistant';
 import { ShortcutHelp, useRibbonShortcutTitles, useShellShortcuts } from './ShellShortcuts';
 import ErrorBoundary from '../common/ErrorBoundary';
-import { PagePathContext, anyDirty, clearDirty, isDirty } from '../../utils/dirtyRegistry';
-import { clearAuthStorage, logoutOnServer } from '../../utils/sessionGuard';
+import { PagePathContext, anyDirty, clearAllDirty, clearDirty, isDirty } from '../../utils/dirtyRegistry';
+import { ACCOUNT_SWITCH_NOTICE_KEY, clearAuthStorage, logoutOnServer } from '../../utils/sessionGuard';
 import { apiErrorMessage } from '../../utils/apiError';
 import { preloadPagesWhenIdle } from '../../utils/pagePreload';
 import { loadMaster } from '../../utils/masterCache';
@@ -162,7 +162,7 @@ const mockdata = [
   },
   {
     label: '자금',
-    icon: <IconCoin {...ic} />,
+    icon: <IconWallet {...ic} />,
     links: [
       { label: '자금 관리', links: [
         { label: '수금지급 등록', link: '/ReceiptPayment', MenuID: 'RECEIPT_PAYMENT' },
@@ -181,14 +181,15 @@ const mockdata = [
     icon: <IconUsers {...ic} />,
     links: [
       { label: '인사·휴가', links: [
-        { label: '인사기록부 등록', link: '/UserInfo', MenuID: 'USER_MANAGEMENT' },
-        { label: '내 휴가현황', link: '/LeaveStatus', MenuID: 'EAPPROVAL_LEAVE' },
+        { label: '인사기록부', link: '/UserInfo', MenuID: 'USER_MANAGEMENT' },
+        { label: '나의 휴가', link: '/LeaveStatus', MenuID: 'EAPPROVAL_LEAVE' },
+        { label: '휴가현황', link: '/LeaveLedger', MenuID: 'EAPPROVAL_LEAVE_LEDGER' },
         { label: '휴가설정', link: '/LeaveSetting', MenuID: 'EAPPROVAL_LEAVE_SETTING' },
       ] },
       { label: '급여 관리', links: [
         { label: '급여등록', link: '/PayrollEntry', MenuID: 'PAYROLL' },
         { label: '급여대장', link: '/PayrollLedger', MenuID: 'PAYROLL_LEDGER' },
-        { label: '내 급여현황', link: '/MyPayroll', MenuID: 'PAYROLL_MY' },
+        { label: '나의 급여', link: '/MyPayroll', MenuID: 'PAYROLL_MY' },
         { label: '급여설정', link: '/PayrollItems', MenuID: 'PAYROLL_ITEMS' },
       ] },
     ],
@@ -198,21 +199,22 @@ const mockdata = [
     icon: <IconClipboardCheck {...ic} />,
     links: [
       { label: '결재 문서', links: [
-        { label: '새 문서 작성', link: '/EApproval', MenuID: 'EAPPROVAL' },
+        { label: '문서작성', link: '/EApproval', MenuID: 'EAPPROVAL' },
         { label: '임시저장함', link: '/EApprovalDrafts', MenuID: 'EAPPROVAL_DRAFTS' },
-        { label: '내 결재현황', link: '/EApprovalMine', MenuID: 'EAPPROVAL_MINE' },
-        { label: '결재함', link: '/EApprovalInbox', MenuID: 'EAPPROVAL_INBOX' },
+        { label: '보낸문서함', link: '/EApprovalMine', MenuID: 'EAPPROVAL_MINE' },
+        { label: '대기결재함', link: '/EApprovalInbox', MenuID: 'EAPPROVAL_INBOX' },
+        { label: '완료결재함', link: '/EApprovalDone', MenuID: 'EAPPROVAL_DONE' },
       ] },
       { label: '결재 관리', links: [
         { label: '양식관리', link: '/EApprovalFormManage', MenuID: 'EAPPROVAL_FORM_MANAGE' },
-        // 결재·통제 설정: 양식 결재선 + 통제 설정(통제관리 권한) — 둘 중 하나만 있어도 보인다 (탭은 화면이 권한별로)
-        { label: '결재·통제 설정', link: '/EApprovalForm', MenuID: 'EAPPROVAL_FORM', anyOf: ['EAPPROVAL_FORM', 'CONTROL_MANAGEMENT'] },
+        // 결재설정: 양식 결재선 + 통제 설정(통제관리 권한) — 둘 중 하나만 있어도 보인다 (탭은 화면이 권한별로)
+        { label: '결재설정', link: '/EApprovalForm', MenuID: 'EAPPROVAL_FORM', anyOf: ['EAPPROVAL_FORM', 'CONTROL_MANAGEMENT'] },
       ] },
     ],
   },
   {
     label: '소통',
-    icon: <IconMessages {...ic} />,
+    icon: <IconMessage {...ic} />,
     links: [
       { label: '게시판', links: [
         { label: '상담게시판', link: '/CustomerSupport', MenuID: 'CUSTOMER_SUPPORT' },
@@ -235,7 +237,7 @@ const mockdata = [
   },
   {
     label: '관리',
-    icon: <IconShieldLock {...ic} />,
+    icon: <IconShield {...ic} />,
     links: [
       { label: '고객사 관리', links: [
         { label: '고객사등록', link: '/Company', MenuID: 'COMPANY_REGISTRATION' },
@@ -303,6 +305,14 @@ export default function MainLayout({ children }) {
   // '/' 는 입력칸 · 표 등 화면 안에 포커스가 없을 때(바탕 · 네비 · 헤더 · 탭줄)만 받는다 → 화면에서 '/' 를 입력하는 데 방해되지 않음
   const [menuQuery, setMenuQuery] = useState('');
   const menuSearchRef = useRef(null);
+  // 다른 탭에서 다른 법인 · 계정으로 로그인해 이 탭을 다시 연 경우 (sessionGuard.installAccountSwitchGuard) 안내
+  useEffect(() => {
+    let switched = null;
+    try { switched = sessionStorage.getItem(ACCOUNT_SWITCH_NOTICE_KEY); sessionStorage.removeItem(ACCOUNT_SWITCH_NOTICE_KEY); } catch { /* 무시 */ }
+    if (switched === null) return;
+    notifications.show({ title: '로그인 정보 변경', color: 'orange', autoClose: 8000,
+      message: `다른 탭에서 ${switched ? `${switched} 법인으로` : '다른 계정으로'} 로그인해 이 화면을 새로 열었고, 저장하지 않은 입력은 반영되지 않았습니다.` });
+  }, []);
   useEffect(() => {
     const onKey = (event) => {
       if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.defaultPrevented) return;
@@ -342,7 +352,7 @@ export default function MainLayout({ children }) {
     '/inboundregisterpage', '/inboundregister', '/inboundsearchpage', '/inboundsearch', '/inboundreturnpage', '/outboundreturnpage',
     '/customerpage', '/itemmasterpage', '/codemasterpage', '/aiorderpage',
     '/currentstockpage', '/iniopstockpage', '/stockstandpage', '/aiordermanage', '/aiorderoptimization', '/itemprocessmaster', '/itemprocessregister', '/itemprocesssearch', '/customersupport', '/board',
-    '/outboundregisterpage', '/outboundsearchpage', '/inoutmoveregister', '/inoutmovesearch', '/receiptpayment', '/receiptpaymentsearch', '/instrumentstatus', '/customerledger', '/customerbalancedashboard', '/grossprofit', '/grossprofitdashboard', '/company', '/licenserevenue', '/aicost', '/aiassistant', '/sharedstock', '/user', '/usermenu', '/workplace', '/monthclose', '/userinfo', '/controlmanagement', '/eapproval', '/eapprovaldrafts', '/eapprovalmine', '/eapprovalinbox', '/eapprovalform', '/eapprovalformmanage', '/leavesetting', '/leavestatus', '/payrollentry', '/payrollledger', '/payrollitems', '/mypayroll', '/processmap',
+    '/outboundregisterpage', '/outboundsearchpage', '/inoutmoveregister', '/inoutmovesearch', '/receiptpayment', '/receiptpaymentsearch', '/instrumentstatus', '/customerledger', '/customerbalancedashboard', '/grossprofit', '/grossprofitdashboard', '/company', '/licenserevenue', '/aicost', '/aiassistant', '/sharedstock', '/user', '/usermenu', '/workplace', '/monthclose', '/userinfo', '/controlmanagement', '/eapproval', '/eapprovaldrafts', '/eapprovalmine', '/eapprovalinbox', '/eapprovaldone', '/eapprovalform', '/eapprovalformmanage', '/leavesetting', '/leavestatus', '/leaveledger', '/payrollentry', '/payrollledger', '/payrollitems', '/mypayroll', '/processmap',
   ].includes(String(pathname || '').replace(/\/+$/, '').toLowerCase());
   // 탭별 화면 / 리본 보관 (key = 경로)
   const [pageCache, setPageCache] = useState({});
@@ -391,6 +401,21 @@ export default function MainLayout({ children }) {
 
   // 저장하지 않은 변경이 있는 탭을 닫을 때 확인 창 ({ kind: 'one', path } | { kind: 'all' })
   const [pendingClose, setPendingClose] = useState(null);
+  // 사업장 전환: 새 토큰을 받아 그 사업장 홈으로 다시 연다 (열린 탭 · 화면은 모두 새로). 다른 탭은 sessionGuard 가 따라 다시 연다.
+  const switchSite = useCallback(async (companyid) => {
+    try {
+      const { data } = await axios.post('/api/switch-site', { companyid }, { headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } });
+      localStorage.setItem('access_token', data.access_token);
+      localStorage.setItem('user_company', data.user_company);
+      localStorage.setItem('user_companyname', data.user_companyname);
+      localStorage.setItem('user_authority', data.user_authority);   // 모스코 MASTER 는 다른 사업장에선 관리자(SUBMASTER)
+      try { localStorage.setItem(`last_login_company:${String(data.user_email || '').toLowerCase()}`, data.user_company); } catch { /* 기억 못 해도 전환은 한다 */ }
+      clearAllDirty();
+      window.location.assign('/HomePage');
+    } catch (error) {
+      notifications.show({ title: '사업장 전환 실패', message: error?.response?.data?.detail || '사업장을 전환하지 못했습니다.', color: 'red' });
+    }
+  }, []);
   const closePageTab = useCallback((event, path, force = false) => {
     event?.stopPropagation?.();
     if (!force && isDirty(path)) { setPendingClose({ kind: 'one', path }); return; }
@@ -495,7 +520,7 @@ export default function MainLayout({ children }) {
     const token = localStorage.getItem('access_token');
     if (!token) return undefined;
     let alive = true;
-    // 받은 요약은 결재함 · 내 결재현황(통제 갈래)과 같이 쓴다 (control:summary) → 화면을 처음 열어도 목록이 바로 시작된다
+    // 받은 요약은 결재함 · 보낸문서함(통제 갈래)과 같이 쓴다 (control:summary) → 화면을 처음 열어도 목록이 바로 시작된다
     const loadControl = () => loadMaster('control:summary', async () => (await axios.get('/api/control/summary', { headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } })).data)
       .then((data) => { if (alive) setControlSummary(data); })
       .catch(() => { /* 알림만 못 보여 줌 */ })
@@ -538,8 +563,9 @@ export default function MainLayout({ children }) {
     email: localStorage.getItem('user_email') || '',
     companyname: localStorage.getItem('user_companyname') || '',
   }));
-  // 헤더 왼쪽 회사명 (사업장 전환은 이후 작업 — 지금은 표시만)
+  // 헤더 왼쪽 회사명 = 지금 사업장. 들어갈 수 있는 사업장이 여러 곳이면 눌러서 전환한다 (POST /api/switch-site)
   const [companyName, setCompanyName] = useState(userInfo.companyname);
+  const [sites, setSites] = useState([]);   // [{ companyid, companyname }] 본사가 맨 앞
 
   // 메뉴 즐겨찾기 (사용자별, 서버 usermenufavorite01t 에 저장). 첫 화면을 바로 그리려고 이 브라우저에도 사본을 둔다.
   const favoriteCacheKey = `steel119-menu-favorites:${localStorage.getItem('user_company') || ''}:${userInfo.email}`.toLowerCase();
@@ -626,6 +652,7 @@ export default function MainLayout({ children }) {
         localStorage.setItem('user_company', String(data.companyid || ''));
         if (data.username) localStorage.setItem('user_name', data.username);
         if (data.companyname) { localStorage.setItem('user_companyname', data.companyname); setCompanyName(data.companyname); }
+        setSites(Array.isArray(data.sites) ? data.sites : []);
         setMyPermissionsLoaded(true);
       }
     }).catch((error) => {
@@ -750,11 +777,11 @@ const handlePasswordChange = async (e) => {
 const isPlatformMaster = currentCompanyId === '001' && currentAuthority === 'MASTER';
 // AI 업무비서: 지금은 모스코(001) 직원 중 메뉴권한(AI_ASSISTANT)이 있는 사람만 (서버도 같은 조건으로 막는다)
 const canUseAssistant = currentCompanyId === '001' && (isPlatformMaster || (myPermissionsLoaded && myPermissions.includes('AI_ASSISTANT')));
-// 결재함 · 내 결재현황: 전자결재 권한이 없어도 통제 승인(승인자 · 통제관리 권한자) / 통제 요청(통제를 쓰는 회사 직원)이 있으면 열린다
-const controlBoxes = { inbox: Boolean(controlSummary?.is_approver), mine: Boolean(controlSummary?.active) };   // 결재함 = 결재선에 있는 직원, 내 결재현황 = 통제를 쓰는 회사 직원 (회사 전체 관리는 결재·통제 설정 › 진행 문서)
+// 대기결재함 · 완료결재함 · 보낸문서함: 전자결재 권한이 없어도 통제 승인(승인자 · 통제관리 권한자) / 통제 요청(통제를 쓰는 회사 직원)이 있으면 열린다
+const controlBoxes = { inbox: Boolean(controlSummary?.is_approver), mine: Boolean(controlSummary?.active) };   // 결재함 = 결재선에 있는 직원, 보낸문서함 = 통제를 쓰는 회사 직원 (회사 전체 관리는 결재설정 › 진행 문서)
 const canSeeMenu = (link) => {
   // 모든 메뉴는 메뉴권한으로 (모스코 전용 메뉴는 모스코 직원만 받을 수 있다 — 서버가 막음). 모스코 MASTER 는 전체.
-  if (link.link === '/EApprovalInbox' && controlBoxes.inbox) return true;
+  if ((link.link === '/EApprovalInbox' || link.link === '/EApprovalDone') && controlBoxes.inbox) return true;
   if (link.link === '/EApprovalMine' && controlBoxes.mine) return true;
   // AI 업무비서: 지금은 모스코(001) 직원 중 권한이 있는 사람만 (대화창과 같은 조건)
   if (link.MenuID === 'AI_ASSISTANT') return canUseAssistant;
@@ -890,10 +917,32 @@ const menuAccessContextValue = useMemo(() => ({
       <AppShell.Header className={classes.appHeader} data-shell-chrome="">
         <Burger className={classes.mobileBurger} opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" />
 
-        {companyName && <div className={classes.tn} title={companyName}>
+        {companyName && (sites.length > 1 ? (
+          // 사업장 전환 (같은 법인 그룹에서 이 계정에 체크된 사업장)
+          <Menu position="bottom-start" offset={6} width={240} withinPortal>
+            <Menu.Target>
+              <button type="button" className={`${classes.tn} ${classes.tnButton}`} title="사업장 전환" aria-label={`사업장 전환 (지금: ${companyName})`}>
+                <span className={classes.tdot} aria-hidden="true" /><span className={classes.tnName}>{companyName}</span>
+                <IconChevronDown className={classes.tnChev} size={14} stroke={2} />
+              </button>
+            </Menu.Target>
+            <Menu.Dropdown>
+              <Menu.Label>사업장 전환</Menu.Label>
+              {sites.map((site) => {
+                const current = site.companyid === currentCompanyId;
+                return <Menu.Item key={site.companyid} disabled={current} className={current ? classes.siteCurrent : ''}
+                  rightSection={current ? <span className={classes.siteNow}>사용 중</span> : null}
+                  onClick={() => {
+                    if (current) return;
+                    if (anyDirty(workTabs.map((tab) => tab.path))) { setPendingClose({ kind: 'site', companyid: site.companyid }); return; }
+                    void switchSite(site.companyid);
+                  }}>{site.companyname || site.companyid}</Menu.Item>;
+              })}
+            </Menu.Dropdown>
+          </Menu>
+        ) : <div className={classes.tn} title={companyName}>
           <span className={classes.tdot} aria-hidden="true" /><span className={classes.tnName}>{companyName}</span>
-          <IconChevronDown className={classes.tnChev} size={14} stroke={2} />   {/* 사업장 전환 자리 (기능은 이후 작업) */}
-        </div>}
+        </div>)}
         <label className={classes.hsearch}>
           <IconSearch size={16} stroke={2} />
           <input ref={menuSearchRef} type="text" placeholder="메뉴 검색" autoComplete="off" aria-label="메뉴 검색 (단축키 /)" value={menuQuery}
@@ -944,19 +993,20 @@ const menuAccessContextValue = useMemo(() => ({
             if (target?.kind === 'all') closeAllTabs(true);
             else if (target?.kind === 'others') closeOtherTabs(true);
             else if (target?.kind === 'refresh') { if (target.path === pathname) refreshCurrentTab(true); }
+            else if (target?.kind === 'site') void switchSite(target.companyid);
             else if (target?.path) closePageTab(null, target.path, true);
           }}
           target={pendingClose?.kind === 'one' || pendingClose?.kind === 'refresh' ? findMenuLabel(mockdata, pendingClose.path) : undefined} />
 
         <ConfirmDeleteModal opened={Boolean(approvalNotice)} onClose={() => setApprovalNotice(null)}
-          onConfirm={() => {   // 내 결재현황 › 통제 요청을 열고 방금 올린 요청을 골라 둔다
+          onConfirm={() => {   // 보낸문서함 › 통제 요청을 열고 방금 올린 요청을 골라 둔다
             const requestno = approvalNotice?.requestno;
             setApprovalNotice(null);
             navigate('/EApprovalMine', { state: { request: requestno ? { requestno } : null } });
           }}
           icon={<IconHourglass size={24} stroke={1.8} />} title={`${approvalNotice?.label ? `${approvalNotice.label} ` : ''}승인을 요청했습니다`}
           target={approvalNotice?.requestno} message={approvalNotice?.reason_text ? `${approvalNotice.reason_text} 승인 후 자동으로 반영됩니다.` : "승인 후 자동으로 반영됩니다."}
-          note="진행 상황은 결재 › 내 결재현황에서 확인할 수 있습니다." cancelLabel="닫기" confirmLabel="내 요청 보기" />
+          note="진행 상황은 결재 › 보낸문서함에서 확인할 수 있습니다." cancelLabel="닫기" confirmLabel="내 요청 보기" />
 
         <Modal opened={pwModalOpened} onClose={closePwModal} centered size={380} withCloseButton={false} padding={0} radius={16}
           overlayProps={{ backgroundOpacity: 0.2 }} classNames={{ content: classes.pwModal }}>
@@ -1097,7 +1147,7 @@ const menuAccessContextValue = useMemo(() => ({
 // 한 목록으로 보인다 (전자결재 · 통제 공통 규칙, 줄 색 · 태그로 구분):
 //  내 차례인 결재 요청 · 반려된 내 건(최근 2주) = 처리할 일 → 색 바탕 + 점, 숫자에 포함
 //  최종 승인된 내 건(최근 7일) = 결과 안내 → 회색 줄, 숫자에서 제외
-//  진행 중인 내 건 · 내가 회수한 건은 알리지 않는다 (내 결재현황에서 확인). 줄을 누르면 그 화면에서 연다.
+//  진행 중인 내 건 · 내가 회수한 건은 알리지 않는다 (보낸문서함에서 확인). 줄을 누르면 그 화면에서 연다.
 const BELL_RESULT = { APPROVED: '승인', REJECTED: '반려' };
 const KST_PARTS = (value) => Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -1118,7 +1168,7 @@ const bellTime = (value) => {
 
 // ── 결재 알림 팝업 (헤더 알림 바로 아래) ─────────────────────────────
 // ERP 를 켜 둔 동안 '내가 결재할 차례'가 새로 생겼을 때만 띄운다 (결재자 전용).
-// 요청자에게는 띄우지 않는다 — 내 건의 반려 · 승인 결과는 종 알림 · 내 결재현황에서 본다.
+// 요청자에게는 띄우지 않는다 — 내 건의 반려 · 승인 결과는 종 알림 · 보낸문서함에서 본다.
 // 헤더 알림 자료(전자결재 · 통제 요약)를 그대로 쓴다 — 5초 빠른 확인에서 바뀐 것이 있을 때 새로 받는다.
 // 처음 받은 목록은 기준으로만 기억한다 (로그인 · 새로고침 전에 쌓여 있던 건은 종 알림에서 본다).
 const TOAST_MS = 8000;
@@ -1156,7 +1206,7 @@ function toastCards(events) {
       meta: one ? [first.who, first.tag].filter(Boolean).join(' · ')
         : [...new Set(list.map((e) => e.who || e.tag).filter(Boolean))].slice(0, 3).join(', '),
       go: one ? first.target : { box: type === 'todo' ? 'inbox' : 'mine' },
-      action: type === 'todo' ? (one ? '결재하기' : '결재함 열기') : (one ? '확인하기' : '내 결재현황 열기'),
+      action: type === 'todo' ? (one ? '결재하기' : '대기결재함 열기') : (one ? '확인하기' : '보낸문서함 열기'),
     }];
   });
 }
@@ -1244,7 +1294,7 @@ function ApprovalBell({ summary, eappr, onOpen, onOpenEappr }) {
   // 한 목록: 처리할 줄이 먼저, 그다음 최근 순 (결재 문서 · 통제 요청은 줄 색과 태그로 구분)
   const rows = [...eapprRows, ...controlRows].sort((a, b) => (Number(b.pending) - Number(a.pending))
     || (new Date(b.at || 0).getTime() - new Date(a.at || 0).getTime()));
-  // 모두 보기: 처리할 것이 있으면 결재함, 아니면 내 결재현황
+  // 모두 보기: 처리할 것이 있으면 결재함, 아니면 보낸문서함
   const footToInbox = eapprTodo + controlTodo > 0 || (Boolean(eappr) && !summary);
 
   return <Popover opened={opened} onChange={setOpened} position="bottom-end" offset={6} width={360} shadow="none" withinPortal>
@@ -1273,7 +1323,7 @@ function ApprovalBell({ summary, eappr, onOpen, onOpenEappr }) {
         </button>)}
       </div> : <div className={classes.bellEmpty}>새 알림이 없습니다.</div>}
       <button type="button" className={classes.bellFoot} onClick={() => (footToInbox ? openEappr(null) : openEappr(null, true))}>
-        {footToInbox ? '결재함에서 모두 보기 ›' : '내 결재현황에서 모두 보기 ›'}
+        {footToInbox ? '대기결재함에서 모두 보기 ›' : '보낸문서함에서 모두 보기 ›'}
       </button>
     </Popover.Dropdown>
   </Popover>;

@@ -26,6 +26,7 @@ import classes from '../../styles/pages/ReceiptPayment.module.css';
 import outboundClasses from '../../styles/pages/OutboundRegister.module.css'; // 상세 탭 모양 (매입 · 매출등록과 같음)
 import searchClasses from '../../styles/pages/ReceiptPaymentSearch.module.css';
 import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
+import DeleteLockBadge from '../../components/common/DeleteLockBadge';
 import { useUnsavedChanges } from '../../utils/dirtyRegistry';
 import { apiErrorMessage } from '../../utils/apiError';
 import { kstDate } from '../../utils/dateFormat';
@@ -621,7 +622,7 @@ const InstrumentProcessModal = memo(function InstrumentProcessModal({ request, t
     <Stack gap="sm">
       <Text size="sm" c="dimmed">{isCancel
         ? `선택한 ${rows.length}건을 처리 전 상태(${[...new Set(rows.map((row) => statusBeforeProcess(row, transactiontype)))].join('·')})로 되돌립니다. 처리일·할인료·처리메모는 지워집니다.`
-        : `선택한 ${rows.length}건을 '${info.label}'(으)로 처리합니다.`}
+        : `선택한 ${rows.length}건을 ${info.label} 처리합니다.`}
         {action === 'DISHONOR' && rows.some((row) => row.used_receiptno) && <><br />배서한 어음은 연결된 지급 행도 '부도(배서)'로 표시됩니다. 상환한 돈은 지급 전표로, 상환청구 내용은 처리메모에 남겨 주세요.</>}
         {action === 'DISHONOR' && rows.some((row) => isManualEndorsed(row, transactiontype)) && <><br />배서양도한 어음이 부도나 상환청구를 받은 경우입니다. 상환한 돈은 지급 전표로, 청구 내용은 처리메모에 남겨 주세요.</>}</Text>
       <Box className={classes.processTableWrap}>
@@ -668,7 +669,10 @@ const HELD_COLUMNS = [
   { key: 'customname', label: '받은 거래처', width: 180 },
   { key: 'receiptdate', label: '수금일', width: 100 },
   { key: 'receiptno', label: '수금전표', width: 160 },
+  { key: 'pending', label: '승인 대기', width: 150 },
 ];
+// 수정 · 삭제 승인을 기다리는 수금 전표의 증권: 보이되 고를 수 없다 (승인 · 반려 · 회수 뒤에 사용)
+const heldBlockReason = (row) => (row.pending_requests ? `승인 대기 중인 요청(${row.pending_requests})에 걸려 있어 지금은 사용할 수 없습니다. 승인 또는 반려된 뒤 선택해 주세요.` : '');
 const CUSTOMER_PICKER_COLUMNS = [
   { key: 'customercode', label: '거래처코드', width: 130 },
   { key: 'customername', label: '거래처명', width: 260,
@@ -714,16 +718,18 @@ const HeldInstrumentPickerModal = memo(function HeldInstrumentPickerModal({ open
   const visibleRows = rows.filter((row) => !excludedKeys.has(sourceKey(row.receiptno, row.lineno)));
   const selectedRows = Object.values(selected);
   const selectedAmount = selectedRows.reduce((sum, row) => sum + numeric(row.instrumentamt), 0);
+  const selectableRows = visibleRows.filter((row) => !heldBlockReason(row));
   const toggle = (row) => setSelected((current) => {
     const key = sourceKey(row.receiptno, row.lineno);
+    if (heldBlockReason(row) && !current[key]) return current;
     const next = { ...current };
     if (next[key]) delete next[key]; else next[key] = row;
     return next;
   });
-  const allVisibleSelected = visibleRows.length > 0 && visibleRows.every((row) => selected[sourceKey(row.receiptno, row.lineno)]);
+  const allVisibleSelected = selectableRows.length > 0 && selectableRows.every((row) => selected[sourceKey(row.receiptno, row.lineno)]);
   const toggleAllVisible = (checked) => setSelected((current) => {
     const next = { ...current };
-    visibleRows.forEach((row) => { const key = sourceKey(row.receiptno, row.lineno); if (checked) next[key] = row; else delete next[key]; });
+    selectableRows.forEach((row) => { const key = sourceKey(row.receiptno, row.lineno); if (checked) next[key] = row; else delete next[key]; });
     return next;
   });
   const updateFilter = (key, value) => setFilters((current) => ({ ...current, [key]: value }));
@@ -748,15 +754,16 @@ const HeldInstrumentPickerModal = memo(function HeldInstrumentPickerModal({ open
     <table className={pickerClasses.table} style={{ width: `max(100%, ${heldColumns.tableWidth}px)` }} aria-label="보관 중인 증권">
       <colgroup>{HELD_COLUMNS.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: heldColumns.widthOf(column) }} />)}</colgroup>
       <thead><tr>
-        <th className={pickerClasses.center}><input className={pickerClasses.checkbox} type="checkbox" aria-label="전체 선택" checked={allVisibleSelected} disabled={!visibleRows.length} onChange={(event) => toggleAllVisible(event.currentTarget.checked)} /></th>
+        <th className={pickerClasses.center}><input className={pickerClasses.checkbox} type="checkbox" aria-label="전체 선택" checked={allVisibleSelected} disabled={!selectableRows.length} onChange={(event) => toggleAllVisible(event.currentTarget.checked)} /></th>
         {HELD_COLUMNS.slice(1).map((column) => <th key={column.key} className={`${pickerClasses.resizableHead} ${column.align ? pickerClasses[column.align] : ''}`}>{column.label}<ColumnResizeHandle column={column} columns={heldColumns} /></th>)}
       </tr></thead>
       <tbody>
         {visibleRows.map((row) => {
           const key = sourceKey(row.receiptno, row.lineno);
           const days = daysUntil(row.maturitydate);
-          return <tr key={key} className={selected[key] ? pickerClasses.selectedRow : undefined} onClick={() => toggle(row)}>
-            <td className={pickerClasses.center} onClick={(event) => event.stopPropagation()}><input className={pickerClasses.checkbox} type="checkbox" aria-label={`${row.instrumentno || key} 선택`} checked={Boolean(selected[key])} onChange={() => toggle(row)} /></td>
+          const reason = heldBlockReason(row);
+          return <tr key={key} className={selected[key] ? pickerClasses.selectedRow : reason ? pickerClasses.disabledRow : undefined} title={reason || undefined} onClick={() => toggle(row)}>
+            <td className={pickerClasses.center} onClick={(event) => event.stopPropagation()}><input className={pickerClasses.checkbox} type="checkbox" aria-label={`${row.instrumentno || key} 선택`} checked={Boolean(selected[key])} disabled={Boolean(reason) && !selected[key]} onChange={() => toggle(row)} /></td>
             <td>{dateOnly(row.maturitydate)}</td>
             <td className={pickerClasses.center}><span className={days !== null && days < 0 ? classes.heldOverdue : days !== null && days <= 7 ? classes.heldSoon : undefined}>{days === null ? '' : days < 0 ? `D+${-days}` : days === 0 ? 'D-Day' : `D-${days}`}</span></td>
             <td>{instrumentLabel('instrumenttype', row.instrumenttype)}</td>
@@ -766,6 +773,8 @@ const HeldInstrumentPickerModal = memo(function HeldInstrumentPickerModal({ open
             <td title={row.customname || ''}>{row.customname || ''}</td>
             <td>{dateOnly(row.receiptdate)}</td>
             <td>{row.receiptno}-{row.lineno}</td>
+            {/* 승인 대기 요청번호 (재고 선택창의 예약 표시와 같은 색) */}
+            <td title={row.pending_requests || ''} style={row.pending_requests ? { color: 'var(--dk-tx-a36a00, #a36a00)', fontWeight: 700 } : undefined}>{row.pending_requests || ''}</td>
           </tr>;
         })}
         {!visibleRows.length && <tr><td colSpan={HELD_COLUMNS.length} className={pickerClasses.emptyCell}>
@@ -875,6 +884,9 @@ export default function ReceiptPayment() {
   const [totalRows, setTotalRows] = useState(0);
   const [loading, setLoading] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
+  // 저장된 전표의 상태 배지 (승인 대기 · 월마감 · 배서 사용 · 증권 처리 · 안내: 배서 지급) — 매입등록의 삭제 불가 배지와 같은 모양
+  const [docLock, setDocLock] = useState(null);   // { receiptno, label, message, docs }
+  const [lockTick, setLockTick] = useState(0);
   const [saving, setSaving] = useState(false);
   const [selectedRows, setSelectedRows] = useState([]);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -1022,6 +1034,17 @@ export default function ReceiptPayment() {
     return () => { cancelled = true; };
   }, [pageActivation]);
 
+  // 열린 전표의 상태 배지: 전표를 열 때 · 탭에 돌아올 때 · 목록을 다시 읽을 때 가볍게 다시 읽는다
+  useEffect(() => {
+    const receiptno = header.receiptno;
+    if (!receiptno) { setDocLock(null); return undefined; }
+    let cancelled = false;
+    axios.get(`/api/receipt-payment/documents/${encodeURIComponent(receiptno)}/lock`, authConfig())
+      .then(({ data }) => { if (!cancelled) setDocLock({ receiptno, label: data.label, message: data.message, docs: data.docs || [], info: data.tone === 'info' }); })
+      .catch(() => { if (!cancelled) setDocLock(null); });   // 배지는 안내용: 못 읽어도 작업은 서버가 다시 막는다
+    return () => { cancelled = true; };
+  }, [header.receiptno, pageActivation, lockTick]);
+
   // focusReceiptno: 저장 직후 그 전표가 있는 쪽으로 이동 (서버가 쪽 번호를 정해 돌려준다)
   const loadDocuments = useCallback(async (nextPage = 1, query = filters, size = pageSize, focusReceiptno = '') => {
     const request = ++listRequest.current;
@@ -1037,6 +1060,7 @@ export default function ReceiptPayment() {
         },
       });
       if (request !== listRequest.current) return;
+      setLockTick((tick) => tick + 1);   // 저장 · 삭제 · 처리 · [조회] 뒤: 열린 전표의 상태 배지도 다시 읽는다
       setDocuments(data.documents || []);
       setTotalRows(data.total || 0);
       setPage(data.page || nextPage);
@@ -2002,6 +2026,7 @@ export default function ReceiptPayment() {
           <Paper className={`${sharedClasses.panel} ${inboundClasses.editorPanel} ${classes.detailPanel}`} withBorder>
             <Group className={classes.detailHeader} justify="space-between" wrap="wrap">
               <Group gap={8}><Text className={inboundClasses.sectionTitle} fw={700}>수금/지급 상세</Text>{header.receiptno && <Badge variant="light" color="gray">{header.receiptno}</Badge>}</Group>
+              {header.receiptno && docLock?.receiptno === header.receiptno && <DeleteLockBadge label={docLock.label} message={docLock.message} docs={docLock.docs} info={docLock.info} />}
             </Group>
             <Box className={`${inboundClasses.sharedReceiptFields} ${classes.headerFields}`}>
               <Box className={inboundClasses.sharedReceiptField}><Text className={classes.fieldLabel}>수금/지급일 <i>*</i></Text><ErpDateInput type="date" value={header.receiptdate} disabled={saving || readOnlyDocument} onChange={(event) => { const { value: nextValue } = event.currentTarget; setHeader((v) => ({ ...v, receiptdate: nextValue })); }} /></Box>
