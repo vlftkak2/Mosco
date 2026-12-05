@@ -163,7 +163,7 @@ function ItemAutoComplete({ row, disabled, onChange, onSelect, onOpenPicker, inp
       <Popover.Target>
         <div className={classes.itemPickerCell}>
           <input {...inputProps} className={`${classes.cellInput} ${classes.itemPickerInput}`} value={draft} readOnly={disabled}
-            title="돋보기 커서로 원소재 품목을 조회하거나 품목명을 입력하세요." onFocus={() => {
+            title="돋보기 커서로 원소재 품목을 조회하거나 품목명을 입력해 주세요." onFocus={() => {
               if (draft.trim() && draft !== row.itemname && draft !== row.itemcode && items.length) setOpened(true);
             }}
             onChange={(event) => {
@@ -713,7 +713,7 @@ export default function ItemProcessMaster() {
       if (tableViewportRef.current) tableViewportRef.current.scrollTop = tableViewportRef.current.scrollHeight;
     });
     if (unresolved) notifications.show({ title: '엑셀 붙여넣기 확인', message: `${applied}개 셀을 반영했고 ${unresolved}개 셀은 기존 품목·공정 기준에 맞지 않아 건너뛰었습니다.`, color: 'orange' });
-    else notifications.show({ title: '엑셀 붙여넣기 완료', message: `${applied}개 셀을 표에 반영했습니다. 저장을 눌러 적용하세요.`, color: 'teal' });
+    else notifications.show({ title: '엑셀 붙여넣기 완료', message: `${applied}개 셀을 표에 반영했습니다. 저장을 눌러 적용해 주세요.`, color: 'teal' });
   }, [processOptions]);
 
   // ── 엑셀식 입력 (매입등록과 같음) ──
@@ -845,7 +845,7 @@ export default function ItemProcessMaster() {
                     <Box className={classes.emptyState}>
                       <span className={classes.emptyIcon}><IconTool size={24} stroke={1.6} /></span>
                       <strong>등록된 가공공정이 없습니다.</strong>
-                      <span>리본의 [추가]로 행을 만들고 원소재 품목과 가공공정을 지정하세요.</span>
+                      <span>리본의 [추가]로 행을 만들고 원소재 품목과 가공공정을 지정해 주세요.</span>
                     </Box>
                   </td></tr>}
                 </tbody>

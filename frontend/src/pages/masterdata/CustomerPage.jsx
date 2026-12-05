@@ -82,7 +82,7 @@ const parseOpeningAmount = (value) => {
   return Math.round(amount * 100) / 100;
 };
 
-// 여신한도: 공급가 기준 원 단위, 빈칸/0 = 한도 없음(여신 통제 없이 통과). 잘못된 값이면 undefined.
+// 여신한도: 부가세 포함 금액(원 단위), 빈칸/0 = 한도 없음(여신 통제 없이 통과). 잘못된 값이면 undefined.
 const CREDIT_LIMIT_MAX = 999999999999999; // NUMERIC(15, 0)
 const parseCreditLimit = (value) => {
   const text = String(value ?? "").replaceAll(",", "").trim();
@@ -464,7 +464,7 @@ const CustomerListPanel = memo(function CustomerListPanel({
       <div className={classes.filterBar}>
         <TextInput
           className={classes.searchInput}
-          placeholder="코드 또는 거래처명을 입력해주세요"
+          placeholder="코드 또는 거래처명"
           value={query}
           onChange={(event) => onQueryChange(event.currentTarget.value)}
           onKeyDown={(event) => event.key === "Enter" && onSearch()}
@@ -608,7 +608,7 @@ const CustomerFormPanel = memo(function CustomerFormPanel({
                 <StatusTag value={headerUseyn} />
               </>
             ) : (
-              <span>왼쪽 목록에서 거래처를 선택하거나 [추가]를 누르세요.</span>
+              <span>왼쪽 목록에서 거래처를 선택하거나 [추가]를 눌러 주세요.</span>
             )}
           </div>
         </div>
@@ -907,7 +907,7 @@ export default function CustomerPage() {
         setBanks([]);
         notifications.show({
           title: "은행 목록을 불러오지 못했습니다.",
-          message: errorMessage(error, "은행 API 응답을 확인해 주세요."),
+          message: errorMessage(error, "잠시 후 다시 시도해 주세요."),
           color: "red",
         });
       });
@@ -921,7 +921,7 @@ export default function CustomerPage() {
         setManagers([]);
         notifications.show({
           title: "담당자 목록을 불러오지 못했습니다.",
-          message: errorMessage(error, "사용자 API 응답을 확인해 주세요."),
+          message: errorMessage(error, "잠시 후 다시 시도해 주세요."),
           color: "red",
         });
       });
@@ -1052,7 +1052,7 @@ export default function CustomerPage() {
         if (requestId !== latestListRequestRef.current) return;
         notifications.show({
           title: "목록 조회 실패",
-          message: errorMessage(error, "서버 연결을 확인해 주세요."),
+          message: errorMessage(error, "잠시 후 다시 시도해 주세요."),
           color: "red",
           position: "bottom-right",
         });
@@ -1115,7 +1115,7 @@ export default function CustomerPage() {
   const updateDraft = useCallback((field, value) => {
     setDraft((current) => ({ ...current, [field]: value }));
   }, []);
-  // 사용중지 경고: 미수 · 미지급 잔액이 남은 거래처를 사용중지로 바꾸면 확인을 받는다 (막지는 않음)
+  // 사용중지 경고: 미수 · 미지급 잔액(부가세 포함)이 남은 거래처를 사용중지로 바꾸면 확인을 받는다 (막지는 않음, 수금 · 지급은 계속 가능)
   const deactivateConfirmedRef = useRef("");
   const confirmDeactivate = useCallback(async (customercode) => {
     const code = String(customercode || "").trim();
@@ -1126,8 +1126,8 @@ export default function CustomerPage() {
       const payable = Number(data.payable || 0);
       if (!receivable && !payable) return true;
       const ok = window.confirm(
-        `미수 ${receivable.toLocaleString()}원 / 미지급 ${payable.toLocaleString()}원(공급가 기준)이 남아 있습니다. `
-        + "사용중지하면 수금·지급 등록에서 이 거래처를 고를 수 없습니다. 계속할까요?",
+        `미수 ${receivable.toLocaleString()}원 / 미지급 ${payable.toLocaleString()}원이 남아 있습니다. `
+        + "사용중지해도 수금·지급 등록은 할 수 있습니다. 계속할까요?",
       );
       if (ok) deactivateConfirmedRef.current = code;
       return ok;
@@ -1281,7 +1281,7 @@ export default function CustomerPage() {
       void refreshAfterWrite(creating);
     } catch (error) {
       notifications.show({
-        title: creating ? "등록 실패" : "변경 실패",
+        title: creating ? "등록 실패" : "수정 실패",
         message: errorMessage(error, "거래처 저장에 실패했습니다."),
         color: "red",
         icon: <IconX size={18} />,
@@ -1517,12 +1517,12 @@ export default function CustomerPage() {
             ? validCustomers.length ? "일괄 등록 완료 (일부 제외)" : "일괄 등록 중단"
             : "일괄 등록 완료",
           message: <div>
-            <div>{validCustomers.length.toLocaleString()}건 등록{generatedCount ? ` (자동 채번 ${generatedCount}건)` : ""}{failures.length ? `, ${failures.length.toLocaleString()}건 제외` : ""}</div>
+            <div>{validCustomers.length.toLocaleString()}건을 등록했습니다{generatedCount ? ` (코드 자동 부여 ${generatedCount}건)` : ""}.{failures.length ? ` ${failures.length.toLocaleString()}건 제외` : ""}</div>
             {failures.length > 0 && <div style={{ maxHeight: 220, overflowY: "auto", marginTop: 6, fontSize: 12, lineHeight: 1.5 }}>
               {failures.map((failure) => <div key={failure}>{failure}</div>)}
             </div>}
             {inactiveWithBalance.length > 0 && <div style={{ maxHeight: 160, overflowY: "auto", marginTop: 6, fontSize: 12, lineHeight: 1.5 }}>
-              <div>사용중지인데 미수 · 미지급 잔액이 있는 거래처 {inactiveWithBalance.length.toLocaleString()}건 (수금 · 지급 등록에서 고를 수 없습니다)</div>
+              <div>사용중지인데 미수 · 미지급 잔액이 있는 거래처 {inactiveWithBalance.length.toLocaleString()}건 (수금 · 지급 등록은 할 수 있습니다)</div>
               {inactiveWithBalance.map((name) => <div key={name}>{name}</div>)}
             </div>}
           </div>,

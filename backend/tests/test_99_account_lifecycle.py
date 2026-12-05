@@ -39,8 +39,8 @@ def company(test_database):
         cursor.execute("""INSERT INTO company01t (companyid, companyname, company_status, licensed_seats, created_by)
                           VALUES (%s, %s, 'ACTIVE', 20, 'pytest')""", (C, CNAME))
         people = [(ADMIN, "관리자", "SUBMASTER", all_menus), (ADMIN2, "관리자2", "SUBMASTER", all_menus),
-                  (HR, "인사담당", "USER", ["HOME", "USER_MANAGEMENT"]), (EMP, "직원", "USER", ["HOME", "EAPPROVAL", "PAYROLL_MY"]),
-                  (APPR, "결재직원", "USER", ["HOME", "EAPPROVAL"]), (BARE, "새직원", "USER", ["HOME"])]
+                  (HR, "인사담당", "USER", ["HOME", "USER_MANAGEMENT"]), (EMP, "직원", "USER", ["HOME", "EAPPROVAL", "EAPPROVAL_DRAFTS", "EAPPROVAL_MINE", "EAPPROVAL_INBOX", "EAPPROVAL_LEAVE", "PAYROLL_MY"]),
+                  (APPR, "결재직원", "USER", ["HOME", "EAPPROVAL", "EAPPROVAL_DRAFTS", "EAPPROVAL_MINE", "EAPPROVAL_INBOX", "EAPPROVAL_LEAVE"]), (BARE, "새직원", "USER", ["HOME"])]
         hashed = account_module.hash_password(PASSWORD)
         for no, (email, name, authority, menus) in enumerate(people, start=1):
             SESS[email] = secrets.token_hex(16)
@@ -146,7 +146,7 @@ def test_2_email_change_blocked_by_leftover_records(lc):
     execute("""INSERT INTO pay_slip01t (companyid, payym, useremail, paydate, pay_base) VALUES (%s, '2025-01', %s, '2025-01-25', 1)""", (C, ghost))
     try:
         r = lc.put("/api/company-users", ADMIN, json=_account(EMP, ghost))
-        assert r.status_code == 409 and "남아 있는 급여" in r.text
+        assert r.status_code == 409 and "급여 기록이 남아 있어" in r.text
         assert one("SELECT 1 AS x FROM user01t WHERE companyid = %s AND email = %s", (C, EMP))   # 아무것도 안 바뀜
         assert scalar("SELECT COUNT(*) FROM pay_slip01t WHERE companyid = %s AND useremail = %s", (C, EMP)) >= 1
     finally:
@@ -190,7 +190,7 @@ def test_4_retire_requires_confirm_then_deactivates(lc):
     assert row["useyn"] == "Y" and row["retiredate"] is None and row["session_id"]
     # 2차: 확인 → 즉시 비활성 · 세션 종료
     item = ok(lc.put("/api/users", HR, json=_info(EMP, retiredate="2026-11-15", confirm_retire=True)))["item"]
-    assert item["deactivated"] is True and item["useyn"] == "N" and item["workstatus"] == "RETIRED" and "로그인 차단" in item["notice"]
+    assert item["deactivated"] is True and item["useyn"] == "N" and item["workstatus"] == "RETIRED" and "로그인을 차단했습니다" in item["notice"]
     row = one("SELECT useyn, session_id, updated_by FROM user01t WHERE companyid = %s AND email = %s", (C, EMP))
     assert (row["useyn"], row["session_id"], row["updated_by"]) == ("N", None, HR)
     r = lc.get("/api/payroll/my", EMP)
@@ -198,7 +198,7 @@ def test_4_retire_requires_confirm_then_deactivates(lc):
     assert r.json()["detail"] == "퇴직 처리된 계정입니다 (퇴사일 2026-11-15). 접속이 종료되었습니다.", r.text   # 화면이 그대로 보여 줌
     # 로그인: 비밀번호가 맞을 때만 퇴직 안내, 틀리면 일반 실패 문구 (계정 존재 여부 비노출)
     r = _login(lc, EMP)
-    assert r.status_code == 401 and "퇴직 처리된 계정" in r.text and "2026-11-15" in r.text and "인사기록부" in r.text
+    assert r.status_code == 401 and "퇴직 처리된 계정" in r.text and "2026-11-15" in r.text and "관리자에게 문의" in r.text
     r = _login(lc, EMP, "wrong-password")
     assert r.status_code == 401 and "퇴직" not in r.text
     # 다시 저장해도(퇴사일 유지) 확인 없이 저장 — 이미 비활성
@@ -225,7 +225,7 @@ def test_5_retired_payroll_and_screens(lc):
 def test_6_reactivation_path(lc):
     # 퇴사일이 있으면 계정관리에서 '사용'으로 못 바꾼다
     r = lc.put("/api/company-users", ADMIN, json=_account(EMP))
-    assert r.status_code == 409 and "활성화 불가" in r.text and "인사기록부" in r.text
+    assert r.status_code == 409 and "사용으로 바꿀 수 없습니다" in r.text and "인사기록부" in r.text
     # 퇴사일 삭제 → 비활성 유지 안내 → 계정관리에서 사용 → 로그인
     item = ok(lc.put("/api/users", HR, json=_info(EMP)))["item"]
     assert item["useyn"] == "N" and item["workstatus"] == "ACTIVE" and "아직 중지" in item["notice"]
@@ -237,7 +237,7 @@ def test_7_retire_guards(lc):
     # 본인 · 상위 권한 · 다른 회사
     assert lc.put("/api/users", HR, json=_info(HR, retiredate="2026-12-01", confirm_retire=True)).status_code == 403
     r = lc.put("/api/users", HR, json=_info(ADMIN2, retiredate="2026-12-01", confirm_retire=True))
-    assert r.status_code == 403 and "SUBMASTER" in r.text
+    assert r.status_code == 403 and "고객사 관리자" in r.text and "SUBMASTER" not in r.text   # 화면 안내에 내부 권한 코드 노출 금지
     assert lc.put("/api/users", T02_MASTER, json=_info(BARE, retiredate="2026-12-01", confirm_retire=True)).status_code == 404
     assert one("SELECT useyn FROM user01t WHERE companyid = %s AND email = %s", (C, ADMIN2))["useyn"] == "Y"
     # 고객사 관리자는 다른 관리자를 퇴사 처리할 수 있다
@@ -249,7 +249,7 @@ def test_8_retire_approver_and_future_date(lc):
     ok(lc.put(f"{EA}/admin", ADMIN, json={"forms": [{"formcode": "TRIP", "useyn": True, "line": [APPR]}]}))
     # 계정관리 '사용중지' 확인창: 짧은 줄 (막히는 곳만)
     r = lc.put("/api/company-users", ADMIN, json=_account(APPR, useyn="N", name="결재직원"))
-    assert r.status_code == 409 and r.json()["detail"]["short"] == ["저장 · 신청 막힘: 전자결재(출장신청서)"], r.text
+    assert r.status_code == 409 and r.json()["detail"]["short"] == ["저장 · 신청이 막힘: 전자결재(출장신청서)"], r.text
     future = date(date.today().year + 1, 1, 31).isoformat()
     r = lc.put("/api/users", HR, json=_info(APPR, retiredate=future))
     assert r.status_code == 409

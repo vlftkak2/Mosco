@@ -55,7 +55,7 @@ def get_detail_rows(
     user: dict = Depends(security_module.get_current_user),
 ):
     if date_from and date_to and date_from > date_to:
-        raise HTTPException(status_code=422, detail="시작일은 종료일보다 뒤일 수 없습니다.")
+        raise HTTPException(status_code=422, detail="시작일은 종료일보다 늦을 수 없습니다.")
     if transactiontype and transactiontype not in {"RECEIPT", "PAYMENT"}:
         raise HTTPException(status_code=422, detail="수금/지급 구분 값이 올바르지 않습니다.")
     try:

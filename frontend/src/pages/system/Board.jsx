@@ -180,7 +180,7 @@ export default function Board() {
   const run = async (action) => {
     if (busy) return;
     setBusy(true);
-    try { await action(); } catch (error) { toast('처리 실패', errorText(error), 'red'); } finally { setBusy(false); }
+    try { await action(); } catch (error) { toast('게시글 처리 실패', errorText(error), 'red'); } finally { setBusy(false); }
   };
 
   const savePost = (form) => {
@@ -297,7 +297,7 @@ export default function Board() {
         {!detail ? <div className={classes.detailEmpty}>
           {detailLoading ? <Loader size="sm" color="red" /> : <>
             <span className={classes.detailEmptyIcon}><IconMessages size={28} stroke={1.5} /></span>
-            <b>글을 선택하세요</b>
+            <b>글을 선택해 주세요</b>
             <span>왼쪽 목록에서 글을 누르면 내용과 답글 대화가 여기에 열립니다.</span>
           </>}
         </div> : <>
@@ -357,7 +357,7 @@ export default function Board() {
           </div>
 
           {detailNoReply ? null : detail.can_reply ? <div className={classes.composer}>
-            <Textarea autosize minRows={2} maxRows={6} maxLength={20000} value={replyText} placeholder={result.is_operator ? '답변을 입력하세요' : '추가로 궁금한 점이나 답변에 대한 회신을 남겨 주세요'}
+            <Textarea autosize minRows={2} maxRows={6} maxLength={20000} value={replyText} placeholder={result.is_operator ? '답변을 입력해 주세요' : '추가로 궁금한 점이나 답변에 대한 회신을 남겨 주세요'}
               onChange={(event) => setReplyText(event.currentTarget.value)} disabled={busy}
               onKeyDown={(event) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) sendReply(); }} aria-label="답글 입력" />
             <div className={classes.composerBar}>

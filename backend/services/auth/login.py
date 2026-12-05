@@ -28,8 +28,7 @@ LOGIN_LIMITER_MAX_KEYS = 20000
 LOGIN_LOCKED_MESSAGE = "로그인 실패가 너무 많습니다. 10분 후 다시 시도해 주세요."
 LICENSE_EXPIRED_MESSAGE = "이용 기간(라이선스)이 종료되었습니다. 관리자에게 문의해 주세요."
 LOGIN_FAILED_MESSAGE = "계정 정보가 일치하지 않거나 회사 이용 상태를 확인할 수 없습니다."
-RETIRED_MESSAGE = ("인증 거부: 퇴직 처리된 계정입니다 (퇴사일 {date}, 계정 비활성). "
-                   "계정 상태는 회사 관리자가 인사 › 인사기록부 등록 · 관리 › 계정관리에서 관리합니다.")
+RETIRED_MESSAGE = "퇴직 처리된 계정입니다 (퇴사일 {date}). 회사 관리자에게 문의해 주세요."
 
 
 class LoginRateLimiter:

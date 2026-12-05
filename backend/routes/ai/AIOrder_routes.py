@@ -43,7 +43,7 @@ async def convert_order_preview(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="AI 주문서 인식 메뉴 권한이 없습니다.")
         extension, data, _ = await ai_order_module.read_limited_upload(file)
         if extension not in {".tif", ".tiff", ".heic", ".heif"}:
-            raise ai_order_module.AIOrderError(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "HEIC 또는 TIFF 이미지 변환 미리보기만 지원합니다.")
+            raise ai_order_module.AIOrderError(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "HEIC · TIFF 이미지만 미리보기로 변환할 수 있습니다.")
         content, media_type, filename = await asyncio.to_thread(ai_order_module.convert_image_preview, data)
         return Response(
             content=content,
@@ -74,7 +74,7 @@ async def analyze_order_document(
     if not idempotency_key or not _IDEMPOTENCY_PATTERN.fullmatch(idempotency_key):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="분석 요청 키가 올바르지 않습니다. 다시 분석 버튼을 눌러주세요.",
+            detail="분석 요청 정보가 올바르지 않습니다. 분석 버튼을 다시 눌러 주세요.",
         )
     try:
         has_access = await asyncio.to_thread(ai_order_module.check_user_access, companyid, email)
@@ -100,7 +100,7 @@ async def analyze_order_document(
     except Exception as exc:
         # Never return a database exception or connection string to the client.
         logger.error("AI order analyze endpoint failed company=%s error_type=%s", companyid, type(exc).__name__)
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="분석 요청을 처리하지 못했습니다. 서버 설정과 로그를 확인해주세요.") from exc
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="분석 요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.") from exc
     finally:
         await file.close()
 

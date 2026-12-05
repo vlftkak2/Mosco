@@ -154,7 +154,7 @@ function FavoriteList({ favoriteItems, pathname, navigate, onToggleFavorite, onR
   const shown = sort.order.map((id) => byId.get(id)).filter(Boolean).filter((item) => !query || includesText(item.label, query));
   const draggingItem = sort.draggingId ? byId.get(sort.draggingId) : null;
 
-  if (!favoriteItems.length) return <div className={classes.empty}>내 메뉴에 등록한 메뉴가 없습니다.<br />전체메뉴에서 별을 눌러 추가하세요.</div>;
+  if (!favoriteItems.length) return <div className={classes.empty}>내 메뉴에 등록한 메뉴가 없습니다.<br />전체메뉴에서 별을 눌러 추가해 주세요.</div>;
   if (!shown.length) return <div className={classes.empty}>검색 결과가 없습니다.</div>;
   return (
     <div ref={listRef} className={classes.favList} onClickCapture={sort.onClickCapture}>

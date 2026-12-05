@@ -209,7 +209,7 @@ function buildInsights(data) {
   const prepaid = attention.filter((row) => row.kind === '선급금');
   if (prepaid.length) {
     const amount = prepaid.reduce((sum, row) => sum + Math.abs(toNumber(row.pay)), 0);
-    items.push({ tone: 'info', text: <>선급금이 <b>{prepaid.length}곳 {won(amount)}</b> 있습니다. 매입으로 정리됐는지 확인하세요.</> });
+    items.push({ tone: 'info', text: <>선급금이 <b>{prepaid.length}곳 {won(amount)}</b> 있습니다. 매입으로 정리됐는지 확인해 주세요.</> });
   }
   const advance = attention.filter((row) => row.kind === '선수금');
   if (advance.length) {
@@ -263,7 +263,7 @@ export default function CustomerBalanceDashboard() {
       return;
     }
     if (range.date_from > range.date_to) {
-      notifications.show({ title: '조회기간 확인', message: '시작일은 종료일보다 뒤일 수 없습니다.', color: 'orange' });
+      notifications.show({ title: '조회기간 확인', message: '시작일은 종료일보다 늦을 수 없습니다.', color: 'orange' });
       return;
     }
     setInputs({ date_from: range.date_from, date_to: range.date_to });

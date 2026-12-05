@@ -28,14 +28,14 @@ export const RETURN_CONFIGS = {
   inbound: {
     kind: 'inbound', api: '/api/inbound-return', menu: '매입', title: '매입반품', party: '매입처', orgTitle: '원 매입전표', loadLabel: '매입전표 조회',
     orgDate: '매입일자', orgQty: '매입', listTitle: '매입반품 목록', detailTitle: '매입반품 상세',
-    newHint: '오른쪽 [매입전표 조회]로 반품할 매입전표를 고르세요. 그 매입 재고를 매출 · 가공 · 재고이동에 쓴 줄은 반품할 수 없습니다.',
+    newHint: '오른쪽 [매입전표 조회]로 반품할 매입전표를 골라 주세요. 그 매입 재고를 매출 · 가공 · 재고이동에 쓴 줄은 반품할 수 없습니다.',
     effect: '저장하면 그 매입 재고가 줄고 매입처 미지급금이 반품 공급가만큼 줄어듭니다.',
     lookupHint: '반품일자를 입력한 뒤 돌려보낼 매입전표와 줄을 선택합니다.',
   },
   outbound: {
     kind: 'outbound', api: '/api/outbound-return', menu: '매출', title: '매출반품', party: '매출처', orgTitle: '원 매출전표', loadLabel: '매출전표 조회',
     orgDate: '매출일자', orgQty: '판매', listTitle: '매출반품 목록', detailTitle: '매출반품 상세',
-    newHint: '오른쪽 [매출전표 조회]로 반품받을 매출전표를 고르세요. 판 양 안에서 언제든(수금 뒤에도) 반품할 수 있습니다.',
+    newHint: '오른쪽 [매출전표 조회]로 반품받을 매출전표를 골라 주세요. 판매한 수량 안에서는 수금 후에도 반품할 수 있습니다.',
     effect: '저장하면 원래 재고로 되돌아오고 매출처 미수금이 반품 공급가만큼 줄어듭니다. 반품이 붙은 매출은 수정 · 삭제할 수 없습니다.',
     lookupHint: '반품일자를 입력한 뒤 돌려받을 매출전표와 줄을 선택합니다.',
   },
@@ -191,7 +191,7 @@ export default function ReturnRegisterPage({ kind }) {
 
   const runSearch = useCallback(() => {
     if (filterInputs.date_from && filterInputs.date_to && filterInputs.date_from > filterInputs.date_to) {
-      notifications.show({ title: '조회 조건 확인', message: '시작일은 종료일보다 뒤일 수 없습니다.', color: 'orange' });
+      notifications.show({ title: '조회 조건 확인', message: '시작일은 종료일보다 늦을 수 없습니다.', color: 'orange' });
       return;
     }
     setFilters({ ...filterInputs, q: filterInputs.q.trim() });
@@ -357,7 +357,7 @@ export default function ReturnRegisterPage({ kind }) {
         void loadList(page, filters, pageSize);
         return;
       }
-      notifications.show({ title: `${config.title} 저장 완료`, message: `${data.receiptno} · 공급가 ${formatAmount(data.supply_amount)}원`, color: 'teal' });
+      notifications.show({ title: `${config.title} 저장 완료`, message: `${data.receiptno} ${config.title}을 저장했습니다 (공급가 ${formatAmount(data.supply_amount)}원).`, color: 'teal' });
       setLines([]);
       focusRef.current = data.receiptno;
       setFilters((current) => ({ ...current }));
@@ -410,7 +410,7 @@ export default function ReturnRegisterPage({ kind }) {
         void openReturnAfterSave(saved.receiptno);
         return;
       }
-      notifications.show({ title: `${config.title} 삭제 완료`, message: `${saved.receiptno} 을(를) 삭제했습니다. 재고가 반품 전으로 돌아갔습니다.`, color: 'teal' });
+      notifications.show({ title: `${config.title} 삭제 완료`, message: `${saved.receiptno} 전표를 삭제했습니다. 재고가 반품 전으로 돌아갔습니다.`, color: 'teal' });
       resetEditor();
       void loadList(page, filters, pageSize);
     } catch (error) {
@@ -544,7 +544,7 @@ export default function ReturnRegisterPage({ kind }) {
       setSaved((current) => (current?.receiptno === receiptno ? { ...current, manager: next } : current));
       setHeader((current) => ({ ...current, manager: next }));
       setReceipts((current) => current.map((row) => (row.receiptno === receiptno ? { ...row, manager: next } : row)));
-      notifications.show({ title: '담당자를 바꿨습니다', message: `${receiptno} · ${next || '(없음)'}`, color: 'teal' });
+      notifications.show({ title: '담당자 변경 완료', message: `${receiptno} 담당자를 바꿨습니다 (${next || '없음'}).`, color: 'teal' });
     } catch (error) {
       setHeader((current) => ({ ...current, manager: saved?.manager || '' }));
       notifications.show({ title: '담당자를 바꾸지 못했습니다', message: apiErrorMessage(error, '잠시 후 다시 시도해 주세요.'), color: 'red' });
@@ -693,7 +693,7 @@ export default function ReturnRegisterPage({ kind }) {
         <Box className={own.linesFooter}>
           {isNew && firstError
             ? <span className={own.statusLock}>{`${firstError.line.lineno}행 ${firstError.line.itemname || ''}: ${firstError.error}`}</span>
-            : <span className={own.hint} title={isNew ? '공급가 · 부가세 = 원 줄 금액 × 반품 비율 (마지막 반품은 남은 금액 전부). 저장할 때 서버가 같은 규칙으로 확정합니다.' : undefined}>{isNew ? '금액은 미리보기 · 저장할 때 확정됩니다' : ''}</span>}
+            : <span className={own.hint} title={isNew ? '공급가 · 부가세 = 원 줄 금액 × 반품 비율 (마지막 반품은 남은 금액 전부). 저장할 때 같은 규칙으로 금액이 확정됩니다.' : undefined}>{isNew ? '금액은 미리보기 · 저장할 때 확정됩니다' : ''}</span>}
           <span>수량 <strong>{totals.qtyText || formatNumber(totals.qty)}</strong> · 중량 <strong>{formatNumber(totals.weight)}KG</strong> · 공급가 <strong>{formatAmount(totals.supply)}원</strong> · 부가세 <strong>{formatAmount(totals.vat)}원</strong> · 합계 <strong>{formatAmount(totals.supply + totals.vat)}원</strong></span>
         </Box>
       </Paper>

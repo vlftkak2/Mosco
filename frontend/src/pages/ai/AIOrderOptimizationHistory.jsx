@@ -368,7 +368,7 @@ export function HistoryModal({ opened, kind, material, context, onClose, onApply
     ? { listTitle: '이력', count: shown.length, listHint: shown.length ? `고를 수 있는 이력 ${fmt(fitCount, 0)}건 (위쪽)` : '', selectedCount: pickedRows.length,
       onClearSelection: () => setChecked([]), onApply: () => { onApply(pickedRows); onClose(); }, applyLabel: APPLY_LABEL[kind], applyDisabled: !pickedRows.length, footerActions: processFooter }
     : tab === 'sales'
-      ? { listTitle: '출고 규격', count: salesGroups.length, listHint: '행을 눌러 규격을 고르세요', selectedCount: picked ? 1 : 0,
+      ? { listTitle: '출고 규격', count: salesGroups.length, listHint: '행을 눌러 규격을 골라 주세요', selectedCount: picked ? 1 : 0,
         onClearSelection: () => setPicked(null), onApply: addCandidate, applyLabel: '가공 후보 추가', applyDisabled: !picked }
       : { listTitle: '배치 미리보기', count: undefined, listHint: isCoil ? '현재 원자재 폭에 몇 칼 들어가는지 보여 줍니다' : '', selectedCount: manual ? 1 : 0, selectionLabel: '입력',
         onApply: addCandidate, applyLabel: '가공 후보 추가', applyDisabled: !manual };
@@ -500,7 +500,7 @@ export function HistoryModal({ opened, kind, material, context, onClose, onApply
         })}
         {!salesGroups.length && <tr><td colSpan={salesColumnsDef.length} className={pickerClasses.emptyCell}>
           <PickerEmpty title={candidates.loading ? '출고 이력을 불러오는 중입니다' : candidates.error ? '출고 이력을 불러오지 못했습니다' : salesQuery ? '검색 조건에 맞는 출고 규격이 없습니다' : `"${context.itemname}" 출고 이력이 없습니다`}
-            description={candidates.loading ? '' : candidates.error ? `${candidates.error} 잠시 후 탭을 다시 눌러 주세요. 급하면 [직접 입력] 탭을 써 주세요.` : `[직접 입력] 탭에서 제품 ${isCoil ? '폭' : '길이'}을 넣어 주세요.`} />
+            description={candidates.loading ? '' : candidates.error ? `${candidates.error} 잠시 후 탭을 다시 눌러 주세요. 급한 경우 [직접 입력] 탭을 이용해 주세요.` : `[직접 입력] 탭에서 제품 ${isCoil ? '폭' : '길이'}을 넣어 주세요.`} />
         </td></tr>}
         </tbody>
       </table>

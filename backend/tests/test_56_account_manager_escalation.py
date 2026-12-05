@@ -1,4 +1,5 @@
-"""계정관리 권한 상승 방지: 계정관리 메뉴만 받은 사용자가 관리자(SUBMASTER) · 권한 많은 계정을 만들거나 빼앗지 못한다."""
+"""계정관리 (12/05 변경): 고객사에서는 고객사 관리자(SUBMASTER)만 쓴다.
+일반 사용자는 예전에 계정관리 메뉴 행을 받았어도 쓸 수 없고, 관리자는 자기 회사 계정에 전권(관리자 추가 · 승격 · 비밀번호 재설정 · 삭제)."""
 import secrets
 
 import pytest
@@ -56,36 +57,29 @@ def _password(email):
     return one("SELECT password FROM user01t WHERE companyid = %s AND email = %s", (C, email))["password"]
 
 
-def test_plain_account_manager_cannot_create_or_take_over_admins(accounts):
+def test_plain_user_cannot_use_account_management(accounts):
     call = accounts
-    # 관리자(SUBMASTER) 계정 생성 불가, 일반 계정 생성은 가능
-    assert call("POST", ACTOR, json={"companyid": C, "username": "새관리자", "email": NEW, "password": PW,
-                                     "authority": "SUBMASTER"}).status_code == 403
+    # ACTOR 는 일반 사용자인데 계정관리 메뉴 행이 남아 있다 → 권한(일반 사용자)이 우선해 꺼짐
+    assert call("GET", ACTOR, params={"companyid": C}).status_code == 403
+    assert call("POST", ACTOR, json={"companyid": C, "username": "새직원", "email": NEW, "password": PW}).status_code == 403
+    assert call("PUT", ACTOR, json=_update(PLAIN, password=PW)).status_code == 403
+    assert call("DELETE", ACTOR, params={"companyid": C, "email": PLAIN}).status_code == 403
     assert not one("SELECT 1 FROM user01t WHERE email = %s", (NEW,))
-    assert call("POST", ACTOR, json={"companyid": C, "username": "새직원", "email": NEW, "password": PW}).status_code == 201
-
-    # SUBMASTER 계정: 비밀번호 · 이름 수정 불가, 일반 계정을 SUBMASTER 로 올리기 불가
-    before = _password(SUB)
-    assert call("PUT", ACTOR, json=_update(SUB, "SUBMASTER", PW)).status_code == 403
-    assert call("PUT", ACTOR, json=_update(SUB, "SUBMASTER")).status_code == 403
-    assert call("PUT", ACTOR, json=_update(PLAIN, "SUBMASTER")).status_code == 403
-    assert _password(SUB) == before
-    assert one("SELECT authority FROM user01t WHERE email = %s", (PLAIN,))["authority"] == "USER"
-
-    # 나에게 없는 메뉴(급여)를 가진 계정의 비밀번호는 못 바꾼다 / 메뉴가 같거나 적은 계정은 바꿀 수 있다
-    before = _password(RICH)
-    assert call("PUT", ACTOR, json=_update(RICH, password=PW)).status_code == 403
-    assert _password(RICH) == before
-    assert call("PUT", ACTOR, json=_update(PLAIN, password=PW)).status_code == 200
-    assert _password(PLAIN) != "x"
+    assert _password(PLAIN) == "x"
 
 
-def test_submaster_keeps_admin_rights_but_not_beyond_own_menus(accounts):
+def test_submaster_has_full_control_of_company_accounts(accounts):
     call = accounts
+    # 관리자 추가 · 일반 사용자를 관리자로 승격
     assert call("POST", SUB, json={"companyid": C, "username": "새관리자", "email": NEW, "password": PW,
                                    "authority": "SUBMASTER"}).status_code == 201
     assert call("PUT", SUB, json=_update(PLAIN, "SUBMASTER")).status_code == 200
-    # SUBMASTER 라도 자기에게 없는 메뉴를 가진 계정의 비밀번호는 못 바꾼다
-    assert call("PUT", SUB, json=_update(RICH, password=PW)).status_code == 403
-    # 이름 · 사용여부 같은 일반 수정은 그대로 가능
-    assert call("PUT", SUB, json=_update(RICH, username="이름만")).status_code == 200
+    # 자기에게 없는 메뉴(급여)를 가진 계정의 비밀번호도 재설정할 수 있다
+    before = _password(RICH)
+    assert call("PUT", SUB, json=_update(RICH, password=PW)).status_code == 200
+    assert _password(RICH) != before
+    # 다른 관리자 계정 삭제도 가능 (자기 계정 · 마지막 관리자는 여전히 막힘)
+    assert call("DELETE", SUB, params={"companyid": C, "email": NEW}).status_code == 200
+    assert call("DELETE", SUB, params={"companyid": C, "email": SUB}).status_code == 409
+    # 다른 회사 계정은 여전히 못 다룬다
+    assert call("GET", SUB, params={"companyid": "T02"}).status_code == 403

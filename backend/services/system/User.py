@@ -159,11 +159,11 @@ def _check_retire(cursor, user: dict, target: dict, data: "UserInfoInput") -> No
     platform_admin = user.get("companyid") == PLATFORM_COMPANY and actor_authority == "MASTER"
     target_authority = str(target["authority"] or "USER").upper()
     if target["email"].lower() == actor_email:
-        raise PermissionError("퇴사 처리 불가: 로그인한 본인 계정은 퇴사 처리할 수 없습니다 (처리 즉시 세션이 종료됨). 다른 관리자가 처리하세요.")
+        raise PermissionError("본인 계정은 퇴사 처리할 수 없습니다. 다른 관리자에게 요청해 주세요.")
     if target_authority == "MASTER" and not platform_admin:
-        raise PermissionError("퇴사 처리 불가: 플랫폼 관리자(MASTER) 계정은 모스코 최종관리자만 비활성화할 수 있습니다.")
+        raise PermissionError("최종관리자 계정은 모스코 최종관리자만 퇴사 처리할 수 있습니다.")
     if target_authority == "SUBMASTER" and not (platform_admin or actor_authority == "SUBMASTER"):
-        raise PermissionError("퇴사 처리 불가: 고객사 관리자(SUBMASTER) 계정은 고객사 관리자만 비활성화할 수 있습니다.")
+        raise PermissionError("고객사 관리자 계정은 고객사 관리자만 퇴사 처리할 수 있습니다.")
     if target_authority in ("SUBMASTER", "MASTER"):
         cursor.execute(
             """SELECT COUNT(*) AS n FROM user01t WHERE companyid = %s AND UPPER(COALESCE(authority, '')) = %s
@@ -171,8 +171,8 @@ def _check_retire(cursor, user: dict, target: dict, data: "UserInfoInput") -> No
             (user["companyid"], target_authority, target["email"]),
         )
         if cursor.fetchone()["n"] == 0:
-            raise ValueError(f"퇴사 처리 불가: 마지막 활성 {'고객사 관리자(SUBMASTER)' if target_authority == 'SUBMASTER' else '최종관리자(MASTER)'} 계정입니다. "
-                             "다른 관리자 계정을 먼저 활성화하세요.")
+            raise ValueError(f"마지막 {'고객사 관리자' if target_authority == 'SUBMASTER' else '최종관리자'} 계정이라 퇴사 처리할 수 없습니다. "
+                             "다른 관리자 계정을 먼저 사용 상태로 바꿔 주세요.")
     if data.confirm_retire:
         return
     impacts = account_module.deactivation_impacts(cursor, user["companyid"], target["email"])
@@ -229,12 +229,12 @@ def update_user(user: dict, data: UserInfoInput):
                  retiring, retiring, user.get("email"), user["companyid"], data.email],
             )
     except pg_errors.UniqueViolation as error:
-        raise ValueError(f"사원번호 {data.empno} 은(는) 이미 다른 사용자가 쓰고 있습니다.") from error
+        raise ValueError(f"사원번호 {data.empno}은(는) 이미 다른 사용자가 쓰고 있습니다.") from error
     item = get_user(user, data.email)
     item["deactivated"] = retiring
     item["notice"] = ""
     if retiring:
-        item["notice"] = "로그인 차단됨 (계정 중지)"
+        item["notice"] = "로그인을 차단했습니다 (계정 중지)."
     elif not data.retiredate and target["retiredate"] and target["useyn"] != "Y":
-        item["notice"] = "퇴사일 삭제됨. 계정은 아직 중지 → 관리 › 계정관리에서 '사용'으로 변경"
+        item["notice"] = "퇴사일을 삭제했습니다. 계정은 아직 중지 상태입니다 (관리 › 계정관리에서 '사용'으로 변경)."
     return item

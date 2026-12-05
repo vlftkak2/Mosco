@@ -264,7 +264,7 @@ export default function OutboundStockPickerModal({ opened, receiptno = '', exist
         return;
       }
       if (weight > weightCap(stock, qty) + 1e-9) {
-        notifications.show({ title: '매출량 확인', message: `${stock.itemname}: 중량은 수량 ${qty}에 해당하는 ${weightCap(stock, qty)}kg 이하로 입력하세요.`, color: 'orange' });
+        notifications.show({ title: '매출량 확인', message: `${stock.itemname}: 중량은 수량 ${qty}에 해당하는 ${weightCap(stock, qty)}kg 이하로 입력해 주세요.`, color: 'orange' });
         return;
       }
       if (!unitpriceText || !Number.isFinite(unitprice) || unitprice < 0) {
@@ -308,8 +308,8 @@ export default function OutboundStockPickerModal({ opened, receiptno = '', exist
       <Button size="sm" color="red" leftSection={<IconSearch size={15} />} onClick={runSearch} loading={loading}>조회</Button>
       <Button size="sm" variant="default" onClick={() => setFilterInputs(openingFilters())}>초기화</Button>
     </>}
-    guide={<p>체크한 행의 매출단가·수량·중량을 입력한 뒤 [선택 재고 반영]을 누르세요. 수량을 바꾸면 중량은 잔량 비율대로 계산됩니다. 중량 증감은 반영 후 매출 상세의 조정(kg)에 입력합니다.</p>}
-    listTitle="매출 가능 재고" count={total} loading={loading} listHint="행 또는 체크박스를 눌러 선택하고, 단가·수량·중량은 표에서 바로 입력하세요"
+    guide={<p>체크한 행의 매출단가·수량·중량을 입력한 뒤 [선택 재고 반영]을 눌러 주세요. 수량을 바꾸면 중량은 잔량 비율대로 계산됩니다. 중량 증감은 반영 후 매출 상세의 조정(kg)에 입력합니다.</p>}
+    listTitle="매출 가능 재고" count={total} loading={loading} listHint="행 또는 체크박스를 눌러 선택하고, 단가·수량·중량은 표에서 바로 입력해 주세요"
     selectedCount={selectedCount} onClearSelection={() => setSelected({})}
     pagination={<>
       <Pagination size="sm" color="red" total={Math.max(1, Math.ceil(total / pageSize))} value={page} onChange={(next) => load(next, filters, pageSize)} siblings={1} disabled={loading || !total} />

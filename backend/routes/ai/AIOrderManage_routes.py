@@ -137,7 +137,7 @@ async def confirm(payload: ConfirmRequest, user: dict = Depends(authorized_user)
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
         logger.exception("Order confirmation failed company=%s error_type=%s", user["companyid"], type(exc).__name__)
-        raise HTTPException(500, "주문확정 저장에 실패했습니다. 다시 시도해주세요.") from exc
+        raise HTTPException(500, "주문확정 저장에 실패했습니다. 다시 시도해 주세요.") from exc
 
 
 @router.post("/manual")
@@ -151,7 +151,7 @@ async def create_manual(payload: ManualOrderRequest, user: dict = Depends(author
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
         logger.exception("Manual order save failed company=%s error_type=%s", user["companyid"], type(exc).__name__)
-        raise HTTPException(500, "수기 주문 저장에 실패했습니다. 다시 시도해주세요.") from exc
+        raise HTTPException(500, "수기 주문 저장에 실패했습니다. 다시 시도해 주세요.") from exc
 
 
 @router.get("")
@@ -218,7 +218,7 @@ async def cancel_confirmed(orderid: str, user: dict = Depends(authorized_user)):
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
         logger.exception("Order cancellation failed company=%s error_type=%s", user["companyid"], type(exc).__name__)
-        raise HTTPException(500, "주문확정 취소에 실패했습니다. 다시 시도해주세요.") from exc
+        raise HTTPException(500, "주문확정 취소에 실패했습니다. 다시 시도해 주세요.") from exc
     if not cancelled:
         raise HTTPException(404, "확정 주문을 찾을 수 없습니다.")
     return {"orderid": orderid, "cancelled": True}

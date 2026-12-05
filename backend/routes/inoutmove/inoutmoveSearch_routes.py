@@ -48,7 +48,7 @@ def get_transfer_documents(
 def get_transfer_document(receiptno: str, user: dict = Depends(security_module.get_current_user)):
     document = search_module.get_transfer_document(user["companyid"], receiptno)
     if not document:
-        raise HTTPException(status_code=404, detail="재고이전 전표를 찾을 수 없습니다.")
+        raise HTTPException(status_code=404, detail="재고이동 전표를 찾을 수 없습니다.")
     return {"success": True, "item": document}
 
 
@@ -87,7 +87,7 @@ def get_transfer_details(
             ),
         }
     except Exception as error:
-        raise HTTPException(status_code=500, detail="재고이전현황을 조회하지 못했습니다.") from error
+        raise HTTPException(status_code=500, detail="재고이동 현황을 조회하지 못했습니다.") from error
 
 
 @router.get("/details/export")
@@ -123,7 +123,7 @@ def export_transfer_details(
         )
     except Exception as error:
         os.unlink(temp_file.name)
-        raise HTTPException(status_code=500, detail="재고이동현황 엑셀 파일을 만들지 못했습니다.") from error
+        raise HTTPException(status_code=500, detail="재고이동 현황 엑셀 파일을 만들지 못했습니다.") from error
 
     filename = f"재고이동현황_{date.today():%Y%m%d}.xlsx"
     return FileResponse(

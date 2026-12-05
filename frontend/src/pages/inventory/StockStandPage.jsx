@@ -16,6 +16,7 @@ import inboundClasses from '../../styles/pages/InboundRegister.module.css';
 import itemMasterClasses from '../../styles/pages/ItemMaster.module.css';
 import classes from '../../styles/pages/StockStand.module.css';
 import { applyExcelHeaderStyle } from '../../utils/excelHeaderStyle';
+import { baseQuantity, basisOfUnit, roundMoney } from '../../utils/priceBasis';
 import useErpPageRibbon from '../../components/common/useErpPageRibbon';
 import ErpBreadcrumb from '../../components/common/ErpBreadcrumb';
 import ExcelBulkActions from '../../components/common/ExcelBulkActions';
@@ -30,7 +31,7 @@ import { fetchAllPages, loadMaster, peekMaster } from '../../utils/masterCache';
 
 // 지난번에 받은 코드 목록 (없으면 빈 목록) — 화면 첫 그림부터 창고·단위·강종 선택지가 보이게
 // 캐시에는 사용중지 코드까지 담는다(use=false): 선택지는 사용 중인 것만, 사용중지 코드는 저장된 행의 이름 표시에만 쓴다
-const activeStandCodes = (all) => (all || []).filter((item) => item.use !== false).map((item) => ({ code: item.code, name: item.name }));
+const activeStandCodes = (all) => (all || []).filter((item) => item.use !== false).map((item) => ({ code: item.code, name: item.name, basis: item.basis || '' }));
 const inactiveStandNames = (all) => new Map((all || []).filter((item) => item.use === false).map((item) => [String(item.code || '').trim(), item.name]));
 const buildStandMasters = ({ quantity, warehouse, price, material, surface }) => ({
   quantity: activeStandCodes(quantity), warehouse: activeStandCodes(warehouse), price: activeStandCodes(price),
@@ -80,11 +81,11 @@ const STOCK_GRID_COLUMNS = [
 ];
 // Reasons (from the server's delete_block) why a saved opening-stock line cannot be deleted.
 const DELETE_BLOCK_TEXT = {
-  MISSING: '현재고 원천행을 찾을 수 없습니다',
+  MISSING: '연결된 현재고를 찾을 수 없습니다',
   USED: '현재고 수량·중량이 사용되었습니다',
   OUTBOUND: '출고에 사용되었습니다',
   PROCESS: '가공에 사용되었습니다',
-  TRANSFER: '재고이전에 사용되었습니다',
+  TRANSFER: '재고이동에 사용되었습니다',
 };
 const OPTIONAL_INPUT_FIELDS = new Set(STOCK_GRID_COLUMNS
   .filter(([key, label]) => GRID_FIELDS.includes(key) && !label.endsWith('*') && key !== 'unitamt')
@@ -165,17 +166,13 @@ const calculateAmounts = (row, priceOptions) => {
     if (!String(row.unitprice ?? '').trim()) return { supplyamt: '', vat: '', unitamt: '' };
     const unitprice = Number(row.unitprice);
     if (!Number.isFinite(unitprice)) return { supplyamt: '', vat: '', unitamt: '' };
-    const unitName = priceOptions.find((option) => option.code === row.unit)?.name || '';
-    const unitToken = `${row.unit || ''} ${unitName}`.toLocaleUpperCase();
-    let basis;
-    if (/QTY|COUNT|(^|[\s_-])(EA|PCS)([\s_-]|$)/.test(unitToken) || unitToken.includes('수량')) basis = Number(row.qty);
-    else if (/LENGTH|METER|(^|[\s_-])(M|MTR)([\s_-]|$)/.test(unitToken) || unitToken.includes('길이')) basis = Number(row.length);
-    else basis = /TON|톤/.test(unitToken) ? Number(row.weight) / 1000 : Number(row.weight);
+    // 계산 기준 = 단가단위의 '계산 기준' (utils/priceBasis, 서버 PriceUnit 과 같은 규칙)
+    const basis = baseQuantity(basisOfUnit(row.unit, priceOptions), { weight: row.weight, qty: row.qty, length: row.length });
     if (!Number.isFinite(basis)) return { supplyamt: '', vat: '', unitamt: '' };
-    supplyamt = Number((basis * unitprice).toFixed(2));
+    supplyamt = roundMoney(basis * unitprice);
   }
   if (!Number.isFinite(supplyamt)) return { supplyamt: '', vat: '', unitamt: '' };
-  const vat = row.vat_manual ? Number(row.vat || 0) : Number((supplyamt * 0.1).toFixed(2));
+  const vat = row.vat_manual ? Number(row.vat || 0) : roundMoney(supplyamt * 0.1);
   if (!Number.isFinite(vat)) return { supplyamt: '', vat: '', unitamt: '' };
   return { supplyamt: supplyamt.toFixed(2), vat: vat.toFixed(2), unitamt: (supplyamt + vat).toFixed(2) };
 };
@@ -1037,7 +1034,7 @@ const StockGridRowCells = memo(function StockGridRowCells({ row, rowNumber, isSe
         }}
         className={`${codeClasses.cellInput} ${['unitamt', 'supplyamt', 'vat'].includes(key) ? outboundClasses.amountInput : ''} ${key === 'itemcode' || key === 'itemname' || key === 'customname' || masterKey ? outboundClasses.itemCodePickerInput : ''}`}
         aria-label={STOCK_GRID_COLUMNS.find(([columnKey]) => columnKey === key)?.[1] || key}
-        title={key === 'itemcode' || key === 'itemname' ? '더블클릭하여 품목 선택' : masterKey ? '더블클릭하여 마스터 코드 선택' : undefined}
+        title={key === 'itemcode' || key === 'itemname' ? '더블클릭하여 품목 선택' : masterKey ? '더블클릭하여 코드 선택' : undefined}
         data-row-id={row.id}
         data-field={key}
         inputMode={['myrtle', 'thickness', 'width', 'length', 'qty', 'weight', 'unitprice', 'supplyamt', 'vat'].includes(key) ? 'decimal' : undefined}
@@ -1086,7 +1083,7 @@ const StockGridRowCells = memo(function StockGridRowCells({ row, rowNumber, isSe
   const amounts = calculateAmounts(row, masters.price);
 
   return <>
-    <GridCell className={codeClasses.checkCol} title={saved && row.delete_block ? `삭제 불가 · ${DELETE_BLOCK_TEXT[row.delete_block] || row.delete_block}`
+    <GridCell className={codeClasses.checkCol} title={saved && row.delete_block ? `삭제 불가 · ${DELETE_BLOCK_TEXT[row.delete_block] || '다른 전표에서 사용 중입니다'}`
       : saved && row.linked_orders ? `삭제 불가 · ${linkedReason(row.linked_orders)}` : undefined}>
       {/* Saved lines can be selected for deletion only while their stock source row is unused (and not held by a confirmed plan). */}
       <input type="checkbox" checked={isSelected} disabled={saving || (saved && (Boolean(row.delete_block) || Boolean(row.linked_orders)))} onChange={(event) => handlers.toggleRowSelection(row.id, event.nativeEvent.shiftKey)} />
@@ -1132,7 +1129,7 @@ export default function StockStandPage() {
   const askDiscard = useCallback((action) => new Promise((resolve) => {
     discardResolveRef.current?.(false);
     discardResolveRef.current = resolve;
-    setDiscardMessage(`저장하지 않은 변경사항이 있습니다. ${action} 변경 내용이 사라집니다. 계속할까요?`);
+    setDiscardMessage(`저장하지 않은 변경 사항이 있습니다. ${action} 변경 내용이 사라집니다. 계속할까요?`);
   }), []);
   const answerDiscard = useCallback((confirmed) => {
     const resolve = discardResolveRef.current;
@@ -1304,7 +1301,7 @@ export default function StockStandPage() {
       const { data } = await axios.get(`/api/code-master/groups/${groupcode}/items`, { ...authConfig(), params: { page: pageNumber, page_size: 200, include_total: true } });
       return { items: data.items || [], total: data.total || 0 };
     }, 200);
-    return all.map((item) => ({ code: item.code, name: item.name, use: Boolean(item.use) }));
+    return all.map((item) => ({ code: item.code, name: item.name, use: Boolean(item.use), basis: item.properties?.[0] || '' }));
   }), []);
 
   useEffect(() => {
@@ -1731,7 +1728,7 @@ export default function StockStandPage() {
     if (index < 0) return;
     const source = rows[index];
     if (duplicate && source.lineno) {
-      notifications.show({ title: '행 복제', message: '저장된 기초재고 행은 복제할 수 없습니다. 신규 입력 행에서 Ctrl+Shift+Enter 를 눌러 주세요.', color: 'orange' });
+      notifications.show({ title: '행 복제', message: '저장된 기초재고 행은 복제할 수 없습니다. 신규 입력 행에서 Ctrl+Shift+Enter를 눌러 주세요.', color: 'orange' });
       return;
     }
     const row = duplicate
@@ -2046,7 +2043,7 @@ export default function StockStandPage() {
               row.customname = matches[0].customername;
             }
           } else {
-            row.customerResolveError = '활성 거래처 마스터에서 거래처코드를 찾을 수 없습니다';
+            row.customerResolveError = '사용 중인 거래처에서 거래처코드를 찾을 수 없습니다';
           }
         } else if (row.customname) {
           const matches = activeCustomers[row.customname.toLocaleLowerCase()] || [];
@@ -2056,7 +2053,7 @@ export default function StockStandPage() {
           } else if (matches.length > 1) {
             row.customerResolveError = '거래처명이 중복되어 거래처코드가 필요합니다';
           } else {
-            row.customerResolveError = `활성 거래처 마스터에서 거래처명을 찾을 수 없습니다: ${row.customname}`;
+            row.customerResolveError = `사용 중인 거래처에서 거래처명을 찾을 수 없습니다: ${row.customname}`;
           }
         }
         if (row.itemcode) {
@@ -2071,7 +2068,7 @@ export default function StockStandPage() {
           } else if (matches.length > 1) {
             row.itemResolveError = '품명이 중복되어 품목코드가 필요합니다';
           } else {
-            row.itemResolveError = '활성 품목 마스터에서 품명을 찾을 수 없습니다';
+            row.itemResolveError = '사용 중인 품목에서 품명을 찾을 수 없습니다';
           }
         }
         row.materialname = masters.material.find((option) => option.code === row.materialcode)?.name || '';
@@ -2120,7 +2117,7 @@ export default function StockStandPage() {
   const save = async () => {
     let newRows = rows.filter((row) => !row.lineno && hasRowInput(row));
     if (!newRows.length && !changedPriceRows.length) {
-      notifications.show({ title: '저장할 변경사항 없음', message: '새 기초재고를 입력하거나 단가 정보를 변경해 주세요.', color: 'blue' });
+      notifications.show({ title: '저장할 내용 없음', message: '새 기초재고를 입력하거나 단가 정보를 변경해 주세요.', color: 'blue' });
       return;
     }
     const pendingItemRows = newRows.filter((row) => !row.itemcode.trim() && row.itemname.trim());
@@ -2140,7 +2137,7 @@ export default function StockStandPage() {
           const byName = data.names?.[value.toLocaleLowerCase()] || [];
           const match = byCode || (byName.length === 1 ? byName[0] : null);
           if (match) resolvedById.set(row.id, match);
-          else unresolved.push(`${rows.indexOf(row) + 1}행 ${byName.length > 1 ? '품명이 중복되어 품목코드가 필요합니다' : '활성 품목 마스터에서 품명을 찾을 수 없습니다'}`);
+          else unresolved.push(`${rows.indexOf(row) + 1}행 ${byName.length > 1 ? '품명이 중복되어 품목코드가 필요합니다' : '사용 중인 품목에서 품명을 찾을 수 없습니다'}`);
         });
         if (unresolved.length) {
           notifications.show({ title: '품목 정보 확인', message: unresolved.slice(0, 5).join(' / '), color: 'orange', autoClose: 9000 });
@@ -2235,7 +2232,7 @@ export default function StockStandPage() {
       const resultParts = [];
       if (newRows.length) resultParts.push(`${newRows.length}건 등록`);
       if (changedPriceRows.length) resultParts.push(`${changedPriceRows.length}건 단가정보 수정`);
-      notifications.show({ title: '기초재고 저장 완료', message: `${resultParts.join(', ')}했습니다. 저장된 행은 단가기준·기초단가를 수정할 수 있고, 기초금액은 자동 계산됩니다.`, color: 'teal' });
+      notifications.show({ title: '기초재고 저장 완료', message: `${resultParts.join(', ')}했습니다.`, color: 'teal' });
       if (newRows.length) {
         const savedDates = newRows.map((row) => row.standdate || standdate).filter(Boolean).sort();
         const savedDateFrom = savedDates[0] || dateFrom;
@@ -2415,7 +2412,7 @@ export default function StockStandPage() {
       <Group className={`${sharedClasses.panelHeader} ${codeClasses.codeHeader} ${classes.codeHeader}`} justify="space-between" align="flex-start" wrap="wrap" gap="sm">
         <Group gap={8} align="center"><Text className={classes.sectionTitle} fw={700}>기초재고등록</Text><Badge color="gray" variant="light">{displayRowCount.toLocaleString()}행</Badge>
           {/* Shown inline in the header (not as a separate bar) so checking rows never pushes the grid down. */}
-          {selectedNewCount > 1 && <Text size="xs" c="red" fw={600}>마스터 값 변경 시 {selectedNewCount}개 행에 일괄 적용됩니다.</Text>}
+          {selectedNewCount > 1 && <Text size="xs" c="red" fw={600}>값을 바꾸면 선택한 {selectedNewCount}개 행에 함께 적용됩니다.</Text>}
         </Group>
         <Group className={classes.headerActions} gap={7} align="center" wrap="wrap">
           <ExcelBulkActions
@@ -2461,7 +2458,7 @@ export default function StockStandPage() {
             </Table>
             {busy ? <Box className={classes.emptyTableMessage}>{'표시할 기초재고가 없습니다.'}</Box> : (
               <Box className={`${classes.emptyTableMessage} ${classes.emptyPasteTarget}`} tabIndex={0} role="textbox" aria-label="기초재고 붙여넣기" onPaste={handleEmptyGridPaste}>
-                {'표시할 기초재고가 없습니다. 추가를 누르거나, 여기를 클릭하고 엑셀 범위를 붙여넣으세요 (Ctrl+V · 기초일자 칸부터).'}
+                {'표시할 기초재고가 없습니다. 추가를 누르거나, 여기를 클릭하고 엑셀 범위를 붙여넣어 주세요 (Ctrl+V · 기초일자 칸부터).'}
               </Box>
             )}
           </Box>

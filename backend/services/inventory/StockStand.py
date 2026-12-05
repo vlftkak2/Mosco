@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from services.closing import MonthClose as month_close_module
 from services.inventory import CurrentStock as current_stock_module
 from services.inventory import stock_cost as stock_cost_module
+from services.masterdata import PriceUnit as price_unit_module
 
 logger = logging.getLogger(__name__)
 
@@ -120,11 +121,11 @@ _DELETE_BLOCK_SQL = """CASE
                    AND m.stocksourceno = cs.sourceno AND m.stocksourceline = cs.sourceline) THEN 'TRANSFER'
 END"""
 _DELETE_BLOCK_TEXT = {
-    "MISSING": "현재고 원천행을 찾을 수 없습니다",
+    "MISSING": "연결된 현재고를 찾을 수 없습니다",
     "USED": "현재고 수량·중량이 사용되었습니다",
     "OUTBOUND": "출고에 사용되었습니다",
     "PROCESS": "가공에 사용되었습니다",
-    "TRANSFER": "재고이전에 사용되었습니다",
+    "TRANSFER": "재고이동에 사용되었습니다",
 }
 
 
@@ -311,27 +312,19 @@ def resolve_active_customers(companyid: str, customernames: list[str]):
     return matches
 
 
-def _calculate_unitamt(qty, length, weight, unitprice, unit: str, price_units: dict[str, str]):
+def _calculate_unitamt(qty, length, weight, unitprice, unit: str, price_bases: dict[str, str]):
+    """공급가 = 기준량 × 단가. 계산 기준은 단가단위의 '계산 기준' (price_bases = PriceUnit.load). 기준량이 비면 None."""
     if unitprice is None:
         return None
-    unit_price = Decimal(str(unitprice))
-    unit_token = f"{unit or ''} {price_units.get(unit or '', '')}".upper()
-    if "QTY" in unit_token or "COUNT" in unit_token or "수량" in unit_token or unit_token.strip() in {"EA", "PCS"}:
-        basis = qty
-    elif "LENGTH" in unit_token or "METER" in unit_token or "길이" in unit_token or unit_token.strip() in {"M", "MTR"}:
-        basis = length
-    else:
-        basis = weight
-        if basis is not None and ("TON" in unit_token or "톤" in unit_token):
-            basis = Decimal(str(basis)) / Decimal("1000")
-    if basis is None:
+    basis = price_unit_module.basis_of(price_bases, unit)
+    if {price_unit_module.TON: weight, price_unit_module.QTY: qty, price_unit_module.LENGTH: length}.get(basis, weight) is None:
         return None
-    return (Decimal(str(basis)) * unit_price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return price_unit_module.supply_amount(basis, weight, qty, length, unitprice)
 
 
-def _calculate_amounts(qty, length, weight, unitprice, unit: str, price_units: dict[str, str], *, supplyamt=None, vat=None, supplyamt_manual=False, vat_manual=False):
+def _calculate_amounts(qty, length, weight, unitprice, unit: str, price_bases: dict[str, str], *, supplyamt=None, vat=None, supplyamt_manual=False, vat_manual=False):
     supply = (Decimal(str(supplyamt or 0)) if supplyamt_manual
-              else _calculate_unitamt(qty, length, weight, unitprice, unit, price_units))
+              else _calculate_unitamt(qty, length, weight, unitprice, unit, price_bases))
     if supply is None:
         return None, None, None
     tax = (Decimal(str(vat or 0)) if vat_manual
@@ -426,6 +419,7 @@ def save_stand_items(companyid: str, companyname: str, standdate: date, items: l
             if errors:
                 raise ValueError("기초재고 입력을 확인해 주세요. " + " / ".join(errors[:5]))
 
+            price_bases = price_unit_module.load(cursor, companyid)
             cursor.execute("SELECT COALESCE(MAX(lineno), 0) FROM StandStock01t WHERE companyid = %s", (companyid,))
             next_lineno = cursor.fetchone()[0] + 1
             values = []
@@ -436,7 +430,7 @@ def save_stand_items(companyid: str, companyname: str, standdate: date, items: l
                 unit = item.get("unit", "").strip()
                 item_date = item.get("standdate") or standdate
                 supplyamt, vat, unitamt = _calculate_amounts(
-                    item.get("qty"), item.get("length"), item.get("weight"), item.get("unitprice"), unit, codes["PRICE_UNIT"],
+                    item.get("qty"), item.get("length"), item.get("weight"), item.get("unitprice"), unit, price_bases,
                     supplyamt=item.get("supplyamt"), vat=item.get("vat"),
                     supplyamt_manual=item.get("supplyamt_manual", False), vat_manual=item.get("vat_manual", False),
                 )
@@ -548,6 +542,7 @@ def update_stand_prices(companyid: str, items: list[dict], actor: str | None = N
                 raise ValueError("단가기준 코드가 없거나 사용중지 상태입니다: " + ", ".join(invalid_units[:5]))
         else:
             active_price_units = {}
+        price_bases = price_unit_module.load(cursor, companyid)
 
         cursor.executemany(
             """UPDATE StandStock01t
@@ -556,7 +551,7 @@ def update_stand_prices(companyid: str, items: list[dict], actor: str | None = N
                WHERE companyid = %s AND lineno = %s""",
             [(
                 item["unit"], item["unitprice"],
-                *_calculate_amounts(*stock_values[item["lineno"]], item["unitprice"], item["unit"], active_price_units),
+                *_calculate_amounts(*stock_values[item["lineno"]], item["unitprice"], item["unit"], price_bases),
                 actor or None, companyid, item["lineno"],
             ) for item in items],
         )
@@ -579,7 +574,7 @@ def update_stand_prices(companyid: str, items: list[dict], actor: str | None = N
         if current_stock_module._uses_source_lines(cursor):
             for item in items:
                 supplyamt, vat, unitamt = _calculate_amounts(
-                    *stock_values[item["lineno"]], item["unitprice"], item["unit"], active_price_units)
+                    *stock_values[item["lineno"]], item["unitprice"], item["unit"], price_bases)
                 cursor.execute(
                     """UPDATE CurrentStock01t
                        SET unit = NULLIF(%s, ''), unitprice = %s, updated_at = CURRENT_TIMESTAMP,
@@ -588,7 +583,7 @@ def update_stand_prices(companyid: str, items: list[dict], actor: str | None = N
                     (active_price_units[item["unit"]], item["unitprice"], actor or None, companyid, item["lineno"]),
                 )
                 if cursor.rowcount != 1:
-                    raise ValueError(f"기초재고 현재고 원천 라인을 찾을 수 없습니다: {item['lineno']}")
+                    raise ValueError(f"기초재고 {item['lineno']}행을 찾을 수 없습니다. 목록을 새로고침한 뒤 다시 시도해 주세요.")
                 # 수불장 기초(ST) 행 단가·금액도 같이 고친다
                 cursor.execute(
                     """UPDATE Iniop01t i SET unit = NULLIF(%s, ''), unitprice = %s, supplyamt = %s, vat = %s, unitamt = %s,
@@ -650,7 +645,7 @@ def delete_stand_lines(companyid: str, linenos: list[int]):
             (companyid, targets),
         )
         if len(cursor.fetchall()) != len(targets):
-            raise ValueError("현재고 원천행이 변경되어 삭제하지 못했습니다. 목록을 새로고침해 주세요.")
+            raise ValueError("재고가 바뀌어 삭제하지 못했습니다. 목록을 새로고침해 주세요.")
         ledger_keys = [(sourceno, lineno) for lineno, _itemname, _productname, sourceno, _block in rows]
         cursor.execute(
             """DELETE FROM Iniop01t

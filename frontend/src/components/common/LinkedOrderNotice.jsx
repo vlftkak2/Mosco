@@ -1,5 +1,5 @@
 // 현재고가 확정된 가공계획(PL…)에 잡혔거나 AI 주문(AI…)에 연결되어 있으면 표시한다. 이런 재고는 선택할 수 없다.
-// 출고등록 · 재고이전 · 가공등록의 현재고 선택 창, 기초재고 목록에서 사용. 서버 linked_orders = 'PL…, AI…' 문자열.
+// 출고등록 · 재고이동 · 가공등록의 현재고 선택 창, 기초재고 목록에서 사용. 서버 linked_orders = 'PL…, AI…' 문자열.
 import { Badge, Tooltip } from '@mantine/core';
 import { IconLink } from '@tabler/icons-react';
 

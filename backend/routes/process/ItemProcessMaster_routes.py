@@ -82,7 +82,7 @@ def save_rules(
             detail="동일한 원소재 품목과 가공공정이 이미 등록되어 있습니다.",
         ) from error
     except Exception as error:
-        raise HTTPException(status_code=500, detail="가공공정 저장 중 오류가 발생했습니다.") from error
+        raise HTTPException(status_code=500, detail="가공공정을 저장하지 못했습니다. 다시 시도해 주세요.") from error
 
 
 @router.post("/rules/delete")
@@ -96,4 +96,4 @@ def delete_rules(
         )
         return {"success": True, "deleted_count": count}
     except Exception as error:
-        raise HTTPException(status_code=500, detail="가공공정 삭제 중 오류가 발생했습니다.") from error
+        raise HTTPException(status_code=500, detail="가공공정을 삭제하지 못했습니다. 다시 시도해 주세요.") from error

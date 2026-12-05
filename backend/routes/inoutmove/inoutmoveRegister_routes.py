@@ -45,7 +45,7 @@ def get_available_stock(
             warehousecode=warehousecode,
         )}
     except Exception as error:
-        raise HTTPException(status_code=500, detail="이전 가능한 현재고를 조회하지 못했습니다.") from error
+        raise HTTPException(status_code=500, detail="이동 가능한 현재고를 조회하지 못했습니다.") from error
 
 
 @router.get("/documents")
@@ -65,7 +65,7 @@ def get_documents(
             user["companyid"], page, page_size, date_from, date_to, receiptno, warehouse,
         )}
     except Exception as error:
-        raise HTTPException(status_code=500, detail="재고이전 목록을 조회하지 못했습니다.") from error
+        raise HTTPException(status_code=500, detail="재고이동 목록을 조회하지 못했습니다.") from error
 
 
 @router.get("/documents/{receiptno}")
@@ -73,12 +73,12 @@ def get_document(receiptno: str, user: dict = Depends(security_module.get_curren
     try:
         document = transfer_module.get_transfer(user["companyid"], receiptno)
         if document is None:
-            raise HTTPException(status_code=404, detail="재고이전 전표를 찾을 수 없습니다.")
+            raise HTTPException(status_code=404, detail="재고이동 전표를 찾을 수 없습니다.")
         return {"success": True, "document": document}
     except HTTPException:
         raise
     except Exception as error:
-        raise HTTPException(status_code=500, detail="재고이전 상세를 조회하지 못했습니다.") from error
+        raise HTTPException(status_code=500, detail="재고이동 상세를 조회하지 못했습니다.") from error
 
 
 @router.post("/documents")
@@ -91,7 +91,7 @@ def create_document(data: transfer_module.TransferSaveRequest, user: dict = Depe
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
-        raise HTTPException(status_code=500, detail="재고이전 저장에 실패했습니다. 변경 사항은 모두 취소했습니다.") from error
+        raise HTTPException(status_code=500, detail="재고이동 저장에 실패했습니다. 변경 사항은 모두 취소했습니다.") from error
 
 
 @router.delete("/documents/{receiptno}")
@@ -99,11 +99,11 @@ def delete_document(receiptno: str, user: dict = Depends(security_module.get_cur
     try:
         deleted = transfer_module.delete_transfer(user["companyid"], receiptno, actor=user.get("email"))
         if not deleted:
-            raise HTTPException(status_code=404, detail="재고이전 전표를 찾을 수 없습니다.")
+            raise HTTPException(status_code=404, detail="재고이동 전표를 찾을 수 없습니다.")
         return {"success": True, "deleted_count": deleted}
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except HTTPException:
         raise
     except Exception as error:
-        raise HTTPException(status_code=500, detail="재고이전 삭제에 실패했습니다. 변경 사항은 모두 취소했습니다.") from error
+        raise HTTPException(status_code=500, detail="재고이동 삭제에 실패했습니다. 변경 사항은 모두 취소했습니다.") from error

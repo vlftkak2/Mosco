@@ -150,7 +150,7 @@ def confirm_order(companyid, companyname, username, email, payload):
                   AND request_id = %s AND status = 'succeeded'
             """, (companyid, email, request_id))
             if not cur.fetchone():
-                raise ValueError("확인 가능한 분석 결과가 없습니다. 이 사용자로 발주서를 다시 분석해주세요.")
+                raise ValueError("분석 결과를 찾을 수 없습니다. 발주서를 다시 분석해 주세요.")
             cur.execute("""
                 SELECT orderid FROM aiorder01t
                 WHERE companyid = %s AND analysis_request_id = %s
@@ -372,7 +372,7 @@ def _insert_order(cur, companyid, companyname, username, email, request_id, head
     # 번호 카운터(ainumber01t): 삭제된 주문의 번호도 다시 쓰지 않는다 · 예전 데이터의 MAX 뒤부터 이어서
     number = next_number(cur, companyid, f"AIORDER:{prefix}", cur.fetchone()["last_number"])
     if number > 99999:
-        raise ValueError("오늘의 주문번호 한도를 초과했습니다.")
+        raise ValueError("오늘 만들 수 있는 주문번호를 모두 썼습니다. 관리자에게 문의해 주세요.")
     orderid = f"{prefix}{number:05d}"
     cur.execute("""
         INSERT INTO aiorder01t
@@ -412,7 +412,7 @@ def update_order_items(companyid, orderid, items, actor=None):
     새 행 번호는 카운터(ainumber01t 'AILINE:<주문번호>')로 받아 지운 행 번호를 다시 쓰지 않는다 (aiplan02t · aiorder03t 가 lineno 를 참조).
     화면 순서는 sortno(1..n)에 저장한다 (기존 lineno 는 절대 바꾸지 않는다)."""
     if not items:
-        raise ValueError("상세 품목이 없습니다. 품목을 1건 이상 입력해 주세요. (주문 전체를 지우려면 주문 삭제를 사용해 주세요.)")
+        raise ValueError("품목을 1건 이상 입력해 주세요. 주문 전체를 지우려면 [주문 삭제]를 눌러 주세요.")
     with connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
@@ -567,7 +567,7 @@ def save_stock_matches(companyid, orderid, lineno, sources, actor=None):
         source_no = str(source.sourceno or "").strip()
         source_line = int(source.sourceline)
         if source_type not in {"OPENING", "INBOUND", "PROCESS"} or not source_no or source_line <= 0:
-            raise ValueError("선택한 현재고 원천 정보를 확인해 주세요.")
+            raise ValueError("선택한 재고 정보가 올바르지 않습니다. 현재고를 다시 조회해 주세요.")
         normalized.append((source_type, source_no, source_line))
     if len(normalized) != len(set(normalized)):
         raise ValueError("같은 현재고를 중복 선택할 수 없습니다.")

@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 import db as _shared_db
 import security as security_module
 from services.ai.AIChatGuides import GUIDES as MENU_GUIDE_DATA   # 메뉴별 업무 안내 (요약 · 상세)
+from services.ai.AIChatGuides import GUIDE_MENUS
 
 KST = ZoneInfo("Asia/Seoul")
 MAX_GROUPS = 30          # 묶음 결과 최대 줄 수 (나머지는 '기타' 합계)
@@ -67,7 +68,7 @@ def _parse_date(value: Any, label: str) -> date:
     try:
         return date.fromisoformat(text)
     except ValueError as error:
-        raise ToolError(f"{label}는 YYYY-MM-DD 형식이어야 합니다.") from error
+        raise ToolError(f"{label}은(는) YYYY-MM-DD 형식이어야 합니다.") from error
 
 
 def _period(args: dict) -> tuple[date, date]:
@@ -563,7 +564,7 @@ def _document_detail(user: dict, args: dict) -> dict:
         from services.process import ItemProcessRegister as module
         doc = module.get_document(companyid, receiptno)
     if not doc:
-        return {"error": f"{DOC_KINDS[kind][0]} 전표 {receiptno} 를 찾을 수 없습니다."}
+        return {"error": f"{DOC_KINDS[kind][0]} 전표 {receiptno}을(를) 찾을 수 없습니다."}
     if kind == "process":
         # 가공: 헤더 + 원소재(source)마다 만든 가공품(products)
         drop = {"levelno", "parentlineno", "sourcelineno", "processid", "can_edit", "planno", "created_by"}
@@ -764,17 +765,21 @@ def _credit_status(user: dict, args: dict) -> dict:
 
 # ── 메뉴별 업무 안내 (AIChatGuides: 요약은 늘 · 상세는 menu_guide 로 · 권한 있는 메뉴만) ─────
 
-# 같은 안내를 다른 메뉴권한으로도 볼 수 있는 경우 (예: 급여대장 = 급여등록 권한) — 지금은 없음
 MENU_GUIDES: dict[str, tuple[str, str]] = {menuid: (g["label"], g["summary"]) for menuid, g in MENU_GUIDE_DATA.items()}
+
+
+def _can_see_guide(user: dict, menuid: str) -> bool:
+    """안내를 볼 수 있는지: 그 안내에 묶인 화면 권한 중 하나라도 있으면 (예: 결재 문서 안내 = 새 문서 작성 · 결재함 등)."""
+    return any(security_module.has_menu(user, m) for m in GUIDE_MENUS.get(menuid, (menuid,)))
 
 
 def guides_for(user: dict) -> list[tuple[str, str]]:
     """질문마다 AI 에게 주는 요약 (권한 있는 메뉴만)."""
-    return [guide for menuid, guide in MENU_GUIDES.items() if security_module.has_menu(user, menuid)]
+    return [guide for menuid, guide in MENU_GUIDES.items() if _can_see_guide(user, menuid)]
 
 
 def guide_labels_for(user: dict) -> list[str]:
-    return [g["label"] for menuid, g in MENU_GUIDE_DATA.items() if security_module.has_menu(user, menuid)]
+    return [g["label"] for menuid, g in MENU_GUIDE_DATA.items() if _can_see_guide(user, menuid)]
 
 
 def _menu_guide(user: dict, args: dict) -> dict:
@@ -788,7 +793,7 @@ def _menu_guide(user: dict, args: dict) -> dict:
         hit = by_label.get(label)
         if hit is None:
             unknown.append(label)
-        elif not security_module.has_menu(user, hit[0]):
+        elif not _can_see_guide(user, hit[0]):
             denied.append(label)
         else:
             out.append({"menu": label, "guide": hit[1]["detail"]})

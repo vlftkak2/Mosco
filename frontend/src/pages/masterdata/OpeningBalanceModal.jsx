@@ -153,7 +153,7 @@ export default function OpeningBalanceModal({ opened, onClose, canEdit, onApplie
       {fileName && <Text size="xs" c="dimmed" style={{ alignSelf: 'center' }}>{fileName}</Text>}
     </>}
     guide={<>
-      <p>[양식 받기]로 받은 파일에서 <b>기초 미수금 · 기초 미지급금</b> 금액만 고쳐 올리세요. 빈칸은 0원으로 반영됩니다. 기말 잔액은 원장에서 자동 계산되므로 입력하지 않습니다.</p>
+      <p>[양식 받기]로 받은 파일에서 <b>기초 미수금 · 기초 미지급금</b> 금액만 고쳐 올려 주세요. 빈칸은 0원으로 반영됩니다. 기말 잔액은 원장에서 자동 계산되므로 입력하지 않습니다.</p>
       {!canEdit && <p style={{ color: 'var(--dk-tx-c2561b, #c2561b)' }}>기초잔액 반영은 관리자(MASTER·SUBMASTER)만 할 수 있습니다. 양식은 받을 수 있습니다.</p>}
       {preview && <div className={pickerClasses.criteria}>
         <span><b>변경</b>{preview.changed_count.toLocaleString()}곳</span>

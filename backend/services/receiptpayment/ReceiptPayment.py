@@ -98,7 +98,7 @@ class ReceiptPaymentSaveRequest(BaseModel):
     def validate_transaction_type(cls, value: str) -> str:
         normalized = value.upper()
         if normalized not in {"RECEIPT", "PAYMENT"}:
-            raise ValueError("수금/지급 구분은 RECEIPT 또는 PAYMENT여야 합니다.")
+            raise ValueError("수금 또는 지급을 선택해 주세요.")
         return normalized
 
     @model_validator(mode="after")
@@ -386,6 +386,74 @@ def get_document(companyid: str, receiptno: str):
     return document
 
 
+def _docs_group(kind: str, nos: list[str]) -> dict:
+    return {"kind": kind, "nos": nos[:20], "count": len(nos)}
+
+
+def delete_lock(companyid: str, receiptno: str) -> dict | None:
+    """저장된 전표의 상태 배지: 삭제를 막는 사유 (delete_document · 승인 대기 검사와 같은 조건, 같은 순서).
+    {"label": 배지 문구, "message": 사유 한 문장, "docs": 막는 전표 [{kind, nos, count}]} · 막는 사유가 없으면 {"label": None ...}.
+    전표가 없으면 None."""
+    with _connect() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT receiptdate, transactiontype FROM ReceiptPayment01t WHERE companyid = %s AND receiptno = %s",
+                       (companyid, receiptno))
+        found = cursor.fetchone()
+        if not found:
+            return None
+        receiptdate, transactiontype = found
+        # 1) 승인 대기 요청 (수정 · 삭제 · 증권 처리 모두 막힘)
+        cursor.execute(
+            """SELECT requestno FROM approval_request01t
+               WHERE companyid = %s AND target = 'RECEIPT_PAYMENT' AND ref_no = %s AND status IN ('PENDING', 'PROCESSING')
+               ORDER BY createdat""",
+            (companyid, receiptno),
+        )
+        requests = [row[0] for row in cursor.fetchall()]
+        if requests:
+            return {"label": "승인 대기 · 수정·삭제 불가",
+                    "message": f"승인 대기 중인 요청({requests[0]})이 있어 수정·삭제할 수 없습니다. 요청이 처리된 뒤 다시 시도해 주세요.",
+                    "docs": [_docs_group("승인요청", requests)]}
+        # 2) 월마감
+        through = month_close_module.closed_through(cursor, companyid)
+        if through and receiptdate and receiptdate <= through:
+            return {"label": "월마감 · 삭제 불가", "message": f"{through:%Y}년 {through.month}월까지 마감되어 수정·삭제할 수 없습니다.", "docs": []}
+        # 3) 수금 증권이 지급에 배서됨
+        cursor.execute(
+            """SELECT DISTINCT receiptno FROM ReceiptPayment02t
+               WHERE companyid = %s AND source_receiptno = %s AND receiptno <> %s ORDER BY receiptno""",
+            (companyid, receiptno, receiptno),
+        )
+        used_by = [row[0] for row in cursor.fetchall()]
+        if used_by:
+            return {"label": "배서 사용 · 삭제 불가",
+                    "message": "이 전표의 증권이 지급전표에 배서되어 삭제할 수 없습니다. 지급전표를 먼저 삭제해 주세요.",
+                    "docs": [_docs_group("지급", used_by)]}
+        # 4) 결제 · 할인 · 부도 처리된 증권 (이 전표의 행 · 지급이면 불러온 원래 수금 증권)
+        cursor.execute(
+            """SELECT DISTINCT COALESCE(NULLIF(d.source_receiptno, ''), d.receiptno) FROM ReceiptPayment02t d
+               WHERE d.companyid = %s AND d.receiptno = %s AND d.processdate IS NOT NULL""",
+            (companyid, receiptno),
+        )
+        processed = [row[0] for row in cursor.fetchall()]
+        if transactiontype == "PAYMENT":
+            cursor.execute(
+                """SELECT DISTINCT r.receiptno FROM ReceiptPayment02t r
+                   JOIN ReceiptPayment02t p ON p.companyid = r.companyid AND p.source_receiptno = r.receiptno AND p.source_lineno = r.lineno
+                   WHERE p.companyid = %s AND p.receiptno = %s
+                     AND (r.processdate IS NOT NULL OR UPPER(COALESCE(r.instrumentstatus, '')) = ANY(%s))""",
+                (companyid, receiptno, list(PROCESSED_STATUSES)),
+            )
+            processed += [row[0] for row in cursor.fetchall()]
+        processed = sorted(set(processed))
+        if processed:
+            sources = [no for no in processed if no != receiptno]
+            return {"label": "증권 처리 · 삭제 불가",
+                    "message": "결제·할인·부도 처리된 증권이 있어 삭제할 수 없습니다. "
+                               + ("원래 수금 전표에서 먼저 처리취소를 해 주세요." if sources else "먼저 처리취소를 해 주세요."),
+                    "docs": [_docs_group("수금", sources)] if sources else []}
+    return {"label": None, "message": None, "docs": []}
+
+
 # 보유증권: 수금으로 받은 타수 증권(어음·수표·외상매출채권) 중 아직 '보관'이고 어떤 지급에도 쓰이지 않은 것.
 # 예전에 처리상태 없이 저장된 수금 증권은 보관으로 본다.
 _HELD_CONDITION = """h.transactiontype = 'RECEIPT' AND d.instrumentamt > 0
@@ -444,6 +512,42 @@ def _check_instrument_numbers(cursor, companyid: str, receiptno: str, transactio
                          f"{first['receiptno']}({kind} · {first['customname'] or ''}) 전표에 있습니다{more}.")
 
 
+# 수정 · 삭제 승인을 기다리는 수금 전표의 증권은 요청이 끝날 때까지 지급에 쓰지 않는다
+# — 쓰게 두면 삭제 승인이 매번 실패한다 (2026-12-05 M4). 재고의 승인 대기 예약(reservation.py)과 같은 취지.
+# 보유증권 불러오기 목록에는 보이되(pending_requests) 고를 수 없고, 저장도 막는다.
+def _pending_source_requests(cursor, companyid: str, receiptnos) -> dict:
+    """{수금 전표번호: '요청번호, …'} — 수정 · 삭제 승인을 기다리는 전표만."""
+    receiptnos = sorted({str(no or "").strip() for no in receiptnos if str(no or "").strip()})
+    if not receiptnos:
+        return {}
+    cursor.execute(
+        """SELECT q.ref_no, STRING_AGG(q.requestno, ', ' ORDER BY q.requestno) FROM approval_request01t q
+           WHERE q.companyid = %s AND q.target = 'RECEIPT_PAYMENT' AND q.ref_no = ANY(%s)
+             AND q.status IN ('PENDING', 'PROCESSING')
+             AND q.requestno IS DISTINCT FROM NULLIF(current_setting('mosco.approval_request', true), '')
+           GROUP BY q.ref_no""",
+        (companyid, receiptnos),
+    )
+    return dict(cursor.fetchall())
+
+
+def _raise_if_sources_pending(cursor, companyid: str, items: list[dict]):
+    pending = _pending_source_requests(cursor, companyid, [item.get("source_receiptno") for item in items])
+    for index, item in enumerate(items, start=1):
+        requests = pending.get(str(item.get("source_receiptno") or "").strip())
+        if requests:
+            raise ValueError(f"{index}행 증권({item['source_receiptno']}-{item['source_lineno']})은 승인 대기 중인 요청({requests})에 "
+                             "걸려 있어 지금은 사용할 수 없습니다. 승인 또는 반려된 뒤 다시 선택해 주세요.")
+
+
+def ensure_source_instruments_free(companyid: str, items: list[dict]):
+    """지급 저장 전에(승인요청을 만들기 전에도) 불러온 증권이 승인 대기 중인 수금 전표의 것이면 막는다."""
+    if not any(item.get("source_receiptno") for item in items):
+        return
+    with _connect() as connection, connection.cursor() as cursor:
+        _raise_if_sources_pending(cursor, companyid, items)
+
+
 def list_held_instruments(companyid: str, page: int = 1, page_size: int = 50, maturity_from: date | None = None,
                           maturity_to: date | None = None, customer: str = "", keyword: str = "", instrumenttype: str = ""):
     where = ["d.companyid = %s", _HELD_CONDITION,
@@ -468,7 +572,11 @@ def list_held_instruments(companyid: str, page: int = 1, page_size: int = 50, ma
         cursor.execute(
             f"""SELECT d.receiptno, d.lineno, h.receiptdate, h.customcode, h.customname,
                        d.instrumenttype, d.instrumentno, d.instrumentamt, d.issuedate, d.issuercompany, d.issuer,
-                       d.maturitydate, d.custodyaccount, d.custodybank, d.description
+                       d.maturitydate, d.custodyaccount, d.custodybank, d.description,
+                       -- 수정 · 삭제 승인 대기 중인 수금 전표의 증권: 목록에는 보이되 고를 수 없다 (화면이 회색으로 표시)
+                       (SELECT STRING_AGG(q.requestno, ', ' ORDER BY q.requestno) FROM approval_request01t q
+                         WHERE q.companyid = d.companyid AND q.target = 'RECEIPT_PAYMENT' AND q.ref_no = d.receiptno
+                           AND q.status IN ('PENDING', 'PROCESSING')) AS pending_requests
                 {join_sql} WHERE {where_sql}
                 ORDER BY d.maturitydate NULLS LAST, h.receiptdate, d.receiptno, d.lineno
                 LIMIT %s OFFSET %s""",
@@ -500,7 +608,7 @@ def _restore_used_instruments(cursor, companyid: str, receiptno: str, actor: str
     if processed:
         sources = ", ".join(f"{row[0]}-{row[1]}" for row in processed[:5])
         raise ValueError(f"이 지급에 사용한 증권이 결제·할인·부도 처리되어 {action}할 수 없습니다. "
-                         f"(원본 수금 전표 {sources}) 먼저 원본 수금 전표에서 처리취소를 해 주세요.")
+                         f"먼저 원본 수금 전표({sources})에서 처리취소를 해 주세요.")
     cursor.execute(
         """UPDATE ReceiptPayment02t r
            SET instrumentstatus = 'HELD', updated_at = CURRENT_TIMESTAMP, updated_by = COALESCE(%s, r.updated_by)
@@ -520,7 +628,7 @@ def _block_if_instruments_used(cursor, companyid: str, receiptno: str, action: s
     )
     used_by = [row[0] for row in cursor.fetchall()]
     if used_by:
-        raise ValueError(f"이 전표의 증권이 지급에 사용되어 {action}할 수 없습니다. (지급전표 {', '.join(used_by)}) "
+        raise ValueError(f"이 전표의 증권이 지급전표({', '.join(used_by)})에 사용되어 {action}할 수 없습니다. "
                          "먼저 해당 지급전표를 삭제해 주세요.")
     cursor.execute(
         """SELECT lineno, source_receiptno FROM ReceiptPayment02t
@@ -531,8 +639,8 @@ def _block_if_instruments_used(cursor, companyid: str, receiptno: str, action: s
     if processed:
         sources = sorted({row[1] for row in processed if row[1]})
         where = f"원본 수금 전표({', '.join(sources)})에서 " if sources else ""
-        raise ValueError(f"결제·할인·부도 처리된 증권이 있어 {action}할 수 없습니다. "
-                         f"({', '.join(str(row[0]) for row in processed)}행) 먼저 {where}처리취소를 해 주세요.")
+        raise ValueError(f"결제·할인·부도 처리된 증권({', '.join(str(row[0]) for row in processed)}행)이 있어 {action}할 수 없습니다. "
+                         f"먼저 {where}처리취소를 해 주세요.")
 
 
 def _apply_source_instruments(cursor, companyid: str, receiptno: str, transactiontype: str, items: list[dict]):
@@ -560,6 +668,7 @@ def _apply_source_instruments(cursor, companyid: str, receiptno: str, transactio
         (receiptno, companyid, [k[0] for k in keys], [k[1] for k in keys]),
     )
     sources = {(row[0], row[1]): row for row in cursor.fetchall()}
+    _raise_if_sources_pending(cursor, companyid, items)
     for index, item in enumerate(items, start=1):
         if not item.get("source_receiptno"):
             continue
@@ -746,14 +855,16 @@ INSTRUMENT_STATUS_FILTERS = ("OPEN", "HELD", "ENDORSED", "SETTLED", "DISCOUNTED"
 
 
 def search_customers(companyid: str, query: str, limit: int = 30):
+    """수금 · 지급 거래처 찾기: 사용 중 먼저, 사용중지 거래처도 (남은 미수 · 미지급 정리용, useyn 으로 구분)."""
     with _connect() as connection, connection.cursor() as cursor:
         pattern = f"%{query.strip()}%"
         cursor.execute(
-            """SELECT customercode AS customcode, customername AS customname
+            """SELECT customercode AS customcode, customername AS customname,
+                      CASE WHEN UPPER(BTRIM(COALESCE(useyn, 'N'))) = 'Y' THEN 'Y' ELSE 'N' END AS useyn
                FROM customer01t
-               WHERE companyid = %s AND UPPER(BTRIM(COALESCE(useyn, 'N'))) = 'Y'
+               WHERE companyid = %s
                  AND (%s = '' OR customercode ILIKE %s OR customername ILIKE %s)
-               ORDER BY customername, customercode
+               ORDER BY (UPPER(BTRIM(COALESCE(useyn, 'N'))) = 'Y') DESC, customername, customercode
                LIMIT %s""",
             (companyid, query.strip(), pattern, pattern, limit),
         )
@@ -791,23 +902,14 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
         # 수정이면 원래 일자와 바뀐 일자 둘 다 마감 전이어야 한다
         month_close_module.ensure_open(cursor, companyid, [payload["receiptdate"], original_date], "등록" if is_new else "수정")
         # 거래처는 마스터에 있는 코드만 (원장 · 잔액의 기준 키). 이름은 마스터 값으로 저장한다.
-        # 새 전표이거나 거래처를 바꾸면 사용 중인 거래처여야 하고, 기존 전표의 같은 거래처는 사용중지여도 수정할 수 있다.
+        # 사용중지 거래처도 수금 · 지급은 된다 (2026-12-05 B7: 거래를 끊은 뒤 남은 미수 · 미지급을 정리. 매입 · 매출 새 전표는 계속 막힘)
         cursor.execute(
-            """SELECT customername, UPPER(BTRIM(COALESCE(useyn, 'N'))) FROM customer01t
-               WHERE companyid = %s AND customercode = %s LIMIT 1""",
+            "SELECT customername FROM customer01t WHERE companyid = %s AND customercode = %s LIMIT 1",
             (companyid, payload["customcode"]),
         )
         customer = cursor.fetchone()
         if not customer:
             raise ValueError(f"등록되지 않은 거래처 코드입니다: {payload['customcode']}")
-        previous_code = None
-        if not is_new:
-            cursor.execute("SELECT customcode FROM ReceiptPayment01t WHERE companyid = %s AND receiptno = %s",
-                           (companyid, receiptno))
-            previous = cursor.fetchone()
-            previous_code = previous[0] if previous else None
-        if customer[1] != "Y" and previous_code != payload["customcode"]:
-            raise ValueError(f"사용 중지된 거래처입니다: {customer[0] or payload['customcode']}")
         payload["customname"] = (customer[0] or payload["customname"]).strip()
         if is_new:
             receiptno = _next_receiptno(cursor, companyid, payload["receiptdate"])

@@ -28,7 +28,7 @@ def get_documents(
     user: dict = Depends(security_module.get_current_user),
 ):
     if date_from and date_to and date_from > date_to:
-        raise HTTPException(status_code=422, detail="시작일은 종료일보다 뒤일 수 없습니다.")
+        raise HTTPException(status_code=422, detail="시작일은 종료일보다 늦을 수 없습니다.")
     if transactiontype and transactiontype not in {"RECEIPT", "PAYMENT"}:
         raise HTTPException(status_code=422, detail="수금/지급 구분 값이 올바르지 않습니다.")
     try:
@@ -104,6 +104,20 @@ def get_document(receiptno: str, user: dict = Depends(security_module.get_curren
         raise HTTPException(status_code=500, detail="수금/지급 상세를 조회하지 못했습니다.") from error
 
 
+@router.get("/documents/{receiptno}/lock")
+def get_document_lock(receiptno: str, user: dict = Depends(security_module.get_current_user)):
+    """저장된 전표의 상태 배지 (승인 대기 · 월마감 · 배서 사용 · 증권 처리). 전표를 열 때마다 가볍게 다시 읽는다."""
+    try:
+        lock = receipt_payment_module.delete_lock(user["companyid"], receiptno)
+        if lock is None:
+            raise HTTPException(status_code=404, detail="수금/지급 전표를 찾을 수 없습니다.")
+        return {"success": True, **lock}
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise HTTPException(status_code=500, detail="전표 상태를 확인하지 못했습니다.") from error
+
+
 @router.put("/documents")
 def save_document(
     data: receipt_payment_module.ReceiptPaymentSaveRequest,
@@ -114,6 +128,8 @@ def save_document(
         amount = sum((row.cashamt + row.instrumentamt + row.bankamt + row.cardamt + row.offsetamt) for row in data.items)
         # 통제 확인(여신: 수금 감액 · 거래처 변경 = 미수 증가)과 저장을 한 트랜잭션으로 (매출 저장과 같음)
         with shared_db.shared_transaction():
+            # 승인 대기 중인 수금 전표의 증권은 지급에 쓸 수 없다 (지급 승인요청도 만들지 않는다)
+            receipt_payment_module.ensure_source_instruments_free(user["companyid"], [row.model_dump() for row in data.items])
             pending = approval_module.intercept(
                 user, "RECEIPT_PAYMENT", "CREATE" if is_create else "UPDATE", "save", {"item": data.model_dump(mode="json")},
                 f"{'수금' if data.transactiontype == 'RECEIPT' else '지급'} · {data.customname} · {data.receiptdate} · {amount:,.0f}원"
@@ -130,7 +146,7 @@ def save_document(
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
-        raise HTTPException(status_code=500, detail="수금/지급 저장 중 오류가 발생했습니다.") from error
+        raise HTTPException(status_code=500, detail="수금·지급 전표를 저장하지 못했습니다. 다시 시도해 주세요.") from error
 
 
 @router.post("/documents/{receiptno}/instrument-process")
@@ -150,7 +166,7 @@ def process_instruments(
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except Exception as error:
-        raise HTTPException(status_code=500, detail="증권 처리 중 오류가 발생했습니다.") from error
+        raise HTTPException(status_code=500, detail="증권을 처리하지 못했습니다. 다시 시도해 주세요.") from error
 
 
 @router.delete("/documents/{receiptno}")

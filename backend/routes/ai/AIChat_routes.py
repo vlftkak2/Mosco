@@ -10,7 +10,7 @@ from services.ai import AIChat as ai_chat_module
 def _platform_only(user: dict = Depends(security_module.get_current_user)) -> dict:
     """지금은 모스코(001) 직원만 (고객사에 열 때 이 검사만 빼면 된다 · 자료 권한은 도구마다 메뉴권한으로 따로 본다)."""
     if not security_module.is_platform_company(user):
-        raise HTTPException(status_code=403, detail="모스코 전용 기능입니다.")
+        raise HTTPException(status_code=403, detail="이 기능을 사용할 권한이 없습니다.")
     return user
 
 

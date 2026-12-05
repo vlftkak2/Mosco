@@ -63,11 +63,13 @@ def _conditions(
 _TOTALS_LATERAL = """
     LEFT JOIN LATERAL (
         SELECT COUNT(*) FILTER (WHERE d.linetype='PRODUCT') AS detail_count,
+               -- 수량 · 중량: 최종 제품(하위 공정이 없는 줄)만 센다 (중간 단계까지 더하면 같은 철을 두 번 셈)
                SUM(d.qty) FILTER (WHERE d.linetype='PRODUCT' AND d.is_leaf) AS qty,
                SUM(d.weight) FILTER (WHERE d.linetype='PRODUCT' AND d.is_leaf) AS weight,
-               SUM(d.supplyamt) FILTER (WHERE d.linetype='PRODUCT' AND d.is_leaf) AS supplyamt,
-               SUM(d.vat) FILTER (WHERE d.linetype='PRODUCT' AND d.is_leaf) AS vat,
-               SUM(d.unitamt) FILTER (WHERE d.linetype='PRODUCT' AND d.is_leaf) AS unitamt
+               -- 금액: 단계마다 실제로 낸 가공비이므로 모든 제품 줄을 더한다 (거래처원장 · 가공 상세와 같은 기준)
+               SUM(d.supplyamt) FILTER (WHERE d.linetype='PRODUCT') AS supplyamt,
+               SUM(d.vat) FILTER (WHERE d.linetype='PRODUCT') AS vat,
+               SUM(d.unitamt) FILTER (WHERE d.linetype='PRODUCT') AS unitamt
         FROM (
             SELECT line.linetype, line.qty, line.weight, line.supplyamt, line.vat, line.unitamt,
                    NOT EXISTS (

@@ -8,6 +8,6 @@ import ConfirmDeleteModal from './ConfirmDeleteModal';
  */
 export default function UnsavedConfirmModal({ opened, onClose, onConfirm, target }) {
   return <ConfirmDeleteModal opened={opened} onClose={onClose} onConfirm={onConfirm} target={target}
-    icon={<IconAlertTriangle size={24} stroke={1.8} />} title="저장하지 않은 변경사항이 있습니다"
+    icon={<IconAlertTriangle size={24} stroke={1.8} />} title="저장하지 않은 변경 사항이 있습니다"
     message="계속하면 입력한 내용이 저장되지 않습니다." note="" confirmLabel="계속" cancelLabel="취소" />;
 }

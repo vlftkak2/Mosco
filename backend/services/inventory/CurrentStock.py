@@ -154,10 +154,11 @@ def record_document(
     For an edited document pass the original creator and the editor. The acting user
     (updated_by or created_by) is also stamped as 수정자 on stock rows an OUT document draws from."""
     if iniotype not in {"ST", "IN", "OUT"}:
-        raise ValueError("지원하지 않는 수불 유형입니다.")
+        raise ValueError("재고를 처리하지 못했습니다. 관리자에게 문의해 주세요.")
     movements = [_normalized_movement(line) for line in lines]
     if not _uses_source_lines(cursor):
-        raise ValueError("현재고 테이블에 원천 라인 구조가 적용되지 않았습니다.")
+        logger.error("currentstock01t has no source line columns (sourcetype): migration missing")
+        raise ValueError("재고를 처리하지 못했습니다. 관리자에게 문의해 주세요.")
     quantity_unit_names = _load_master_names(
         cursor, companyid, "QTY", [movement["qtyunit"] for movement in movements],
     )
@@ -177,7 +178,7 @@ def record_document(
                 int(line.get("stocksourceline") or 0),
             )
             if not all(source_key) or source_key[2] <= 0:
-                raise ValueError("출고할 현재고 원천 구분·전표·순번이 필요합니다.")
+                raise ValueError("출고할 재고를 다시 선택해 주세요.")
             source_keys.append(source_key)
         source_metadata = _lock_source_rows(cursor, companyid, source_keys)
         # 줄마다 빠지는 원가: 같은 재고를 여러 줄이 쓰면 앞 줄이 뺀 뒤의 남은 원가·중량으로 계산 (끝전은 다 쓰는 줄이 가져감)
@@ -237,7 +238,7 @@ def record_document(
         if iniotype != "OUT":
             source_type = "OPENING" if iniotype == "ST" else "INBOUND"
             if not receiptno or source_lineno <= 0:
-                raise ValueError("현재고 원천전표와 상세 순번을 확인해 주세요.")
+                raise ValueError("재고를 다시 선택해 주세요.")
             stock_rows.append((
                 companyid, companyname, movement_customcode or None, movement_customname or None,
                 source_type, receiptno, source_lineno, movement_date,
@@ -289,8 +290,7 @@ def record_document(
         _raise_first_missing(
             [row[6] for row in stock_rows], [row[0] for row in inserted],
             lambda line_no: (
-                f"이미 현재고에 반영된 원천 라인입니다: "
-                f"{'OPENING' if iniotype == 'ST' else 'INBOUND'} / {receiptno} / {line_no}"
+                f"이미 재고에 반영된 줄입니다 (전표 {receiptno} {line_no}행). 목록을 새로고침한 뒤 다시 시도해 주세요."
             ),
         )
     return len(movements)
@@ -333,7 +333,7 @@ def _lock_source_rows(cursor, companyid: str, source_keys: list[tuple]) -> dict:
         found[key] = record
     for key in source_keys:
         if key not in found:
-            raise ValueError("선택한 원천 재고 행을 현재 회사에서 찾을 수 없습니다.")
+            raise ValueError("선택한 재고를 찾을 수 없습니다. 현재고를 다시 조회해 주세요.")
     return found
 
 
@@ -418,7 +418,7 @@ def _apply_source_stock_changes(cursor, companyid: str, source_keys: list[tuple]
         page_size=1000, fetch=True,
     )
     if len(changed) != len(values):
-        raise ValueError("선택된 원천 재고 라인의 잔량 또는 복원 가능 수량을 확인해 주세요.")
+        raise ValueError("선택한 재고의 남은 수량을 확인해 주세요.")
 
 
 def reverse_document(cursor, companyid: str, iniotype: str, receiptno: str, actor: str | None = None):
@@ -436,7 +436,8 @@ def reverse_document(cursor, companyid: str, iniotype: str, receiptno: str, acto
     if not movements:
         raise ValueError("삭제할 수불장 내역을 찾을 수 없습니다. 현재고와 수불장을 확인해 주세요.")
     if not _uses_source_lines(cursor):
-        raise ValueError("현재고 테이블에 원천 라인 구조가 적용되지 않았습니다.")
+        logger.error("currentstock01t has no source line columns (sourcetype): migration missing")
+        raise ValueError("재고를 처리하지 못했습니다. 관리자에게 문의해 주세요.")
     # Restore / delete all lines with a fixed number of statements (same result as before).
     if iniotype == "OUT":
         cursor.execute(
@@ -452,7 +453,7 @@ def reverse_document(cursor, companyid: str, iniotype: str, receiptno: str, acto
         for movement in movements:
             source_key = links.get(movement["lineno"])
             if not source_key or not all(source_key) or int(source_key[2]) <= 0:
-                raise ValueError("출고 상세에서 원천 재고 연결 정보를 찾을 수 없습니다.")
+                raise ValueError("출고한 재고를 찾을 수 없습니다. 관리자에게 문의해 주세요.")
             source_keys.append((source_key[0], source_key[1], int(source_key[2])))
         _apply_source_stock_changes(cursor, companyid, source_keys, movements, reverse=True, actor=actor)
     else:
@@ -471,7 +472,7 @@ def reverse_document(cursor, companyid: str, iniotype: str, receiptno: str, acto
         )
         _raise_first_missing(
             source_lines, [row[0] for row in cursor.fetchall()],
-            lambda line_no: f"출고 이력이 있거나 현재고 원천 라인이 없습니다: {source_type} / {receiptno} / {line_no}",
+            lambda line_no: f"이미 출고 등에 쓰였거나 찾을 수 없는 재고입니다 (전표 {receiptno} {line_no}행).",
         )
     cursor.execute(
         "DELETE FROM Iniop01t WHERE companyid = %s AND iniotype = %s AND receiptno = %s",
@@ -834,7 +835,7 @@ def write_current_stock_excel(companyid: str, output_path: str, **filters):
 
 # ---------------------------------------------------------------------------
 # 재고 로트 원가 이력 (현재고 > 행 더블클릭)
-#   origin: 원 전표(매입·기초)부터 재고이전·가공을 거쳐 이 로트가 만들어지기까지의 원가 구성 경로
+#   origin: 원 전표(매입·기초)부터 재고이동·가공을 거쳐 이 로트가 만들어지기까지의 원가 구성 경로
 #   steps : 이 로트에서 출고(매출·가공투입·이동출고)된 내역 — 저장(계산)된 순서
 # 금액은 수불장에 기록된 값 그대로이고, 산식은 같은 규칙으로 다시 따라가 표시만 한다.
 # ---------------------------------------------------------------------------
@@ -885,7 +886,7 @@ def _lot_steps(cursor, companyid: str, lot: dict, created: dict | None) -> list[
                SELECT 'OUT'::varchar AS io, receiptno AS docno, lineno, NULL::varchar AS orgno, NULL::integer AS orgline FROM Outbound02t
                WHERE companyid = %(c)s AND stocksourcetype = ANY(%(t)s) AND stocksourceno = %(n)s AND stocksourceline = %(l)s
                UNION
-               -- 재고이전 수불은 상세 1행마다 이동출고(순번 × 2 − 1) · 이동입고(순번 × 2) 두 줄
+               -- 재고이동 수불은 상세 1행마다 이동출고(순번 × 2 − 1) · 이동입고(순번 × 2) 두 줄
                SELECT 'OUT', receiptno, lineno * 2 - 1, NULL, NULL FROM inoutmove02t
                WHERE companyid = %(c)s AND stocksourcetype = ANY(%(t)s) AND stocksourceno = %(n)s AND stocksourceline = %(l)s
                UNION
@@ -968,7 +969,7 @@ def _origin_note(cursor, companyid: str, lot: dict, created: dict | None) -> dic
 
 
 def _parent_of(cursor, companyid: str, lot: dict, created: dict | None):
-    """재고이전 · 가공으로 만들어진 로트의 바로 앞 로트와, 그 로트에서 빠진 수불 행 · 이 로트로 들어온 원가 구성."""
+    """재고이동 · 가공으로 만들어진 로트의 바로 앞 로트와, 그 로트에서 빠진 수불 행 · 이 로트로 들어온 원가 구성."""
     kind = (created or {}).get("kind") or ""
     if lot["stockkind"] == "TRANSFER" or kind == "MOVE_IN":
         detail_line = int(lot["sourceline"]) // 2
@@ -1012,7 +1013,7 @@ _FLOW_NODE_LIMIT = 200   # 한 그림에 그릴 로트 수 상한 (넘으면 tre
 
 def _flow_children(cursor, companyid: str, step: dict) -> list[tuple]:
     """이동출고 · 가공투입 한 단계로 새로 생긴 로트 키 [(sourceno, sourceline)] — 저장 규칙과 같은 번호 규칙."""
-    if step["kind"] == "MOVE_OUT":   # 재고이전: 이동출고 = 순번 × 2 − 1, 이동입고(새 로트) = 순번 × 2
+    if step["kind"] == "MOVE_OUT":   # 재고이동: 이동출고 = 순번 × 2 − 1, 이동입고(새 로트) = 순번 × 2
         return [(step["receiptno"], int(step["lineno"]) + 1)]
     if step["kind"] == "PROCESS_OUT":   # 가공: 이 원소재 행 아래 최종 가공품마다 로트 하나
         cursor.execute(stock_cost_module._PROCESS_LINE_SQL, (companyid, [step["receiptno"]]))

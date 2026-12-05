@@ -17,7 +17,7 @@ router = APIRouter(
 
 def _dates(date_from, date_to):
     if date_from and date_to and date_from > date_to:
-        raise HTTPException(status_code=422, detail="시작일은 종료일보다 뒤일 수 없습니다.")
+        raise HTTPException(status_code=422, detail="시작일은 종료일보다 늦을 수 없습니다.")
 
 
 @router.get("/receipts")
@@ -104,7 +104,7 @@ def save_return(data: return_module.OutboundReturnSaveRequest, user: dict = Depe
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
-        raise HTTPException(status_code=500, detail="매출반품 저장 중 오류가 발생했습니다.") from error
+        raise HTTPException(status_code=500, detail="매출반품을 저장하지 못했습니다. 다시 시도해 주세요.") from error
 
 
 @router.patch("/receipts/{receiptno}/manager")
@@ -117,7 +117,7 @@ def update_return_manager(receiptno: str, data: return_module.ReturnManagerUpdat
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
-        raise HTTPException(status_code=500, detail="담당자 수정 중 오류가 발생했습니다.") from error
+        raise HTTPException(status_code=500, detail="담당자를 바꾸지 못했습니다. 다시 시도해 주세요.") from error
 
 
 @router.delete("/receipts/{receiptno}")
@@ -138,4 +138,4 @@ def delete_return(receiptno: str, user: dict = Depends(security_module.get_curre
     except HTTPException:
         raise
     except Exception as error:
-        raise HTTPException(status_code=500, detail="매출반품 삭제 중 오류가 발생했습니다.") from error
+        raise HTTPException(status_code=500, detail="매출반품을 삭제하지 못했습니다. 다시 시도해 주세요.") from error

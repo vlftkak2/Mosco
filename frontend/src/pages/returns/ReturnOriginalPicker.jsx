@@ -225,7 +225,7 @@ export default function ReturnOriginalPicker({ opened, config, onClose, onApply 
         return;
       }
       if (weight > weightCap(line, qty) + 1e-9) {
-        notifications.show({ title: '반품량 확인', message: `${line.lineno}행 ${line.itemname}: 중량은 수량 ${formatNumber(qty)}에 해당하는 ${formatNumber(weightCap(line, qty))}kg 이하로 입력하세요.`, color: 'orange' });
+        notifications.show({ title: '반품량 확인', message: `${line.lineno}행 ${line.itemname}: 중량은 수량 ${formatNumber(qty)}에 해당하는 ${formatNumber(weightCap(line, qty))}kg 이하로 입력해 주세요.`, color: 'orange' });
         return;
       }
     }
@@ -242,8 +242,8 @@ export default function ReturnOriginalPicker({ opened, config, onClose, onApply 
 
   return <PickerModal look="flat" opened={opened} onClose={onClose}
     title={config.loadLabel || `${config.orgTitle} 불러오기`} icon={<IconFileImport size={21} stroke={1.8} />}
-    description={isInbound ? '매입 줄에서 돌려보낼 행과 수량 · 중량을 지정합니다. 매출 · 가공 · 재고이동에 쓰인 재고는 반품할 수 없습니다.'
-      : '매출 줄에서 돌려받을 행과 수량 · 중량을 지정합니다. 판 양에서 이미 반품한 양을 뺀 만큼 반품할 수 있습니다.'}
+    description={isInbound ? '매입 전표에서 돌려보낼 행과 수량 · 중량을 지정합니다. 매출 · 가공 · 재고이동에 쓰인 재고는 반품할 수 없습니다.'
+      : '매출 전표에서 돌려받을 행과 수량 · 중량을 지정합니다. 판매한 양에서 이미 반품한 양을 뺀 만큼 반품할 수 있습니다.'}
     filters={<>
       <ErpDateInput label={`${config.orgDate} 시작`} type="date" value={filterInputs.date_from} onChange={setFilter('date_from')} />
       <ErpDateInput label={`${config.orgDate} 종료`} type="date" value={filterInputs.date_to} onChange={setFilter('date_to')} />
@@ -260,9 +260,9 @@ export default function ReturnOriginalPicker({ opened, config, onClose, onApply 
       <Button size="sm" color="red" leftSection={<IconSearch size={15} />} onClick={runSearch} loading={loading}>조회</Button>
       <Button size="sm" variant="default" onClick={() => setFilterInputs(createDefaultFilters())}>초기화</Button>
     </>}
-    guide={<p>체크한 행의 반품 수량 · 중량을 입력한 뒤 [선택 줄 반영]을 누르세요. 수량을 바꾸면 중량은 남은 양 비율대로 계산됩니다. 반품전표 한 장에는 원전표 하나의 줄만 담을 수 있습니다.</p>}
+    guide={<p>체크한 행의 반품 수량 · 중량을 입력한 뒤 [선택 줄 반영]을 눌러 주세요. 수량을 바꾸면 중량은 남은 양 비율대로 계산됩니다. 반품전표 한 장에는 원전표 하나의 줄만 담을 수 있습니다.</p>}
     listTitle={`반품 가능 ${config.menu} 줄`} count={total} loading={loading}
-    listHint={pickedOrigin ? `${pickedOrigin} 의 줄만 더 고를 수 있습니다` : '행 또는 체크박스를 눌러 선택하고, 수량 · 중량은 표에서 바로 입력하세요'}
+    listHint={pickedOrigin ? `${pickedOrigin} 의 줄만 더 고를 수 있습니다` : '행 또는 체크박스를 눌러 선택하고, 수량 · 중량은 표에서 바로 입력해 주세요'}
     selectedCount={pickedList.length} onClearSelection={() => setPicked({})}
     pagination={<>
       <Pagination size="sm" color="red" total={Math.max(1, Math.ceil(total / pageSize))} value={page} onChange={(next) => load(next, filters, pageSize)} siblings={1} disabled={loading || !total} />

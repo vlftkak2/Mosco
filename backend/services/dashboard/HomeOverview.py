@@ -6,7 +6,7 @@
   매입                               : 매입 전표 공급가액 합계 (Inbound02t.supplyamt) − 매입반품 공급가 (매입반품한 날 기준)
   최근 전표                          : 매입 · 매출 전표 + 매입반품 · 매출반품 전표 (반품은 is_return, 금액 · 중량 마이너스)
   장기재고                           : 현재고(잔량 > 0) 의 입고일 · 기초재고일부터 오늘까지 경과일
-                                       재고이전으로 생긴 재고는 처음 출처(입고 · 기초 · 가공)의 날짜를 쓴다.
+                                       재고이동으로 생긴 재고는 처음 출처(입고 · 기초 · 가공)의 날짜를 쓴다.
 권한: 매출이익 · 미수금은 그 메뉴 권한이 있는 사용자에게만 내려준다.
 """
 import threading
@@ -54,7 +54,7 @@ def _plain(value):
     return value
 
 
-# 재고 나이 기준일: 재고이전 재고는 처음 출처 행의 입고일(receiptdate), 나머지는 자기 입고일
+# 재고 나이 기준일: 재고이동 재고는 처음 출처 행의 입고일(receiptdate), 나머지는 자기 입고일
 _STOCK_SQL = """
 SELECT s.itemcode, s.itemname, s.productname, s.materialname, s.surfacename,
        s.thickness, s.width, s.length, s.warehousecodename, s.customname,

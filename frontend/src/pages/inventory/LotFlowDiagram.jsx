@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import classes from '../../styles/pages/StockCostHistoryModal.module.css';
 
-// 재고 원가 이력 > 로트 족보 그림.
+// 재고 원가 이력 > 로트 흐름 그림.
 // 서버가 준 값(tree · 없으면 origin + steps)을 그대로 그림으로만 보여준다 — 새로 계산하지 않는다.
 //  - 카드 = 로트(입고) 또는 끝 단계(매출 · 반품). 이동 · 가공은 카드 사이 선 위 이름표
 //  - 맨 앞 로트(원 전표)에서 시작해 형제 가공품 · 다음 흐름까지. 지금 보는 재고까지 가는 길은 빨간 선
@@ -142,7 +142,7 @@ export default function LotFlowDiagram({ tree, origin, steps, truncated, focusKe
   return <>
     <div ref={scrollRef} className={classes.flowScroll}>
       {/* 창 폭에 맞춰 조금(최대 25%)까지 줄여 한 화면에 · 그보다 길면 가로 스크롤 */}
-      <svg ref={svgRef} className={classes.flowSvg} width="100%" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="로트 족보"
+      <svg ref={svgRef} className={classes.flowSvg} width="100%" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="로트 흐름"
         style={{ maxWidth: width, minWidth: Math.round(width * 0.75) }}>
         {edges.filter((e) => !e.path).map((e) => <path key={`e-${e.to.key}`} className={classes.flowLine}
           d={elbow(e.from.x + CW, e.from.y + CH / 2, e.to.x, e.to.y + CH / 2)} />)}

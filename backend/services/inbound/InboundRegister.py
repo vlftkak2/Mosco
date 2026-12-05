@@ -13,6 +13,7 @@ from services.closing import MonthClose as month_close_module
 from services.inventory import CurrentStock as current_stock_module
 from services.inventory import stock_cost as stock_cost_module
 from services.control import reservation as reservation_module
+from services.masterdata import PriceUnit as price_unit_module
 
 logger = logging.getLogger(__name__)
 
@@ -64,9 +65,9 @@ class InboundDetailInput(BaseModel):
     @model_validator(mode="after")
     def require_item_fields(self):
         if not self.itemcode or not self.itemname or not self.unit or not self.qtyunit or not self.warehousecode:
-            raise ValueError("상세의 품목코드, 품목명, 수량, 수량단위, 창고, 단가기준은 필수입니다.")
+            raise ValueError("품목 행의 품목코드, 품목명, 수량, 수량단위, 창고, 단가기준을 모두 입력해 주세요.")
         if not self.materialcode or not self.materialname:
-            raise ValueError("상세의 강종은 필수입니다.")
+            raise ValueError("품목 행의 강종을 입력해 주세요.")
         return self
 
 
@@ -128,19 +129,10 @@ def _calculate_unit_amount(
     qty: Decimal,
     length: Decimal | None,
     unitprice: Decimal,
-    unit_code: str,
-    unit_name: str,
+    basis: str,
 ) -> Decimal:
-    unit_token = f"{unit_code} {unit_name}".strip().upper()
-    if "수량" in unit_token or "QTY" in unit_token or unit_token in {"EA", "PCS", "COUNT"}:
-        basis = qty
-    elif "길이" in unit_token or "LENGTH" in unit_token or unit_token in {"M", "METER"}:
-        basis = length or Decimal("0")
-    elif "TON" in unit_token or "톤" in unit_token:
-        basis = weight / Decimal("1000")
-    else:
-        basis = weight
-    return (basis * unitprice).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    """공급가 = 기준량 × 단가. 계산 기준(basis)은 단가단위의 '계산 기준' (PriceUnit.basis_of)."""
+    return price_unit_module.supply_amount(basis, weight, qty, length, unitprice)
 
 
 def list_receipts(
@@ -303,7 +295,7 @@ def _edit_lock(cursor, companyid: str, receiptno: str, receptdate) -> tuple[str,
     through = month_close_module.closed_through(cursor, companyid)
     day = month_close_module._to_date(receptdate)
     if through and day and day <= through:
-        return "월마감 · 수정 불가", (f"{through:%Y-%m}월까지 마감되어 {day:%Y-%m-%d} 일자 전표는 수정 · 삭제할 수 없습니다. "
+        return "월마감 · 수정 불가", (f"{through:%Y}년 {through.month}월까지 마감되어 {day:%Y-%m-%d} 일자 전표는 수정 · 삭제할 수 없습니다. "
                                     "월마감 관리에서 마감을 취소한 뒤 다시 시도해 주세요.")
     cursor.execute(
         """SELECT requestno FROM approval_request01t
@@ -340,7 +332,7 @@ def _delete_lock(cursor, companyid: str, receiptno: str, receptdate) -> tuple[st
                          WHERE companyid = %s AND stocksourcetype = 'INBOUND' AND stocksourceno = %s"""),
         docs("가공", """SELECT DISTINCT processno AS no FROM Process02t
                          WHERE companyid = %s AND linetype = 'SOURCE' AND stocksourcetype = 'INBOUND' AND stocksourceno = %s"""),
-        docs("재고이전", """SELECT DISTINCT receiptno AS no FROM inoutmove02t
+        docs("재고이동", """SELECT DISTINCT receiptno AS no FROM inoutmove02t
                            WHERE companyid = %s AND stocksourcetype = 'INBOUND' AND stocksourceno = %s"""),
     ) if found]
     if used:
@@ -515,11 +507,11 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                 if not item["customcode"]:
                     matches = customer_tokens_by_value.get(item["customname"].strip().lower(), set())
                     if len(matches) != 1:
-                        raise ValueError(f"{index}행 거래처명을 마스터에서 확인할 수 없습니다. 거래처 자동완성에서 등록된 거래처를 선택해 주세요.")
+                        raise ValueError(f"{index}행 거래처를 찾을 수 없습니다. 거래처 자동완성에서 등록된 거래처를 선택해 주세요.")
                     item["customcode"] = next(iter(matches))
                 customer_name = customer_names.get(item["customcode"])
                 if customer_name is None:
-                    raise ValueError(f"{index}행 거래처코드를 사용할 수 없습니다. 회사별 거래처 마스터에 등록되어 있고 사용 중인지 확인해 주세요: {item['customcode']}")
+                    raise ValueError(f"{index}행 거래처코드({item['customcode']})를 사용할 수 없습니다. 거래처관리에서 등록 · 사용 여부를 확인해 주세요.")
                 if item["customname"] and item["customname"].strip().lower() not in {
                     customer_name.strip().lower(), item["customcode"].strip().lower()
                 }:
@@ -562,17 +554,18 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                     warehouse_names[code] = code_name or ""
                 elif groupcode in general_code_names:
                     general_code_names[groupcode][code] = code_name or code
+            price_bases = price_unit_module.load(cursor, companyid)
             unit_errors = []
             for index, item in enumerate(items, start=1):
                 price_unit = item["unit"].strip()
                 quantity_unit = item["qtyunit"].strip()
                 if price_unit not in active_price_unit_values:
-                    unit_errors.append(f"{index}행 단가기준 미등록 또는 사용중지({price_unit})")
+                    unit_errors.append(f"{index}행 단가기준({price_unit})이 없거나 사용중지 상태입니다")
                 if quantity_unit not in active_quantity_unit_values:
-                    unit_errors.append(f"{index}행 수량단위 미등록 또는 사용중지({quantity_unit})")
+                    unit_errors.append(f"{index}행 수량단위({quantity_unit})가 없거나 사용중지 상태입니다")
                 warehouse_code = (item.get("warehousecode") or "").strip()
                 if warehouse_code and warehouse_code not in active_units["WAREHOUSE"]:
-                    unit_errors.append(f"{index}행 창고코드가 일반코드 마스터에 없거나 사용중지 상태입니다. ({warehouse_code})")
+                    unit_errors.append(f"{index}행 창고({warehouse_code})를 사용할 수 없습니다. 기초코드 관리에서 등록 · 사용 여부를 확인해 주세요.")
                 elif warehouse_code and len(warehouse_names.get(warehouse_code, "")) > 50:
                     unit_errors.append(f"{index}행 창고명이 저장 가능 길이(50자)를 초과합니다. ({warehouse_code})")
                 for groupcode, code_field, name_field, label in (
@@ -593,7 +586,7 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                     name_match = find_option(submitted_name)
                     match = code_match or name_match
                     if not match or (code_match and name_match and code_match[0] != name_match[0]):
-                        unit_errors.append(f"{index}행 {label}: 일반코드 마스터에 등록되어 있고 사용 중인 항목을 선택해 주세요. ({submitted_name or submitted_code})")
+                        unit_errors.append(f"{index}행 {label}({submitted_name or submitted_code})을(를) 사용할 수 없습니다. 기초코드 관리에 등록된 사용 중인 항목을 선택해 주세요.")
                     else:
                         item[code_field], item[name_field] = match
             if unit_errors:
@@ -612,9 +605,9 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                 if master_name is None:
                     item_errors.append(f"{index}행 사용중 상태의 품목코드가 아니거나 미등록({code})")
                 elif master_name != name:
-                    item_errors.append(f"{index}행 품목코드·품목명 불일치({code}: {master_name})")
+                    item_errors.append(f"{index}행 품목명이 품목코드와 다릅니다({code}: {master_name})")
             if item_errors:
-                raise ValueError("품목 정합성을 확인해 주세요: " + " / ".join(item_errors[:5]))
+                raise ValueError("품목코드와 품목명을 확인해 주세요: " + " / ".join(item_errors[:5]))
 
             created_receipts = []
             for (header_receptdate, customcode, warehousecode), group_items in grouped_items.items():
@@ -638,8 +631,8 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                     qty = Decimal(str(item["qty"])) if item.get("qty") is not None else None
                     calculated_supply = _calculate_unit_amount(
                         weight, qty or Decimal("0"),
-                        Decimal(str(item.get("length") or 0)), unitprice, item["unit"],
-                        price_unit_names.get(item["unit"]) or item["unit"],
+                        Decimal(str(item.get("length") or 0)), unitprice,
+                        price_unit_module.basis_of(price_bases, item["unit"]),
                     )
                     supplyamt = item.get("supplyamt")
                     if supplyamt is None:
@@ -788,7 +781,7 @@ def update_receipt_manager(companyid: str, receiptno: str, manager: str, actor: 
             (normalized_manager or None, actor or None, companyid, receiptno),
         )
         if cursor.rowcount != updated_count:
-            raise ValueError("현재고 담당자 반영 건수가 입고상세 건수와 일치하지 않습니다.")
+            raise ValueError("담당자를 바꾸지 못했습니다. 목록을 새로고침한 뒤 다시 시도해 주세요.")
         cursor.execute(
             """UPDATE Iniop01t
                SET manager = %s, updated_at = CURRENT_TIMESTAMP, updated_by = COALESCE(%s, updated_by)
@@ -796,7 +789,7 @@ def update_receipt_manager(companyid: str, receiptno: str, manager: str, actor: 
             (normalized_manager or None, actor or None, companyid, receiptno),
         )
         if cursor.rowcount != updated_count:
-            raise ValueError("재고수불현황 담당자 반영 건수가 입고상세 건수와 일치하지 않습니다.")
+            raise ValueError("담당자를 바꾸지 못했습니다. 목록을 새로고침한 뒤 다시 시도해 주세요.")
 
     return updated_count
 
@@ -848,7 +841,7 @@ def delete_receipt(companyid: str, receiptno: str):
             (companyid, receiptno, companyid, receiptno, companyid, receiptno),
         )
         if cursor.fetchone()[0]:
-            raise ValueError("입고 재고가 출고·가공·재고이전에 사용되어 입고전표를 삭제할 수 없습니다.")
+            raise ValueError("입고 재고가 출고·가공·재고이동에 사용되어 입고전표를 삭제할 수 없습니다.")
         reserved = _reserving_requests(cursor, companyid, receiptno)
         if reserved:
             raise ValueError(f"이 입고 재고가 승인 대기 중인 요청({', '.join(reserved[:3])}{' 외' if len(reserved) > 3 else ''})에 "

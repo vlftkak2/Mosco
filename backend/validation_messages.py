@@ -48,7 +48,7 @@ def korean_message(error: dict) -> str:
         return "예/아니오 값으로 입력해 주세요."
     if kind in {"list_type", "too_short", "too_long"}:
         if kind == "too_long":
-            return f"최대 {_ctx(error, 'max_length')}개까지 보낼 수 있습니다."
+            return f"최대 {_ctx(error, 'max_length')}개까지 입력할 수 있습니다."
         if kind == "too_short":
             return f"최소 {_ctx(error, 'min_length')}개가 필요합니다."
         return "목록 형식이 올바르지 않습니다."

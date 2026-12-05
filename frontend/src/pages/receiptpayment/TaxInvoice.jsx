@@ -285,7 +285,7 @@ export default function TaxInvoice() {
     try {
       await axios.post(`/api/taxinvoice/invoices/${encodeURIComponent(selected.invoiceno)}/cancel`, { writedate: cancelDate }, authConfig());
       setCancelOpen(false);
-      notifications.show({ title: '취소발행 접수', message: '계약의 해제 수정세금계산서를 보냈습니다. 발행완료되면 원 매출을 다시 고칠 수 있습니다.', color: 'green' });
+      notifications.show({ title: '취소발행 접수', message: "'계약의 해제' 사유로 수정세금계산서를 보냈습니다. 발행이 완료되면 원래 매출전표를 다시 수정할 수 있습니다.", color: 'green' });
       void loadMonth(ym);
     } catch (error) { fail('취소발행 실패', error, '취소발행을 보내지 못했습니다.'); } finally { setBusy(false); }
   };
@@ -467,7 +467,7 @@ export default function TaxInvoice() {
       {tab === 'targets' && <section className={pc.detailCard}>
         <div className={pc.personHead}>
           <h3>발행할 세금계산서</h3>
-          <span className={pc.personMeta}>{pickedRows.length ? `매출 ${pickedRows.length}건 → 거래처마다 1장, 모두 ${groups.length}장` : '왼쪽에서 매출을 고르세요'}</span>
+          <span className={pc.personMeta}>{pickedRows.length ? `매출 ${pickedRows.length}건 → 거래처마다 1장, 모두 ${groups.length}장` : '왼쪽에서 매출을 골라 주세요'}</span>
           {pickedRows.length > 0 && <div className={pc.personNav}><button type="button" className={pc.linkBtn} onClick={() => setPicked(new Set())} disabled={busy}>선택 해제</button></div>}
         </div>
         <div className={pc.detailScroll}>
@@ -547,7 +547,7 @@ export default function TaxInvoice() {
 
       {/* 오른쪽: 세금계산서 상세 */}
       {tab === 'invoices' && <section className={pc.detailCard}>
-        {!selected ? <div className={ti.empty}><b>세금계산서를 고르세요</b>왼쪽 목록에서 고르면 상태 · 국세청 승인번호 · 품목이 보입니다.</div> : <>
+        {!selected ? <div className={ti.empty}><b>세금계산서를 선택해 주세요</b>왼쪽 목록에서 고르면 상태 · 국세청 승인번호 · 품목이 보입니다.</div> : <>
           <div className={pc.personHead}>
             <h3>{selected.customname}</h3>
             <span className={pc.personMeta}>{selected.invoiceno} · {selected.kind === 'CANCEL' ? `취소발행 (원본 ${selected.orginvoiceno})` : '정발행'}</span>
@@ -557,7 +557,7 @@ export default function TaxInvoice() {
               <button type="button" className={`${pc.btn} ${pc.btnGray} ${pc.btnSmall}`} onClick={() => setSelectedNo(shownInvoices[selIndex + 1].invoiceno)} disabled={selIndex < 0 || selIndex >= shownInvoices.length - 1}>다음</button>
             </div>
           </div>
-          {selected.status === 'FAILED' && <div className={pc.lockNote}>발행 실패: {selected.errormessage || selected.errorcode || '사유 없음'} — 거래처 정보를 고친 뒤 발행할 매출에서 다시 발행하세요.</div>}
+          {selected.status === 'FAILED' && <div className={pc.lockNote}>발행 실패: {selected.errormessage || selected.errorcode || '사유 없음'} — 거래처 정보를 고친 뒤 발행할 매출에서 다시 발행해 주세요.</div>}
           <div className={pc.detailScroll}>
             <div className={pc.itemHead}><h4>세금계산서</h4><span className={STATUS_CLASS[selected.status]}>{selected.statuslabel}{selected.env === 'test' ? ' (테스트)' : ''}</span></div>
             <div className={ti.kv}><span>작성일자</span><span>{selected.writedate}</span></div>

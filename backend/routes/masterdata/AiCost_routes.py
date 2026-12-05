@@ -9,7 +9,7 @@ from services.masterdata import AiCost as ai_cost_module
 def _platform_only(user: dict = Depends(security_module.get_current_user)) -> dict:
     """모스코(001) 직원만 (메뉴 권한이 어떻게 들어가 있든 다른 회사는 막는다)."""
     if not security_module.is_platform_company(user):
-        raise HTTPException(status_code=403, detail="모스코 전용 메뉴입니다.")
+        raise HTTPException(status_code=403, detail="이 메뉴를 사용할 권한이 없습니다.")
     return user
 
 
@@ -25,7 +25,7 @@ router = APIRouter(
 def get_ai_cost(date_from: date = Query(...), date_to: date = Query(...),
                 companyid: str | None = Query(default=None, max_length=20)):
     if date_from > date_to:
-        raise HTTPException(status_code=422, detail="시작일은 종료일보다 뒤일 수 없습니다.")
+        raise HTTPException(status_code=422, detail="시작일은 종료일보다 늦을 수 없습니다.")
     try:
         return {"success": True, **ai_cost_module.report(date_from, date_to, (companyid or "").strip() or None)}
     except Exception as error:
@@ -37,7 +37,7 @@ def get_user_questions(companyid: str = Query(..., min_length=1, max_length=20),
                        date_from: date = Query(...), date_to: date = Query(...), page: int = Query(default=1, ge=1, le=10000)):
     """사용자별 AI 업무비서 질문 기록 (모스코 전용 · AI 비용현황 권한)."""
     if date_from > date_to:
-        raise HTTPException(status_code=422, detail="시작일은 종료일보다 뒤일 수 없습니다.")
+        raise HTTPException(status_code=422, detail="시작일은 종료일보다 늦을 수 없습니다.")
     try:
         return {"success": True, **ai_cost_module.user_questions(companyid.strip(), email.strip(), date_from, date_to, page)}
     except Exception as error:

@@ -146,7 +146,7 @@ class OrderHeader(BaseModel):
                 raise ValueError("날짜는 YYYY-MM-DD 형식이어야 합니다.")
             return normalized
         except ValueError as exc:
-            raise ValueError("날짜를 YYYY-MM-DD 형식으로 확인할 수 없습니다.") from exc
+            raise ValueError("날짜 형식을 확인해 주세요 (예: 2026-01-31).") from exc
 
 
 class OrderLine(BaseModel):
@@ -260,6 +260,10 @@ SYSTEM_PROMPT = """당신은 철강 주문서 데이터 추출기입니다. 입�
 헤더는 발주처, 수신처, 발주일자, 납기일(입고일), 납품 장소만 추출하세요. 발주번호와 헤더 공통 비고는 추출하지 마세요. 헤더의 각 값과 상세 항목에는 source_locations를 제공하되 실제 확인한 원문과 페이지 번호만 적으세요. 좌표 상자를 추측하지 마세요. 불명확하면 null로 두고 needs_review=true와 구체적인 review_reasons를 작성하세요."""
 
 
+# 서버 설정 · DB 준비 문제: 화면에는 일반 안내만 보내고, 자세한 원인은 서버 로그에 남긴다 (테이블명 · 파일 경로 노출 금지)
+AI_UNAVAILABLE_MESSAGE = "AI 주문서인식을 지금 사용할 수 없습니다. 관리자에게 문의해 주세요."
+
+
 class AIOrderError(Exception):
     def __init__(self, status_code: int, detail: str):
         self.status_code = status_code
@@ -298,7 +302,7 @@ def _reserve_request(
                 if cursor.fetchone():
                     raise AIOrderError(
                         status.HTTP_409_CONFLICT,
-                        "이미 처리했거나 처리 중인 요청입니다. 재분석은 새 요청으로 실행해 주세요.",
+                        "이미 처리했거나 처리 중인 분석입니다. 다시 분석하려면 분석 버튼을 눌러 주세요.",
                     )
 
                 cursor.execute(
@@ -522,7 +526,7 @@ async def _wait_for_analysis_slot(request_hash: str, slot: _LocalSlot) -> None:
             break
         await asyncio.sleep(min(delay, remaining))
         delay = min(delay * 1.5, 3.0)
-    raise AIOrderError(status.HTTP_429_TOO_MANY_REQUESTS, "AI 분석 대기열이 가득 찼습니다. 잠시 후 다시 요청해주세요.")
+    raise AIOrderError(status.HTTP_429_TOO_MANY_REQUESTS, "AI 분석 대기열이 가득 찼습니다. 잠시 후 다시 요청해 주세요.")
 
 
 def _record_usage(request_hash: str, usage: Any | None, success: bool) -> dict[str, Any]:
@@ -962,7 +966,7 @@ def _inspect_image(data: bytes) -> tuple[str, int]:
                 pixels = width * height
                 total_pixels += pixels
                 if pixels > 40_000_000 or total_pixels > 80_000_000:
-                    raise AIOrderError(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "이미지 해상도가 너무 큽니다. 페이지당 4천만, 전체 8천만 픽셀 이하 파일을 사용해주세요.")
+                    raise AIOrderError(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "이미지 해상도가 너무 큽니다. 해상도를 낮춰 다시 올려 주세요.")
             image.seek(0)
             image.load()
             return image_format, frame_count
@@ -970,7 +974,7 @@ def _inspect_image(data: bytes) -> tuple[str, int]:
         raise
     except ModuleNotFoundError as exc:
         if exc.name == "pillow_heif":
-            raise AIOrderError(status.HTTP_503_SERVICE_UNAVAILABLE, "HEIC 변환 패키지가 설치되지 않았습니다. backend requirements.txt를 설치해주세요.") from exc
+            raise AIOrderError(status.HTTP_503_SERVICE_UNAVAILABLE, "HEIC 사진은 지금 분석할 수 없습니다. JPG · PNG · PDF로 올려 주세요.") from exc
         raise
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError, EOFError) as exc:
         raise AIOrderError(status.HTTP_422_UNPROCESSABLE_ENTITY, "이미지 파일을 읽을 수 없거나 손상되었습니다.") from exc
@@ -1193,13 +1197,13 @@ def _prepare_scanned_pdf_for_ai(data: bytes) -> tuple[bytes, list[dict[str, Any]
             finally:
                 output.close()
             if len(corrected) > MAX_FILE_BYTES * 2:
-                raise AIOrderError(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "방향 보정 후 PDF가 너무 커졌습니다. 해상도가 낮은 파일로 다시 시도해주세요.")
+                raise AIOrderError(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "방향 보정 후 PDF가 너무 커졌습니다. 해상도가 낮은 파일로 다시 시도해 주세요.")
             return corrected, changes
     except AIOrderError:
         raise
     except Exception as exc:
         logger.warning("AI order PDF preprocessing failed error_type=%s", type(exc).__name__)
-        raise AIOrderError(status.HTTP_422_UNPROCESSABLE_ENTITY, "스캔 PDF 방향을 보정하지 못했습니다. PDF를 다시 저장한 뒤 시도해주세요.") from exc
+        raise AIOrderError(status.HTTP_422_UNPROCESSABLE_ENTITY, "스캔 PDF 방향을 보정하지 못했습니다. PDF를 다시 저장한 뒤 시도해 주세요.") from exc
 
 
 def _usage_dict(usage: Any | None) -> dict[str, int]:
@@ -1241,7 +1245,7 @@ async def find_cached_order_analysis(*, companyid: str, user_email: str, data: b
         logger.error("AI order rule lookup failed company=%s error_type=%s", companyid, type(exc).__name__)
         raise AIOrderError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "AI 규칙 테이블을 확인할 수 없습니다. aiorderrule01t 테이블과 컬럼 구성을 확인해 주세요.",
+            AI_UNAVAILABLE_MESSAGE,
         ) from exc
     try:
         cached = await asyncio.to_thread(
@@ -1254,7 +1258,7 @@ async def find_cached_order_analysis(*, companyid: str, user_email: str, data: b
         logger.error("AI order cached result lookup failed company=%s error_type=%s", companyid, type(exc).__name__)
         raise AIOrderError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "AI 분석 결과 저장 테이블을 확인할 수 없습니다. backend/sql/ai_order_analysis.sql 적용 여부를 확인해주세요.",
+            AI_UNAVAILABLE_MESSAGE,
         ) from exc
     if not cached:
         return {"found": False}
@@ -1277,7 +1281,7 @@ async def _analyze_order_document(
         logger.error("AI order rule lookup failed company=%s error_type=%s", companyid, type(exc).__name__)
         raise AIOrderError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "AI 규칙 테이블을 확인할 수 없습니다. aiorderrule01t 테이블과 컬럼 구성을 확인해 주세요.",
+            AI_UNAVAILABLE_MESSAGE,
         ) from exc
     try:
         cached = await asyncio.to_thread(
@@ -1288,7 +1292,7 @@ async def _analyze_order_document(
         )
     except Exception as exc:
         logger.error("AI order cached result lookup failed company=%s error_type=%s", companyid, type(exc).__name__)
-        raise AIOrderError(status.HTTP_503_SERVICE_UNAVAILABLE, "AI 분석 결과 저장 테이블을 확인할 수 없습니다. backend/sql/ai_order_analysis.sql 적용 여부를 확인해주세요.") from exc
+        raise AIOrderError(status.HTTP_503_SERVICE_UNAVAILABLE, AI_UNAVAILABLE_MESSAGE) from exc
     if cached and not _cached_result_needs_rule_refresh(cached, company_rules):
         logger.info("AI order cached result returned company=%s request_id=%s", companyid, cached["request_id"])
         result = _response_payload(cached["extraction"], cached["usage"], mode="cached", request_id=cached["request_id"])
@@ -1299,7 +1303,8 @@ async def _analyze_order_document(
 
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
     if not api_key:
-        raise AIOrderError(status.HTTP_503_SERVICE_UNAVAILABLE, "backend/.env의 OPENAI_API_KEY가 비어 있습니다. API 키를 설정한 뒤 백엔드를 재시작해주세요.")
+        logger.error("AI order unavailable: OPENAI_API_KEY is empty (backend/.env)")
+        raise AIOrderError(status.HTTP_503_SERVICE_UNAVAILABLE, AI_UNAVAILABLE_MESSAGE)
     source_data = data
     ai_data = data
     preprocessing: list[dict[str, Any]] = []
@@ -1378,7 +1383,7 @@ async def _analyze_order_document(
     except Exception as exc:
         await asyncio.to_thread(_record_usage, request_hash, None, False)
         logger.error("AI order audit reservation failed company=%s request_id=%s error_type=%s", companyid, request_id, type(exc).__name__)
-        raise AIOrderError(status.HTTP_503_SERVICE_UNAVAILABLE, "AI 사용량 저장 테이블을 사용할 수 없습니다. backend/sql/ai_order_analysis.sql을 먼저 적용해주세요.") from exc
+        raise AIOrderError(status.HTTP_503_SERVICE_UNAVAILABLE, AI_UNAVAILABLE_MESSAGE) from exc
 
     # One reservation corresponds to one provider request; automatic retries could
     # spend twice while returning usage for only the final attempt.
@@ -1427,14 +1432,14 @@ async def _analyze_order_document(
         )
         name = error_type
         if name in {"APITimeoutError", "TimeoutError"}:
-            raise AIOrderError(status.HTTP_504_GATEWAY_TIMEOUT, "OpenAI 분석 응답 시간이 초과되었습니다. 잠시 후 다시 실행해주세요.") from exc
+            raise AIOrderError(status.HTTP_504_GATEWAY_TIMEOUT, "AI 분석 시간이 초과되었습니다. 잠시 후 다시 분석해 주세요.") from exc
         if name == "RateLimitError":
-            raise AIOrderError(status.HTTP_429_TOO_MANY_REQUESTS, "OpenAI 요청 한도에 도달했습니다. 잠시 후 다시 실행해주세요.") from exc
+            raise AIOrderError(status.HTTP_429_TOO_MANY_REQUESTS, "AI 분석 요청이 많습니다. 잠시 후 다시 분석해 주세요.") from exc
         if name == "AuthenticationError":
-            raise AIOrderError(status.HTTP_503_SERVICE_UNAVAILABLE, "OpenAI API 인증 설정을 확인해주세요.") from exc
+            raise AIOrderError(status.HTTP_503_SERVICE_UNAVAILABLE, AI_UNAVAILABLE_MESSAGE) from exc
         if name == "BadRequestError":
-            raise AIOrderError(status.HTTP_502_BAD_GATEWAY, "OpenAI가 분석 요청 형식을 거부했습니다. 백엔드 로그의 code와 param을 확인해주세요.") from exc
-        raise AIOrderError(status.HTTP_502_BAD_GATEWAY, "OpenAI 분석 요청에 실패했습니다. 파일을 확인한 뒤 다시 실행해주세요.") from exc
+            raise AIOrderError(status.HTTP_502_BAD_GATEWAY, "주문서를 분석하지 못했습니다. 파일을 확인한 뒤 다시 분석해 주세요.") from exc
+        raise AIOrderError(status.HTTP_502_BAD_GATEWAY, "주문서를 분석하지 못했습니다. 파일을 확인한 뒤 다시 분석해 주세요.") from exc
     finally:
         await client.close()
 
@@ -1449,11 +1454,11 @@ async def _analyze_order_document(
     )
     if getattr(response, "status", "completed") != "completed":
         await asyncio.to_thread(_update_analysis_audit, companyid, request_id, "invalid_output", usage=usage, error_type="IncompleteResponse")
-        raise AIOrderError(status.HTTP_502_BAD_GATEWAY, "AI 응답이 완료되지 않았습니다. 출력 토큰 한도를 확인하거나 다시 실행해주세요.")
+        raise AIOrderError(status.HTTP_502_BAD_GATEWAY, "AI 분석이 끝까지 완료되지 않았습니다. 다시 분석해 주세요.")
     output_text = getattr(response, "output_text", None)
     if not output_text:
         await asyncio.to_thread(_update_analysis_audit, companyid, request_id, "invalid_output", usage=usage, error_type="EmptyOutput")
-        raise AIOrderError(status.HTTP_502_BAD_GATEWAY, "AI 응답에 구조화된 결과가 없습니다.")
+        raise AIOrderError(status.HTTP_502_BAD_GATEWAY, "AI 분석 결과를 읽지 못했습니다. 다시 분석해 주세요.")
     try:
         extracted = AIOrderExtraction.model_validate_json(output_text)
     except (ValidationError, ValueError) as exc:
@@ -1483,13 +1488,13 @@ async def _analyze_order_document(
             "AI order output validation failed company=%s request_id=%s request=%s issues=%s",
             companyid, request_id, request_hash[:12], validation_issues,
         )
-        raise AIOrderError(status.HTTP_502_BAD_GATEWAY, "AI 결과가 주문서 데이터 형식 검증을 통과하지 못했습니다. 다시 분석해주세요.") from exc
+        raise AIOrderError(status.HTTP_502_BAD_GATEWAY, "AI 분석 결과가 주문서 형식에 맞지 않습니다. 다시 분석해 주세요.") from exc
     try:
         extracted = await asyncio.to_thread(_verify_source_locations, extracted, extension, source_data)
     except Exception as exc:
         await asyncio.to_thread(_update_analysis_audit, companyid, request_id, "invalid_output", usage=usage, error_type=type(exc).__name__)
         logger.warning("AI order source verification failed company=%s request_id=%s error_type=%s", companyid, request_id, type(exc).__name__)
-        raise AIOrderError(status.HTTP_502_BAD_GATEWAY, "AI 추출 결과의 원본 위치를 확인하지 못했습니다. 다시 분석해주세요.") from exc
+        raise AIOrderError(status.HTTP_502_BAD_GATEWAY, "AI 추출 결과의 원본 위치를 확인하지 못했습니다. 다시 분석해 주세요.") from exc
     extracted = _apply_company_mapping_rules(extracted, company_rules)
     await asyncio.to_thread(
         _update_analysis_audit,
@@ -1549,7 +1554,7 @@ def _verify_source_locations(extracted: AIOrderExtraction, extension: str, data:
                 if "needs_review" in owner and any(source["verification_status"] != "verified" for source in verified):
                     owner["needs_review"] = True
                     owner["review_reasons"] = list(dict.fromkeys([
-                        *owner.get("review_reasons", []), "원본 위치를 독립적으로 검증하지 못했습니다. 원문과 대조해주세요.",
+                        *owner.get("review_reasons", []), "원본 위치를 독립적으로 검증하지 못했습니다. 원문과 대조해 주세요.",
                     ]))
         return payload
 
@@ -1564,7 +1569,7 @@ def _verify_source_locations(extracted: AIOrderExtraction, extension: str, data:
         if "needs_review" in owner and owner["source_locations"]:
             owner["needs_review"] = True
             owner["review_reasons"] = list(dict.fromkeys([
-                *owner.get("review_reasons", []), "이미지 위치를 검증할 수 없어 원문과 대조해주세요.",
+                *owner.get("review_reasons", []), "이미지 위치를 검증할 수 없어 원문과 대조해 주세요.",
             ]))
     return payload
 

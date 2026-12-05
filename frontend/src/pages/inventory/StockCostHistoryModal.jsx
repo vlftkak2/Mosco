@@ -7,7 +7,7 @@ import LotFlowDiagram, { flowKey } from './LotFlowDiagram';
 import { ColumnResizeHandle, pickerClasses, useResizableColumns } from '../../components/common/PickerModal';   // 머리글 오른쪽 끝을 끌어 칸 너비 조절
 
 // 현재고 > 행 더블클릭: 재고 원가 이력.
-// - 원가 구성: 원 전표(매입 · 기초)부터 재고이전 · 가공을 거쳐 이 재고가 만들어지기까지
+// - 원가 구성: 원 전표(매입 · 기초)부터 재고이동 · 가공을 거쳐 이 재고가 만들어지기까지
 // - 출고 내역: 이 재고에서 매출 · 가공투입 · 이동출고로 빠진 원가 (저장 순서)
 // 금액은 수불장에 기록된 값 그대로이고, 산식은 같은 규칙으로 다시 따라간 설명용 값이다.
 
@@ -77,7 +77,7 @@ export default function StockCostHistoryModal({ lot, onClose }) {
   const stepCols = useResizableColumns(STEP_COLUMNS);
   const [state, setState] = useState({ key: '', data: null, error: '' });
   const key = lot ? `${lot.sourcetype}:${lot.sourceno}:${lot.sourceline}` : '';
-  // 로트 족보 ↔ 표: 고른 줄 (다른 재고를 열면 자동으로 풀림)
+  // 로트 흐름 ↔ 표: 고른 줄 (다른 재고를 열면 자동으로 풀림)
   const [focus, setFocus] = useState({ lot: '', key: '' });
   const focusKey = focus.lot === key ? focus.key : '';
   const bodyRef = useRef(null);
@@ -151,7 +151,7 @@ export default function StockCostHistoryModal({ lot, onClose }) {
 
             <section className={classes.section}>
               <div className={classes.sectionHead}>
-                <h3>로트 족보</h3>
+                <h3>로트 흐름</h3>
                 <p>원 전표에서 나뉜 모든 흐름입니다.</p>
               </div>
               <LotFlowDiagram tree={data.tree} truncated={data.tree_truncated} origin={data.origin} steps={steps}

@@ -40,7 +40,7 @@ function AIQuotaText({ quota }) {
   const unlimited = quota.monthly_limit === null || quota.monthly_limit === undefined;
   const full = !unlimited && used >= quota.monthly_limit;
   return <span className={`${classes.aiqText} ${full ? classes.aiqTextFull : ''}`}
-    title="고객사등록의 AI 월 호출 한도 기준 · 성공한 분석만 셉니다 · 이미 분석한 같은 파일은 다시 올려도 세지 않습니다">
+    title="이번 달 AI 분석 한도 · 성공한 분석만 셉니다 · 이미 분석한 같은 파일은 다시 올려도 세지 않습니다">
     {month}월 AI 분석 <b>{used.toLocaleString('ko-KR')}회</b>{unlimited ? ' · 제한 없음' : ` / ${quota.monthly_limit.toLocaleString('ko-KR')}회`}{full ? ' · 한도 소진' : ''}
   </span>;
 }
@@ -139,7 +139,7 @@ function createManualOrderLine() {
     quantity: null, quantity_raw: null, quantity_unit: null, weight_kg: null, weight_raw: null,
     notes: null, source_reference: null, source_locations: [],
     __manual: true,
-    needs_review: true, review_reasons: ['사용자가 추가한 행입니다. 원본과 대조해주세요.'],
+    needs_review: true, review_reasons: ['사용자가 추가한 행입니다. 원본과 대조해 주세요.'],
   };
 }
 
@@ -208,7 +208,7 @@ const OrderLineCells = memo(function OrderLineCells({ item, index, selected, onT
             inputProps={{
               className: `${outboundTableClasses.cellInput} ${classes.cellInput} ${inboundClasses.itemNameSearchInput}`,
               type: 'text', 'aria-label': `${index + 1}행 ${label}`, 'data-row-index': index, 'data-field': key, onPaste: handlePaste,
-              title: '입력하면 품목 마스터 추천 · 돋보기 클릭 또는 더블클릭(F2)으로 품목 선택',
+              title: '입력하면 품목 추천 · 돋보기 클릭 또는 더블클릭(F2)으로 품목 선택',
             }} />
           : CODE_FIELDS[key]
             // 강종 · 표면: 공통코드 자동맞춤 + 돋보기(클릭 · 더블클릭 · F2) → 코드 선택 창
@@ -924,8 +924,8 @@ function OrderDocumentWorkspace({ doc, updateDocument, onConfirm, confirming }) 
             : doc.status === 'queued'
               ? <AnalysisLoading queued />
               : doc.status === 'failed'
-                ? <PanelPrompt tone="red" icon={<IconAlertTriangle size={24} stroke={1.7} />} title="분석에 실패했습니다." description="오류 내용을 확인하고 다시 실행해주세요." />
-                : <PanelPrompt icon={<IconFileSearch size={24} stroke={1.7} />} title="목록에서 발주서를 선택하고 분석을 실행해주세요." description="AI 일괄 분석을 실행하면 추출 결과가 여기에 표시됩니다." /> : <Box className={classes.resultContent}>
+                ? <PanelPrompt tone="red" icon={<IconAlertTriangle size={24} stroke={1.7} />} title="분석하지 못했습니다." description="파일을 확인한 뒤 다시 분석해 주세요." />
+                : <PanelPrompt icon={<IconFileSearch size={24} stroke={1.7} />} title="목록에서 발주서를 선택하고 분석을 실행해 주세요." description="AI 일괄 분석을 실행하면 추출 결과가 여기에 표시됩니다." /> : <Box className={classes.resultContent}>
           <Box className={classes.resultContentInner}><Box className={classes.orderHeaderSection}><Group gap="xs" mb="xs"><Text size="sm" fw={700} className={classes.sectionTitle}>주문서 헤더</Text></Group>
             <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs">
               {HEADER_FIELDS.map(([key, label]) => <TextInput key={key} type={['order_date', 'due_date'].includes(key) ? 'date' : 'text'} style={key === 'delivery_location' ? { gridColumn: '1 / -1' } : undefined} label={<ExtractionFieldLabel label={label} source={aiSourceFor(extraction.header, key)} />} value={['order_date', 'due_date'].includes(key) ? dateInputValue(extraction.header[key]) : (extraction.header[key] || '')} onChange={(event) => updateHeader(key, event.currentTarget.value)} />)}
@@ -966,7 +966,7 @@ function OrderDocumentWorkspace({ doc, updateDocument, onConfirm, confirming }) 
     {codePicker && <CodePickerModal opened onClose={() => setCodePicker(null)} title={CODE_FIELDS[codePicker.field].title}
       options={codeOptions[codePicker.field]}
       onSelect={(picked) => { updateLine(codePicker.index, codePicker.field, picked.name || picked.code); setCodePicker(null); }} />}
-    <ItemPickerModal opened={itemPickerIndex !== null} onClose={() => setItemPickerIndex(null)} description="인식한 품목 행의 품명을 품목 마스터에서 고릅니다."
+    <ItemPickerModal opened={itemPickerIndex !== null} onClose={() => setItemPickerIndex(null)} description="인식한 품목 행의 품명을 품목 목록에서 고릅니다."
       onSelect={(picked) => { updateLine(itemPickerIndex, 'source_product_name', picked.itemname || ''); setItemPickerIndex(null); }} />
     <ConfirmDeleteModal opened={Boolean(deleteRowsRequest)} onClose={() => setDeleteRowsRequest(null)} onConfirm={confirmDeleteSelectedRows}
       title="상세 품목을 삭제할까요?" target={`선택 ${deleteRowsRequest?.length || 0}개 품목`} message="선택한 품목 행이 삭제되며" note="삭제한 행은 복구할 수 없습니다." />
@@ -1037,13 +1037,13 @@ export default function AIOrderPage() {
       });
       notifications.show({
         title: '주문서 관리로 넘겼습니다',
-        message: `상세 ${doc.extraction.items.length}건을 확인·수정한 뒤 [저장]하면 주문이 저장됩니다.`,
+        message: `상세 ${doc.extraction.items.length}건을 확인 · 수정한 뒤 [저장]을 눌러 주세요.`,
         color: 'teal',
       });
       setOrderConfirmTargetId(null);
       navigate('/AIOrderManage?draft=1');
     } catch {
-      notifications.show({ title: '주문서 관리로 넘기지 못했습니다', message: '브라우저 저장공간을 확인한 뒤 다시 시도해 주세요.', color: 'red' });
+      notifications.show({ title: '주문서 관리로 넘기지 못했습니다', message: '화면을 새로고침한 뒤 다시 시도해 주세요.', color: 'red' });
     } finally {
       setConfirmingId(null);
     }
@@ -1060,7 +1060,7 @@ export default function AIOrderPage() {
       setUploadProgress({ current: fileIndex + 1, total: incoming.length, name: file.name });
       if (documents.length + accepted.length >= MAX_FILES) { notifications.show({ title: '업로드 제한', message: `발주서는 한 번에 최대 ${MAX_FILES}개까지 등록할 수 있습니다.`, color: 'orange' }); break; }
       if (file.size > MAX_FILE_BYTES || !/\.(pdf|jpe?g|png|heic|heif|tif|tiff)$/i.test(file.name)) {
-        notifications.show({ title: '업로드할 수 없는 파일', message: `${file.name}: PDF, JPG, PNG, HEIC, TIFF 및 30MB 이하 파일만 지원합니다.`, color: 'orange' }); continue;
+        notifications.show({ title: '업로드할 수 없는 파일', message: `${file.name}: PDF · JPG · PNG · HEIC · TIFF 형식의 30MB 이하 파일만 올릴 수 있습니다.`, color: 'orange' }); continue;
       }
       let previewFile = null;
       const extension = file.name.split('.').pop()?.toLowerCase();
@@ -1074,12 +1074,12 @@ export default function AIOrderPage() {
               ...authConfig(), responseType: 'blob', timeout: 120000,
             });
             const mediaType = String(converted.headers['content-type'] || '').split(';')[0].toLowerCase();
-            if (!['image/png', 'application/pdf'].includes(mediaType)) throw new Error('변환된 미리보기 형식이 올바르지 않습니다.');
+            if (!['image/png', 'application/pdf'].includes(mediaType)) throw new Error('이미지 미리보기를 만들지 못했습니다. PDF · JPG · PNG로 다시 올려 주세요.');
             const previewName = mediaType === 'application/pdf' ? 'converted-preview.pdf' : 'converted-preview.png';
             previewFile = new File([converted.data], previewName, { type: mediaType });
           }
         } catch (error) {
-          let message = error.message || '서버에서 HEIC/TIFF 이미지를 변환하지 못했습니다.';
+          let message = error.message || '이미지 미리보기를 만들지 못했습니다. PDF · JPG · PNG로 다시 올려 주세요.';
           if (error.response?.data instanceof Blob) {
             try { message = JSON.parse(await error.response.data.text()).detail || message; } catch { /* Keep the HTTP error message. */ }
           } else {
@@ -1134,8 +1134,8 @@ export default function AIOrderPage() {
       });
     } catch (error) {
       const message = error.message === 'AI_ORDER_EMPTY_EXTRACTION'
-        ? '분석 응답에 표시할 추출 데이터가 없습니다. 서버 응답과 백엔드 로그를 확인해주세요.'
-        : apiErrorMessage(error, '분석 요청에 실패했습니다. 파일과 서버 설정을 확인해주세요.');
+        ? '주문서에서 읽어 낸 내용이 없습니다. 파일을 확인한 뒤 다시 분석해 주세요.'
+        : apiErrorMessage(error, '분석하지 못했습니다. 파일을 확인한 뒤 다시 분석해 주세요.');
       updateDocument(doc.id, { status: 'failed', cacheHit: false, error: message });
     } finally {
       abortControllers.current.delete(doc.id);
@@ -1167,14 +1167,14 @@ export default function AIOrderPage() {
       } else {
         notifications.show({
           title: '저장된 분석 결과가 없습니다',
-          message: <>이 파일을 분석하려면 AI 일괄 분석을 실행해주세요.</>,
+          message: <>이 파일을 분석하려면 AI 일괄 분석을 실행해 주세요.</>,
           color: 'gray',
         });
       }
     } catch (error) {
       notifications.show({
         title: '저장 결과 조회 실패',
-        message: apiErrorMessage(error, '기존 분석 결과를 확인하지 못했습니다. 잠시 후 다시 시도해주세요.'),
+        message: apiErrorMessage(error, '기존 분석 결과를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.'),
         color: 'red',
       });
     } finally {
@@ -1293,7 +1293,7 @@ export default function AIOrderPage() {
           onDrop={(event) => { event.preventDefault(); setDragging(false); void validateAndAdd(event.dataTransfer.files); }}>
           <input ref={fileInputRef} className={classes.hiddenFileInput} type="file" multiple accept=".pdf,.jpg,.jpeg,.png,.heic,.heif,.tif,.tiff" onChange={(event) => { void validateAndAdd(event.currentTarget.files); event.currentTarget.value = ''; }} />
           <Box className={classes.uploadIcon}><IconFileUpload size={24} stroke={1.8} /></Box><Box className={classes.uploadCopy}>
-            <span className={classes.uploadTitle}>{validating ? '파일 형식과 PDF 페이지를 확인하고 있습니다.' : dragging ? '여기에 놓으면 목록에 추가됩니다' : '주문서 파일을 여기에 끌어놓거나 눌러서 선택하세요'}</span>
+            <span className={classes.uploadTitle}>{validating ? '파일 형식과 PDF 페이지를 확인하고 있습니다.' : dragging ? '여기에 놓으면 목록에 추가됩니다' : '주문서 파일을 여기에 끌어놓거나 눌러서 선택해 주세요'}</span>
             <span className={classes.uploadMeta}>
               {['PDF', 'JPG', 'PNG', 'HEIC', 'TIFF'].map((type) => <span key={type} className={classes.typeChip}>{type}</span>)}
               <span className={classes.uploadLimit}>파일당 최대 30MB · 문서 최대 10페이지 · 한 번에 최대 {MAX_FILES}개</span>
@@ -1317,9 +1317,9 @@ export default function AIOrderPage() {
     {documents.length > 0 && <Paper className={`${sharedClasses.panel} ${classes.batchListPanel}`} withBorder>
       <Group justify="space-between" className={classes.listHeader}>
         <Group gap="xs"><span className={classes.listIcon}><IconFiles size={16} /></span><Text fw={700} className={classes.panelTitle}>발주서 목록</Text><Badge variant="light" className={classes.countBadge}>{documents.length}건</Badge></Group>
-        <Text size="xs" c="dimmed">{documents.length > 5 ? '목록을 스크롤해 전체 파일을 확인하세요.' : '파일을 선택해 원본과 분석 결과를 확인하세요.'}</Text>
+        <Text size="xs" c="dimmed">{documents.length > 5 ? '목록을 스크롤해 전체 파일을 확인해 주세요.' : '파일을 선택해 원본과 분석 결과를 확인해 주세요.'}</Text>
       </Group>
-      {!documents.length ? <Text className={classes.listEmpty} size="sm" c="dimmed">분석할 주문서 파일을 추가해주세요.</Text> : <ScrollArea className={classes.orderListScroll} style={{ height: orderListHeight }} type={documents.length > 5 ? 'auto' : 'never'} scrollbarSize={7}>
+      {!documents.length ? <Text className={classes.listEmpty} size="sm" c="dimmed">분석할 주문서 파일을 추가해 주세요.</Text> : <ScrollArea className={classes.orderListScroll} style={{ height: orderListHeight }} type={documents.length > 5 ? 'auto' : 'never'} scrollbarSize={7}>
         <Table highlightOnHover className={classes.orderListTable}>
           <Table.Thead><Table.Tr><Table.Th>파일명</Table.Th><Table.Th>인식 거래처</Table.Th><Table.Th>품목 수</Table.Th><Table.Th>분석 상태</Table.Th><Table.Th>작업</Table.Th></Table.Tr></Table.Thead>
           <Table.Tbody>{documents.map((doc) => {
@@ -1347,10 +1347,10 @@ export default function AIOrderPage() {
     <Box className={classes.comparisonArea}>{selectedDoc ? <OrderDocumentWorkspace key={selectedDoc.id} doc={selectedDoc} updateDocument={updateDocument} onConfirm={requestOrderConfirmation} confirming={confirmingId === selectedDoc.id} /> : <Paper withBorder className={classes.noSelection}>
       <Box className={classes.emptyState}>
         <span className={classes.emptyKicker}><IconSparkles size={13} stroke={2.2} />원본 · AI 추출 결과 비교</span>
-        <h3 className={classes.emptyTitle}>주문서 검토를 시작해보세요</h3>
+        <h3 className={classes.emptyTitle}>주문서 검토를 시작해 보세요</h3>
         <p className={classes.emptyDesc}>
           {documents.length
-            ? <>위 목록에서 검토할 발주서를 선택하세요. 원본과 AI 추출 결과를 나란히 보여드립니다.</>
+            ? <>위 목록에서 검토할 발주서를 선택해 주세요. 원본과 AI 추출 결과를 나란히 보여드립니다.</>
             : <>주문서를 추가하고 <b>AI 일괄 분석</b>을 실행하면, 원본과 추출 결과를 좌우로 비교할 수 있습니다.</>}
         </p>
         <div className={classes.emptyFlow} aria-hidden="true">
@@ -1384,7 +1384,7 @@ export default function AIOrderPage() {
     <Modal opened={clearConfirmOpen} onClose={() => setClearConfirmOpen(false)} title="발주서 목록 비우기" size="sm" centered radius="md" overlayProps={{ backgroundOpacity: 0.5, blur: 2 }}>
       <Stack gap="md">
         <Text size="sm">올린 발주서 <b>{documents.length}개</b>를 목록에서 모두 지웁니다.</Text>
-        <Text size="sm" c="dimmed">AI 분석 결과와 화면에서 수정한 내용도 함께 지워집니다. 품목 행 하나만 지우려면 상세 품목의 [선택 삭제]를 사용하세요.</Text>
+        <Text size="sm" c="dimmed">AI 분석 결과와 화면에서 수정한 내용도 함께 지워집니다. 품목 행 하나만 지우려면 상세 품목의 [선택 삭제]를 사용해 주세요.</Text>
         <Group justify="flex-end">
           <Button variant="default" onClick={() => setClearConfirmOpen(false)}>취소</Button>
           <Button color="red" leftSection={<IconTrash size={15} />} onClick={clearDocuments}>목록 비우기</Button>

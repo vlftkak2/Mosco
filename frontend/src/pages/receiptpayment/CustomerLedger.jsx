@@ -118,7 +118,7 @@ const carryText = (ledger) => {
 };
 
 const LedgerTable = memo(function LedgerTable({ ledger, columns }) {
-  if (!ledger) return <div className={classes.empty}><strong>거래처를 선택하세요</strong><span>위 목록에서 거래처를 누르면 원장이 나옵니다.</span></div>;
+  if (!ledger) return <div className={classes.empty}><strong>거래처를 선택해 주세요</strong><span>위 목록에서 거래처를 누르면 원장이 나옵니다.</span></div>;
   return <table className={classes.table} style={{ width: `max(100%, ${columns.tableWidth}px)` }} aria-label="거래처원장">
     <colgroup>{LEDGER_COLUMNS.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: columns.widthOf(column) }} />)}</colgroup>
     <thead><tr>{LEDGER_COLUMNS.map((column) => <th key={column.key} className={column.group === 'recv' ? classes.groupRecv : column.group === 'pay' ? classes.groupPay : undefined}>
@@ -263,7 +263,7 @@ export default function CustomerLedger() {
       return;
     }
     if (filterInputs.date_from > filterInputs.date_to) {
-      notifications.show({ title: '조회 기간 확인', message: '시작일은 종료일보다 뒤일 수 없습니다.', color: 'orange' });
+      notifications.show({ title: '조회 기간 확인', message: '시작일은 종료일보다 늦을 수 없습니다.', color: 'orange' });
       return;
     }
     setFilters({ ...filterInputs, keyword: filterInputs.keyword.trim() });

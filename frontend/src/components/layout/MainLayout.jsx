@@ -182,14 +182,14 @@ const mockdata = [
     links: [
       { label: '인사·휴가', links: [
         { label: '인사기록부 등록', link: '/UserInfo', MenuID: 'USER_MANAGEMENT' },
-        { label: '내 휴가현황', link: '/LeaveStatus', MenuID: 'EAPPROVAL_LEAVE', access: 'EAPPROVAL' },
-        { label: '휴가설정', link: '/LeaveSetting', MenuID: 'EAPPROVAL_LEAVE_SETTING', access: 'EAPPROVAL_FORM' },
+        { label: '내 휴가현황', link: '/LeaveStatus', MenuID: 'EAPPROVAL_LEAVE' },
+        { label: '휴가설정', link: '/LeaveSetting', MenuID: 'EAPPROVAL_LEAVE_SETTING' },
       ] },
       { label: '급여 관리', links: [
         { label: '급여등록', link: '/PayrollEntry', MenuID: 'PAYROLL' },
-        { label: '급여대장', link: '/PayrollLedger', MenuID: 'PAYROLL_LEDGER', access: 'PAYROLL' },
+        { label: '급여대장', link: '/PayrollLedger', MenuID: 'PAYROLL_LEDGER' },
         { label: '내 급여현황', link: '/MyPayroll', MenuID: 'PAYROLL_MY' },
-        { label: '급여설정', link: '/PayrollItems', MenuID: 'PAYROLL_ITEMS', access: 'PAYROLL' },
+        { label: '급여설정', link: '/PayrollItems', MenuID: 'PAYROLL_ITEMS' },
       ] },
     ],
   },
@@ -199,12 +199,12 @@ const mockdata = [
     links: [
       { label: '결재 문서', links: [
         { label: '새 문서 작성', link: '/EApproval', MenuID: 'EAPPROVAL' },
-        { label: '임시저장함', link: '/EApprovalDrafts', MenuID: 'EAPPROVAL_DRAFTS', access: 'EAPPROVAL' },
-        { label: '내 결재현황', link: '/EApprovalMine', MenuID: 'EAPPROVAL_MINE', access: 'EAPPROVAL' },
-        { label: '결재함', link: '/EApprovalInbox', MenuID: 'EAPPROVAL_INBOX', access: 'EAPPROVAL' },
+        { label: '임시저장함', link: '/EApprovalDrafts', MenuID: 'EAPPROVAL_DRAFTS' },
+        { label: '내 결재현황', link: '/EApprovalMine', MenuID: 'EAPPROVAL_MINE' },
+        { label: '결재함', link: '/EApprovalInbox', MenuID: 'EAPPROVAL_INBOX' },
       ] },
       { label: '결재 관리', links: [
-        { label: '양식관리', link: '/EApprovalFormManage', MenuID: 'EAPPROVAL_FORM_MANAGE', access: 'EAPPROVAL_FORM' },
+        { label: '양식관리', link: '/EApprovalFormManage', MenuID: 'EAPPROVAL_FORM_MANAGE' },
         // 결재·통제 설정: 양식 결재선 + 통제 설정(통제관리 권한) — 둘 중 하나만 있어도 보인다 (탭은 화면이 권한별로)
         { label: '결재·통제 설정', link: '/EApprovalForm', MenuID: 'EAPPROVAL_FORM', anyOf: ['EAPPROVAL_FORM', 'CONTROL_MANAGEMENT'] },
       ] },
@@ -685,7 +685,7 @@ const handlePasswordChange = async (e) => {
       if (res.data.success === false) {
         notifications.show({
           title: '변경 실패',
-          message: res.data.message, // "기존 비밀번호가 일치하지 않습니다" 출력
+          message: res.data.message, // "현재 비밀번호가 일치하지 않습니다" 출력
           color: '#e62222ff',
           icon: <IconX size={18} />,
           position: 'bottom-right',
@@ -698,8 +698,8 @@ const handlePasswordChange = async (e) => {
 
       // 최종 성공 시
       notifications.show({
-        title: '변경 완료 🔐',
-        message: '비밀번호 변경 완료!',
+        title: '변경 완료',
+        message: '비밀번호를 변경했습니다.',
         color: 'teal',
         icon: <IconCheck size={18} />,
         position: 'bottom-right',
@@ -760,7 +760,7 @@ const canSeeMenu = (link) => {
   if (link.MenuID === 'AI_ASSISTANT') return canUseAssistant;
   if (isPlatformMaster) return true;
   if (link.anyOf) return link.anyOf.some((id) => myPermissions.includes(id));
-  const required = link.access || link.MenuID;   // access: 다른 메뉴의 권한을 그대로 쓰는 화면 (예: 내 휴가현황 = 전자결재)
+  const required = link.access || link.MenuID;   // access: 다른 메뉴의 권한을 그대로 쓰는 화면 (지금은 없음 — 0028 부터 화면마다 권한)
   return !required || myPermissions.includes(required);
 };
 // 화면이 아직 없는 메뉴(disabled)는 비활성으로 보인다. 섹션은 비활성 메뉴만 있어도 보이지만,

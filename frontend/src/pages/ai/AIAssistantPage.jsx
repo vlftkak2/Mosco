@@ -171,14 +171,14 @@ export default function AIAssistantPage() {
         <footer className={classes.composerWrap}>
           <div className={classes.composer}>
             <textarea ref={inputRef} rows={1} value={text} maxLength={2000} autoComplete="off"
-              placeholder="질문을 입력하세요 (Enter 보내기 · Shift+Enter 줄바꿈)" aria-label="질문"
+              placeholder="질문을 입력해 주세요 (Enter 보내기 · Shift+Enter 줄바꿈)" aria-label="질문"
               onChange={(event) => setText(event.target.value)}
               onKeyDown={(event) => { if (isSendKey(event)) { event.preventDefault(); send(); } }} />
             {sending
               ? <button type="button" className={classes.sendBtn} title="멈추기" aria-label="답변 멈추기" onClick={stop}><IconPlayerStopFilled size={14} /></button>
               : <button type="button" className={classes.sendBtn} title="보내기" aria-label="보내기" disabled={!text.trim()} onClick={() => send()}><IconArrowUp size={17} stroke={2.2} /></button>}
           </div>
-          <p className={classes.footNote}>질문 내용은 서비스 개선을 위해 기록됩니다 · 답변은 저장하지 않습니다 · 중요한 결정은 원본 자료를 확인하세요</p>
+          <p className={classes.footNote}>질문 내용은 서비스 개선을 위해 기록됩니다 · 답변은 저장하지 않습니다 · 중요한 결정은 원본 자료로 확인해 주세요</p>
         </footer>
       </section>
     </div>

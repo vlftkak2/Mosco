@@ -43,7 +43,7 @@ def get_iniop_stock(
     user: dict = Depends(security_module.get_current_user),
 ):
     if date_from and date_to and date_from > date_to:
-        raise HTTPException(status_code=422, detail="수불 시작일은 종료일보다 뒤일 수 없습니다.")
+        raise HTTPException(status_code=422, detail="수불 시작일은 종료일보다 늦을 수 없습니다.")
     return {"success": True, **iniop_stock_module.list_iniop_stock(
         user["companyid"], page, page_size,
         **_filters(date_from, date_to, iniotype, receiptno, customcode, customname, itemcode, itemname, thickness, width, length, warehousecode, warehousecodename, item_search, product_search, warehouse_search),
@@ -65,7 +65,7 @@ def export_iniop_stock(
     user: dict = Depends(security_module.get_current_user),
 ):
     if date_from and date_to and date_from > date_to:
-        raise HTTPException(status_code=422, detail="수불 시작일은 종료일보다 뒤일 수 없습니다.")
+        raise HTTPException(status_code=422, detail="수불 시작일은 종료일보다 늦을 수 없습니다.")
     handle, path = tempfile.mkstemp(prefix="iniop_stock_", suffix=".xlsx")
     os.close(handle)
     iniop_stock_module.write_iniop_stock_excel(

@@ -53,7 +53,7 @@ def available_stock(page: int = Query(default=1, ge=1), page_size: int = Query(d
                     date_to: date | None = Query(default=None),
                     user: dict = Depends(security_module.get_current_user)):
     if date_from and date_to and date_from > date_to:
-        raise HTTPException(status_code=400, detail="기준일 시작은 종료보다 늦을 수 없습니다.")
+        raise HTTPException(status_code=400, detail="기준 시작일은 종료일보다 늦을 수 없습니다.")
     try:
         return {"success": True, **process_module.list_available_stock(
             user["companyid"], page, page_size, q, warehouse, thickness, width, length, date_from, date_to,
@@ -114,7 +114,7 @@ def next_product_number(data: process_module.ProductNumberRequest,
         )}
     except Exception as error:
         process_module.logger.exception("Process product number allocation failed company=%s", user.get("companyid"))
-        raise HTTPException(status_code=500, detail="제품명을 자동 채번하지 못했습니다.") from error
+        raise HTTPException(status_code=500, detail="제품명을 자동으로 만들지 못했습니다. 다시 시도해 주세요.") from error
 
 
 @router.post("/documents/delete")
@@ -127,7 +127,7 @@ def delete_documents(data: process_module.ProcessDeleteRequest,
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
         process_module.logger.exception("Process document deletion failed company=%s", user.get("companyid"))
-        raise HTTPException(status_code=500, detail="가공전표 삭제 중 오류가 발생했습니다. 현재고와 수불 내역을 확인해 주세요.") from error
+        raise HTTPException(status_code=500, detail="가공전표를 삭제하지 못했습니다. 다시 시도해 주세요.") from error
 
 
 @router.post("/documents")
@@ -142,4 +142,4 @@ def save_document(data: process_module.ProcessSaveRequest,
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
         process_module.logger.exception("가공전표 저장 실패 company=%s", user.get("companyid"))
-        raise HTTPException(status_code=500, detail="가공전표 저장 중 오류가 발생했습니다. 모든 변경을 취소했습니다.") from error
+        raise HTTPException(status_code=500, detail="가공전표를 저장하지 못했습니다. 다시 시도해 주세요.") from error

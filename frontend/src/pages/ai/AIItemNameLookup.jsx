@@ -304,7 +304,7 @@ export function ItemNameAutocomplete({ value, exact, disabled, onChange, onKeyDo
     filter={({ options: list }) => list} limit={20} comboboxProps={{ zIndex: 500 }} onKeyDown={handleKeyDown}
     onDropdownOpen={() => setDropdownOpen(true)} onDropdownClose={() => setDropdownOpen(false)}
     label={<>품명 <span style={{ color: exact ? 'var(--dk-tx-d94a54, #d94a54)' : 'var(--dk-tx-8292a9, #8292a9)', fontWeight: 600 }}>{exact ? '· 일치' : '· 포함'}</span></>}
-    title={exact ? `이 품명과 똑같은 ${subject}만 찾습니다. 글자를 고치면 포함 검색으로 바뀝니다.` : `입력한 글자가 들어간 품명의 ${subject}를 모두 찾습니다. 추천 목록에서 고르면 일치 검색이 됩니다. 비우면 전체 품명.`}
+    title={exact ? `이 품명과 똑같은 ${subject}만 찾습니다. 글자를 고치면 포함 검색으로 바뀝니다.` : `입력한 글자가 들어간 품명의 ${subject}을(를) 모두 찾습니다. 추천 목록에서 고르면 일치 검색이 됩니다. 비우면 전체 품명에서 찾습니다.`}
     onChange={(next) => onChange(next, next === pickedRef.current)}
     onOptionSubmit={pick} />;
 }

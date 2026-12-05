@@ -53,7 +53,7 @@ def get_items(
     export: bool = Query(default=False),
 ):
     if date_from and date_to and date_from > date_to:
-        raise HTTPException(status_code=422, detail="기간 시작일은 종료일보다 뒤일 수 없습니다.")
+        raise HTTPException(status_code=422, detail="기간 시작일은 종료일보다 늦을 수 없습니다.")
     try:
         return {"success": True, **shared_stock_module.items(companyid, sourcetype, date_from, date_to, item_search, product_search,
                                                              material_search, surface_search, page, page_size, export,

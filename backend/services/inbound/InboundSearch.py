@@ -10,6 +10,10 @@ from zoneinfo import ZoneInfo
 
 from services.inbound import InboundRegister as inbound_register_module
 import xlsxwriter
+from services.masterdata import PriceUnit as price_unit_module
+
+# 단가기준이 톤인 줄은 중량을 톤으로 보여 준다 (계산 기준 = 단가단위의 '계산 기준', PriceUnit)
+_TON_LINE_SQL = f"{price_unit_module.basis_sql('d.unit', 'd.companyid')} = 'TON'"
 
 from excel_safety import safe_workbook_options
 
@@ -23,7 +27,7 @@ def _rows_sql(include_sales_cost: bool, include_process_cost: bool) -> str:
                   h.customcode, h.customname, d.warehousecode, d.warehousecodename, d.productname,
                   d.itemcode, d.itemname, d.materialname, d.surfacename, d.myrtle,
                   d.thickness, d.width, d.length, d.qty,
-                  CASE WHEN UPPER(BTRIM(COALESCE(d.unit, ''))) LIKE '%%TON%%' OR BTRIM(COALESCE(d.unit, '')) LIKE '%%톤%%'
+                  CASE WHEN """ + _TON_LINE_SQL + """
                        THEN d.weight / 1000 ELSE d.weight END AS weight,
                   d.unitprice, d.supplyamt, d.vat, d.unitamt, d.qtyunit, d.unit, h.manager,
                   d.description AS description,   -- 매입 상세 비고만 (헤더 비고는 쓰지 않음)
@@ -48,7 +52,7 @@ def _rows_sql(include_sales_cost: bool, include_process_cost: bool) -> str:
                   h.customcode, h.customname, d.warehousecode, d.warehousecodename, d.productname,
                   d.itemcode, d.itemname, d.materialname, d.surfacename, d.myrtle,
                   d.thickness, d.width, d.length, -d.qty,
-                  -(CASE WHEN UPPER(BTRIM(COALESCE(d.unit, ''))) LIKE '%%TON%%' OR BTRIM(COALESCE(d.unit, '')) LIKE '%%톤%%'
+                  -(CASE WHEN """ + _TON_LINE_SQL + """
                          THEN d.weight / 1000 ELSE d.weight END),
                   d.unitprice, -d.supplyamt, -d.vat, -d.unitamt, d.qtyunit, d.unit, h.manager,
                   COALESCE(NULLIF(BTRIM(d.description), ''), NULLIF(BTRIM(h.description), '')),

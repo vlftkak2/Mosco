@@ -15,5 +15,5 @@ def test_weight_share_is_proportional_and_full_when_all_qty():
 def test_weight_over_share_is_rejected_and_under_is_allowed():
     rs.ensure_weight_within_share("1행", 25, D("87.5"), 50, 175)   # 몫 그대로
     rs.ensure_weight_within_share("1행", 25, D("80"), 50, 175)     # 적게는 된다
-    with pytest.raises(ValueError, match="87.500kg 까지"):
+    with pytest.raises(ValueError, match="87.500kg까지"):
         rs.ensure_weight_within_share("1행", 25, D("90"), 50, 175)  # 화면 예: 25개 · 90kg → 막는다

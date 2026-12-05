@@ -14,21 +14,21 @@ _ITEM_USAGE = [
     ("매출반품", "outboundreturn02t", ("itemcode",)),
     ("현재고", "CurrentStock01t", ("itemcode",)),
     ("재고수불", "Iniop01t", ("itemcode",)),
-    ("재고이전", "inoutmove02t", ("itemcode",)),
+    ("재고이동", "inoutmove02t", ("itemcode",)),
     ("가공", "Process02t", ("itemcode",)),
     ("가공공정", "ItemProcessrule01t", ("itemcode",)),
 ]
 _STOCK_TABLES = [
     ("기초재고", "StandStock01t"), ("입고", "Inbound02t"), ("출고", "Outbound02t"),
     ("매입반품", "inboundreturn02t"), ("매출반품", "outboundreturn02t"), ("현재고", "CurrentStock01t"),
-    ("재고수불", "Iniop01t"), ("재고이전", "inoutmove02t"), ("가공", "Process02t"),
+    ("재고수불", "Iniop01t"), ("재고이동", "inoutmove02t"), ("가공", "Process02t"),
 ]
 _CODE_USAGE = {
     # inoutmove02t has no warehouse column (the header has from/to) and Process02t keeps it as sourcewarehousecode
     "WAREHOUSE": [(label, table, ("warehousecode",)) for label, table in _STOCK_TABLES if table not in ("inoutmove02t", "Process02t")] + [
         ("가공", "Process01t", ("warehousecode",)),
         ("가공", "Process02t", ("sourcewarehousecode",)),
-        ("재고이전", "inoutmove01t", ("fromwarehousecode", "towarehousecode")),
+        ("재고이동", "inoutmove01t", ("fromwarehousecode", "towarehousecode")),
     ],
     "QTY": [(label, table, ("qtyunit",)) for label, table in _STOCK_TABLES],
     "PRICE_UNIT": [(label, table, ("unit",)) for label, table in _STOCK_TABLES if table != "inoutmove02t"],
@@ -114,8 +114,32 @@ def common_code_rename_error(cursor, companyid: str, groupcode: str, renames: di
         where = ", ".join(f"{label} {count:,}건" for label, count in labels.items())
         parts.append(f"{code}({names.get(code) or code} → {renames[code]}): {where}")
     more = f" 외 {len(found) - 5}개" if len(found) > 5 else ""
-    return ("이름 변경 불가: 사용 중인 코드는 이름을 바꿀 수 없습니다 (전표에 이름으로 저장되어 기존 전표와 연결이 끊김). "
-            "새 코드를 추가해 쓰고, 기존 코드는 사용중지로 바꾸세요. " + " / ".join(parts) + more)
+    return ("사용 중인 코드는 이름을 바꿀 수 없습니다. 새 코드를 추가하고 기존 코드는 사용중지로 바꿔 주세요. " + " / ".join(parts) + more)
+
+
+def price_basis_change_error(cursor, companyid: str, changes: dict[str, tuple[str, str]]) -> str | None:
+    """계산 기준을 바꾸려는 단가단위(changes = {code: (지금 기준, 새 기준)}) 중 전표에 쓰인 것이 있으면 안내 문구, 없으면 None.
+    쓰는 중에 기준을 바꾸면 옛 전표를 고치거나 반품할 때 금액이 다른 기준으로 다시 계산된다."""
+    if not changes:
+        return None
+    codes = list(changes)
+    cursor.execute(
+        "SELECT code, code_name FROM CodeMaster01t WHERE companyid = %s AND groupcode = 'PRICE_UNIT' AND code = ANY(%s)",
+        (companyid, codes),
+    )
+    names = {str(code): str(name or "") for code, name in cursor.fetchall()}
+    tokens = [(code, code) for code in codes] + [(code, names[code]) for code in codes if names.get(code) and names[code] != code]
+    found = _count_usage(cursor, companyid, _CODE_USAGE["PRICE_UNIT"], tokens)
+    if not found:
+        return None
+    parts = []
+    for code, labels in list(found.items())[:5]:
+        where = ", ".join(f"{label} {count:,}건" for label, count in labels.items())
+        before, after = changes[code]
+        parts.append(f"{code}({names.get(code) or code}, {before or '없음'} → {after}): {where}")
+    more = f" 외 {len(found) - 5}개" if len(found) > 5 else ""
+    return ("전표에 쓰인 단가단위는 계산 기준을 바꿀 수 없습니다. 새 단가단위를 추가하고 기존 것은 사용중지로 바꿔 주세요. "
+            + " / ".join(parts) + more)
 
 
 def common_code_usage_error(cursor, companyid: str, groupcode: str, codes: list[str]) -> str | None:

@@ -45,9 +45,6 @@ def create_company_user(data: user_module.UserCreateInput, user: dict = Depends(
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="자기 회사에만 계정을 추가할 수 있습니다.")
             if data.authority not in {"USER", "SUBMASTER"}:
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="고객사 관리자는 일반 사용자 · 고객사 관리자 권한만 줄 수 있습니다.")
-            # 계정관리 메뉴만 받은 일반 사용자는 관리자(SUBMASTER) 계정을 만들 수 없다
-            if data.authority == "SUBMASTER" and user.get("authority") != "SUBMASTER":
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="고객사 관리자(SUBMASTER) 계정은 고객사 관리자만 만들 수 있습니다.")
             data = data.model_copy(update={"companyname": ""})
         item = user_module.create_user(data, created_by=user["email"])
         return {
@@ -68,7 +65,7 @@ def update_company_user(data: user_module.UserUpdateInput, user: dict = Depends(
         # 본인 비밀번호는 현재 비밀번호를 확인하는 '비밀번호 변경'에서만 (토큰만 가진 사람이 계정을 빼앗지 못하게)
         if data.password and data.companyid == user.get("companyid")                 and data.original_email.strip().lower() == str(user.get("email") or "").strip().lower():
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
-                                detail="본인 비밀번호는 우측 상단 계정 메뉴 › 비밀번호 변경에서 바꿉니다 (현재 비밀번호 확인).")
+                                detail="본인 비밀번호는 오른쪽 위 계정 메뉴 › 비밀번호 변경에서 바꿔 주세요.")
         item = user_module.update_user(data, actor=user if _limited(user) else None, actor_email=user.get("email"))
         security_module.invalidate_user_access_cache(data.companyid, data.original_email)
         security_module.invalidate_user_access_cache(data.companyid, data.email)

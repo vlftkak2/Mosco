@@ -458,8 +458,10 @@ def test_09_menu_permission_scope(api):
     assert api.get("/api/user-menu/companies", ADMIN).json()["items"] == [{"companyid": C, "companyname": NAME, "company_status": "ACTIVE"}]
     assert api.put("/api/user-menu/permissions", ADMIN, json={"companyid": C, "useremail": REQ2, "menuids": ["COMPANY_REGISTRATION"]}).status_code == 409
     assert api.put("/api/user-menu/permissions", REQ, json={"companyid": C, "useremail": REQ, "menuids": ["HOME"]}).status_code == 403
-    # 마지막 메뉴권한관리 담당자가 자기 권한을 빼면 막힘 (잠김 방지)
-    assert api.put("/api/user-menu/permissions", ADMIN, json={"companyid": C, "useremail": ADMIN, "menuids": ["HOME"]}).status_code == 409
+    # 관리 메뉴(계정관리 · 메뉴권한관리)는 고객사 관리자에게 항상 켜져 있어, 자기 메뉴를 다 빼도 잠기지 않는다
+    ok(api.put("/api/user-menu/permissions", ADMIN, json={"companyid": C, "useremail": ADMIN, "menuids": ["HOME"]}))
+    assert {"USER_MENU_PERMISSION", "COMPANY_USER_MANAGEMENT"} <= set(ok(api.get("/api/user-menu/mine", ADMIN))["menuids"])
+    ok(api.put("/api/user-menu/permissions", ADMIN, json={"companyid": C, "useremail": ADMIN, "menuids": mine}))
 
 
 # ══ 다단계 결재선 (전자결재처럼 1차 → 2차 순서대로) ══════════════════════════
@@ -789,7 +791,7 @@ def test_17_approver_deactivation_warning(api):
     settings(api, policies=[{"target": t} for t in TARGETS], lines={**{t: [APPROVER] for t in TARGETS}, "OUTBOUND": [APPROVER, APPROVER2]})
     response = _account(api, APPROVER2, "N")
     assert response.status_code == 409 and response.json()["detail"]["blocking"] == []
-    assert "통제가 꺼져 있음" in " ".join(response.json()["detail"]["items"])
+    assert "꺼져 있는 통제" in " ".join(response.json()["detail"]["items"])
     assert _useyn(APPROVER2) == "Y"
     # 결재자에게도 계정관리 권한이 없으면 403 (경고보다 권한 먼저)
     assert _account(api, APPROVER2, "N", user=REQ).status_code == 403
@@ -844,6 +846,9 @@ def test_18_admin_pending_list(api):
 
 
 # ── 19) 결재함 · 내 결재현황 한 목록 (결재 문서 + 통제 요청) ─────────────────
+DOC_MENUS = ("EAPPROVAL", "EAPPROVAL_DRAFTS", "EAPPROVAL_MINE", "EAPPROVAL_INBOX", "EAPPROVAL_LEAVE")   # 결재 문서 화면 권한 (0028 부터 화면마다)
+
+
 def _grant(email, menuid, on=True):
     import security
     execute("""INSERT INTO usermenupermission01t (companyid, useremail, menuid, useyn, createdby) VALUES (%s, %s, %s, %s, 'pytest')
@@ -864,7 +869,8 @@ def test_19_unified_box(api):
     for r in rows("SELECT requestno FROM approval_request01t WHERE companyid = %s AND status = 'PENDING'", (C,)):
         ok(api.post(f"/api/control/requests/{r['requestno']}/force-reject", ADMIN, json={"reason": "테스트 정리"}))
     for email in (APPROVER, APPROVER2, REQ):
-        _grant(email, "EAPPROVAL")
+        for menuid in DOC_MENUS:
+            _grant(email, menuid)
     try:
         ok(api.put("/api/eapproval/admin", ADMIN, json={"forms": [{"formcode": "REPORT", "useyn": True, "line": [APPROVER]}]}))
         settings(api, lines={**{t: [APPROVER] for t in TARGETS}, "CUSTOMER": [APPROVER, APPROVER2]})
@@ -909,10 +915,10 @@ def test_19_unified_box(api):
         p1, p2 = _box(api, REQ, "mine", status="PENDING", page_size=1), _box(api, REQ, "mine", status="PENDING", page_size=1, page=2)
         assert p1["total"] == 2 and len(p1["items"]) == 1 and len(p2["items"]) == 1 and p1["items"][0]["no"] != p2["items"][0]["no"]
         assert _box(api, REQ, "mine", status="PENDING", page_size=1, page=9)["total"] == 2
-        # 전자결재 권한이 없으면 문서는 빠지고 통제만 (403 이 아님)
-        _grant(REQ, "EAPPROVAL", False)
+        # 내 결재현황 권한이 없으면 문서는 빠지고 통제만 (403 이 아님)
+        _grant(REQ, "EAPPROVAL_MINE", False)
         assert _keys(_box(api, REQ, "mine", status="PENDING")) == [("control", ctl)]
-        _grant(REQ, "EAPPROVAL", True)
+        _grant(REQ, "EAPPROVAL_MINE", True)
         # 다른 회사: 아무것도 안 보임
         assert _box(api, T02_MASTER, "todo")["total"] == 0 and ctl not in [r["no"] for r in _box(api, T02_MASTER, "mine")["items"]]
 
@@ -940,7 +946,8 @@ def test_19_unified_box(api):
         assert _box(api, REQ, "mine", status="CANCELED", category="DOC")["total"] == 0, "문서에는 취소가 없다"
     finally:
         for email in (APPROVER, APPROVER2, REQ):
-            _grant(email, "EAPPROVAL", False)
+            for menuid in DOC_MENUS:
+                _grant(email, menuid, False)
         settings(api)
 
 

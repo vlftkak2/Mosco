@@ -21,6 +21,7 @@ import { apiErrorMessage } from '../../utils/apiError';
 import { todayKST } from '../../utils/dateFormat';
 import { invalidateMaster, loadMaster, peekMaster } from '../../utils/masterCache';
 import { FastTd, FastTr } from '../../components/common/FastTable';
+import { PRICE_BASIS_LABELS } from '../../utils/priceBasis';
 
 // 공통코드 API는 로그인 토큰으로 보호되므로 모든 요청에 인증 헤더를 붙입니다.
 const authHeaders = () => ({
@@ -41,7 +42,7 @@ const FIXED_GROUPS = [
   { groupcode: 'SHAPE', name: '형태구분', codeLabel: '형태구분코드', nameLabel: '형태구분명', properties: ['속성'] },
   { groupcode: 'SURFACE', name: '표면', codeLabel: '표면코드', nameLabel: '표면명', properties: ['속성'] },
   { groupcode: 'OTHER_COST', name: '기타비용', codeLabel: '기타비용코드', nameLabel: '기타비용명', properties: ['속성'] },
-  { groupcode: 'PRICE_UNIT', name: '단가단위', codeLabel: '단가단위코드', nameLabel: '단가단위명', properties: ['속성'], helpText: '코드명 예: Kg, 수량, 길이' },
+  { groupcode: 'PRICE_UNIT', name: '단가단위', codeLabel: '단가단위코드', nameLabel: '단가단위명', properties: ['계산 기준'], helpText: '금액 = 계산 기준(중량 · 톤 · 수량 · 길이) × 단가' },
   { groupcode: 'QTY', name: '수량단위', codeLabel: '수량단위코드', nameLabel: '수량단위명', properties: ['속성'], helpText: '코드명 예: EA' },
   { groupcode: 'BANK', name: '은행코드', codeLabel: '은행코드', nameLabel: '은행명', properties: ['속성'] },
   { groupcode: 'JOB', name: '직위구분', codeLabel: '직위코드', nameLabel: '직위명', properties: ['속성'] },
@@ -99,7 +100,8 @@ const groupPropertyIndex = (group) => Number(group?.propertyIndex || group?.prop
 const PASTE_FIELDS = ['code', 'name', 'property', 'order', 'use', 'description'];
 
 // 화면에 보이는 행만 렌더링하고(가상 스크롤), 코드 수정 시에는 변경된 행만 다시 렌더링합니다 (memo + 넘기는 함수 고정).
-const CodeMasterTableCells = memo(function CodeMasterTableCells({ row, index, codeLabel, nameLabel, propertyLabel, selected, disabled, saving, onToggleSelection, onUpdateRow, onPasteRange, onRegisterCodeInput, onRegisterCellInput, onFocusCell }) {
+const LOCKED_PRICE_BASIS_CODES = ['1', '2', '3', '4'];   // 서버 CodeMaster.DEFAULT_PRICE_BASIS
+const CodeMasterTableCells = memo(function CodeMasterTableCells({ row, index, codeLabel, nameLabel, propertyLabel, propertyChoices, selected, disabled, saving, onToggleSelection, onUpdateRow, onPasteRange, onRegisterCodeInput, onRegisterCellInput, onFocusCell }) {
   const paste = (field) => (event) => {
     if (!event.clipboardData.getData('text/plain').includes('\t') && !event.clipboardData.getData('text/plain').includes('\n')) return;
     event.preventDefault();
@@ -111,7 +113,15 @@ const CodeMasterTableCells = memo(function CodeMasterTableCells({ row, index, co
       <FastTd className={s.rowNumber}>{index + 1}</FastTd>
       <FastTd><input ref={(element) => { onRegisterCodeInput(row.id, element); onRegisterCellInput(row.id, 'code', element); }} className={s.cellInput} aria-label={codeLabel} data-row-id={row.id} data-field="code" value={row.code ?? ''} readOnly={!row.isNew} disabled={disabled} onFocus={() => onFocusCell(row.id, 'code')} onPaste={paste('code')} onChange={(event) => onUpdateRow(row.id, 'code', event.currentTarget.value)} placeholder={codeLabel} /></FastTd>
       <FastTd><input ref={(element) => onRegisterCellInput(row.id, 'name', element)} className={s.cellInput} aria-label={nameLabel} data-row-id={row.id} data-field="name" value={row.name ?? ''} disabled={disabled} onFocus={() => onFocusCell(row.id, 'name')} onPaste={paste('name')} onChange={(event) => onUpdateRow(row.id, 'name', event.currentTarget.value)} placeholder={`${nameLabel} 입력`} /></FastTd>
-      {propertyLabel && <FastTd><input ref={(element) => onRegisterCellInput(row.id, 'property', element)} className={s.cellInput} aria-label={propertyLabel} data-row-id={row.id} data-field="property" value={row.property ?? ''} disabled={disabled} onFocus={() => onFocusCell(row.id, 'property')} onPaste={paste('property')} onChange={(event) => onUpdateRow(row.id, 'property', event.currentTarget.value)} /></FastTd>}
+      {propertyLabel && !propertyChoices && <FastTd><input ref={(element) => onRegisterCellInput(row.id, 'property', element)} className={s.cellInput} aria-label={propertyLabel} data-row-id={row.id} data-field="property" value={row.property ?? ''} disabled={disabled} onFocus={() => onFocusCell(row.id, 'property')} onPaste={paste('property')} onChange={(event) => onUpdateRow(row.id, 'property', event.currentTarget.value)} /></FastTd>}
+      {/* 단가단위: 계산 기준(중량 · 톤 · 수량 · 길이)을 고른다. 기본 4개(1~4)는 고정 */}
+      {propertyLabel && propertyChoices && (() => {
+        const fixed = !row.isNew && LOCKED_PRICE_BASIS_CODES.includes(String(row.code ?? '').trim());
+        return <FastTd><select ref={(element) => onRegisterCellInput(row.id, 'property', element)} className={s.cellInput} aria-label={propertyLabel} data-row-id={row.id} data-field="property" value={row.property ?? ''} disabled={disabled || fixed} title={fixed ? '기본 단가기준은 계산 기준을 바꿀 수 없습니다.' : undefined} onFocus={() => onFocusCell(row.id, 'property')} onChange={(event) => onUpdateRow(row.id, 'property', event.currentTarget.value)}>
+          <option value="">선택</option>
+          {propertyChoices.map((choice) => <option key={choice} value={choice}>{choice}</option>)}
+        </select></FastTd>;
+      })()}
       <FastTd><input ref={(element) => onRegisterCellInput(row.id, 'order', element)} className={s.cellInput} aria-label="정렬 순서" data-row-id={row.id} data-field="order" type="number" min={0} value={String(row.order)} disabled={disabled} onFocus={() => onFocusCell(row.id, 'order')} onPaste={paste('order')} onChange={(event) => onUpdateRow(row.id, 'order', Number(event.currentTarget.value))} /></FastTd>
       <FastTd className={s.useCell}><UseSwitch inputRef={(element) => onRegisterCellInput(row.id, 'use', element)} label={`${row.code || '코드'} 사용여부`} data-row-id={row.id} data-field="use" checked={Boolean(row.use)} disabled={disabled} onFocus={() => onFocusCell(row.id, 'use')} onPaste={paste('use')} onToggle={(next) => onUpdateRow(row.id, 'use', next)} /></FastTd>
       <FastTd><input ref={(element) => onRegisterCellInput(row.id, 'description', element)} className={s.cellInput} aria-label="비고" data-row-id={row.id} data-field="description" value={row.description ?? ''} disabled={disabled} onFocus={() => onFocusCell(row.id, 'description')} onPaste={paste('description')} onChange={(event) => onUpdateRow(row.id, 'description', event.currentTarget.value)} /></FastTd>
@@ -137,7 +147,7 @@ const codeMasterVirtuosoComponents = {
           <div className={s.empty}>
             <span className={s.emptyIcon}>{context.searching ? <IconSearch size={20} /> : <IconDatabaseOff size={20} />}</span>
             <strong>{context.emptyMessage}</strong>
-            <span>{context.searching ? '검색어 또는 사용여부 조건을 바꿔 보세요.' : '리본의 [추가]로 새 코드를 입력하거나 엑셀로 일괄등록하세요.'}</span>
+            <span>{context.searching ? '검색어 또는 사용여부 조건을 바꿔 보세요.' : '리본의 [추가]로 새 코드를 입력하거나 엑셀로 일괄등록해 주세요.'}</span>
           </div>
         </Table.Td>
       </Table.Tr>
@@ -154,7 +164,7 @@ const CodeMasterGroupPanel = memo(function CodeMasterGroupPanel({ groups, visibl
                 <strong>코드 그룹</strong>
                 <span className={s.countBadge}>{groups.length}개</span>
               </div>
-              <div className={s.panelHint}>종류별 공통코드를 선택하세요</div>
+              <div className={s.panelHint}>종류별 코드 그룹을 선택해 주세요</div>
             </Box>
           </div>
           <TextInput
@@ -410,7 +420,7 @@ export default function CodeMasterPage() {
         sortorder: ['sortorder', '정렬', '정렬순서', '정렬 순서', '순서'],
         use: ['use', '사용여부', '사용 여부', 'use_yn'],
         description: ['description', '설명', '비고'],
-        property: ['property', '속성', '비중', '소속사업장'],
+        property: ['property', '속성', '비중', '소속사업장', '계산 기준', '계산기준'],
       };
       const headerKeys = new Set(Object.keys(rows[0] || {}).map(normalizeKey));
       const headerGroupcodes = FIXED_GROUPS
@@ -525,7 +535,7 @@ export default function CodeMasterPage() {
       await loadGroups(selectedId);
       notifications.show({
         title: inserted === 0 && failures.length ? '일괄 등록 중단' : failures.length ? '일괄 등록 완료 (일부 제외)' : '일괄 등록 완료',
-        message: `${inserted}건 등록${failures.length ? `, ${excludedCount}건 제외: ${failures.slice(0, 5).join(' / ')}` : ''}`,
+        message: `${inserted}건을 등록했습니다.${failures.length ? ` ${excludedCount}건 제외: ${failures.slice(0, 5).join(' / ')}` : ''}`,
         color: failures.length ? 'orange' : 'teal',
         position: 'bottom-right',
         autoClose: 7000,
@@ -829,6 +839,7 @@ export default function CodeMasterPage() {
   const groupCodeLabel = selectedGroup?.codeLabel || '??';
   const groupNameLabel = selectedGroup?.nameLabel || '???';
   const groupPropertyLabel = (selectedGroup?.propertyLabels || [])[0] || '';
+  const groupPropertyChoices = selectedGroup?.groupcode === 'PRICE_UNIT' ? PRICE_BASIS_LABELS : null;
   const renderCodeCells = useCallback((index, row) => (
     <CodeMasterTableCells
       row={row}
@@ -836,6 +847,7 @@ export default function CodeMasterPage() {
       codeLabel={groupCodeLabel}
       nameLabel={groupNameLabel}
       propertyLabel={groupPropertyLabel}
+      propertyChoices={groupPropertyChoices}
       selected={selectedRowIds.has(row.id)}
       disabled={Boolean(uploadProgress)}
       saving={saving}
@@ -846,7 +858,7 @@ export default function CodeMasterPage() {
       onRegisterCellInput={registerCellInput}
       onFocusCell={setActiveCell}
     />
-  ), [groupCodeLabel, groupNameLabel, groupPropertyLabel, selectedRowIds, uploadProgress, saving, rowToggleSelection, updateRow, rowPasteRange, registerCodeInput, registerCellInput, setActiveCell]);
+  ), [groupCodeLabel, groupNameLabel, groupPropertyLabel, groupPropertyChoices, selectedRowIds, uploadProgress, saving, rowToggleSelection, updateRow, rowPasteRange, registerCodeInput, registerCellInput, setActiveCell]);
   const headerColumns = [
     { key: 'select', width: 46, minWidth: 42, className: s.checkCol, label: <input aria-label="현재 목록 전체 선택" type="checkbox" checked={visibleRows.length > 0 && visibleRows.every((row) => selectedRowIds.has(row.id))} onChange={(event) => toggleCurrentPageSelection(event.currentTarget.checked)} /> },
     { key: 'number', width: 62, minWidth: 48, className: s.centerCol, label: 'No.' },
@@ -906,7 +918,7 @@ export default function CodeMasterPage() {
                 <span className={s.countBadge}>{selectedGroup?.rowCount || 0}개</span>
                 {selectedGroup && <span className={s.codeChip}>{selectedGroup.groupcode}</span>}
               </div>
-              <div className={s.panelHint}>{selectedGroup?.helpText || selectedGroup?.description || (selectedGroup ? `${selectedGroup.groupcode} · 회사 공통 코드` : '그룹을 추가하거나 왼쪽에서 선택하세요.')}</div>
+              <div className={s.panelHint}>{selectedGroup?.helpText || selectedGroup?.description || (selectedGroup ? `${selectedGroup.groupcode} · 회사 공통 코드` : '그룹을 추가하거나 왼쪽에서 선택해 주세요.')}</div>
             </Box>
             <div className={s.chips}>
               <span className={s.chip}>조회<b>{totalForView.toLocaleString()}</b></span>

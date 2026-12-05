@@ -1140,11 +1140,11 @@ export default function AIOrderManage() {
       const found = await Promise.all(editableNames.map(findMasterItemName));
       unknownNames = new Set(editableNames.filter((name, index) => !found[index]));
     } catch (error) {
-      return notify(errorMessage(error, '품목 마스터를 확인하지 못했습니다.'), '품명 확인 실패', 'red');
+      return notify(errorMessage(error, '품목 목록을 확인하지 못했습니다.'), '품명 확인 실패', 'red');
     }
     const unknownRows = activeDrafts.filter((row) => !isLocked(row) && unknownNames.has(String(row.itemname || '').trim()))
       .map((row) => `${itemDrafts.indexOf(row) + 1}행 ${String(row.itemname || '').trim()}`);
-    if (unknownRows.length) return notify(`${unknownRows.slice(0, 5).join(' / ')}${unknownRows.length > 5 ? ` 외 ${unknownRows.length - 5}건` : ''} · 품목 마스터에 등록된 품명을 선택해 주세요.`, '등록되지 않은 품명');
+    if (unknownRows.length) return notify(`${unknownRows.slice(0, 5).join(' / ')}${unknownRows.length > 5 ? ` 외 ${unknownRows.length - 5}건` : ''} · 품목코드 관리에 등록된 품명을 선택해 주세요.`, '등록되지 않은 품명');
     for (const row of activeDrafts) {
       const converted = { ...row };
       for (const key of numericFields) {
@@ -1347,7 +1347,7 @@ export default function AIOrderManage() {
           <Button type="submit" size="sm" color="red" leftSection={<IconSearch size={15} />} loading={modal.loading} disabled={modal.saving}>조회</Button>
         </form>}
         guide={<>
-          <p>현재고를 조회해 주문 상세에 연결할 재고를 선택하세요. 한 품목에는 같은 창고의 재고만 연결할 수 있습니다. 연결은 재고를 예약하거나 차감하지 않습니다.</p>
+          <p>현재고를 조회해 주문 상세에 연결할 재고를 선택해 주세요. 한 품목에는 같은 창고의 재고만 연결할 수 있습니다. 연결은 재고를 예약하거나 차감하지 않습니다.</p>
           <div className={manageClasses.matchSpec}>
             <span className={manageClasses.matchSpecTitle}>주문 품목</span>
             {[['품명', targetItem?.itemname], ['두께', targetItem?.thickness ? `${dimension(targetItem.thickness)}mm` : ''],
@@ -1546,7 +1546,7 @@ export default function AIOrderManage() {
       </section>
 
       <section className={`${classes.panel} ${classes.detailPanel} ${manageClasses.card}`}>
-        <header className={`${classes.panelHeader} ${manageClasses.cardHead}`}><strong>주문 상세</strong><span className={`${manageClasses.countPill} ${isDraftSelected ? manageClasses.draftPill : selectedOrder ? manageClasses.orderPill : ''}`}>{isDraftSelected ? '저장 전 · 확인 후 [저장]' : selectedOrder?.orderid || '주문을 선택하세요'}</span>
+        <header className={`${classes.panelHeader} ${manageClasses.cardHead}`}><strong>주문 상세</strong><span className={`${manageClasses.countPill} ${isDraftSelected ? manageClasses.draftPill : selectedOrder ? manageClasses.orderPill : ''}`}>{isDraftSelected ? '저장 전 · 확인 후 [저장]' : selectedOrder?.orderid || '주문을 선택해 주세요'}</span>
           <Group gap={6} wrap="nowrap" className={classes.detailHeaderActions}>
             <button type="button" className={`${manageClasses.omBtn} ${manageClasses.omOutline}`} onClick={addItemDraft}
               disabled={!selectedOrder || saving || detailLoading} title="주문 상세에 품목 행을 추가합니다 (입력 후 [저장])">+ 품목 추가</button>
@@ -1659,7 +1659,7 @@ export default function AIOrderManage() {
               : <Badge value="미전송" tone="gray" />}</td>
             <td title={item.notes || ''}>{detailInput(item, 'notes', false, index)}</td>
           </tr>)
-            : <tr><td colSpan={DETAIL_COLUMNS.length} className={classes.empty}>{selectedOrder ? (detailLoading ? '상세 품목을 불러오는 중입니다.' : '상세 품목이 없습니다. 행 추가로 품목을 등록하세요.') : '주문을 선택하세요.'}</td></tr>}</tbody></table></div>
+            : <tr><td colSpan={DETAIL_COLUMNS.length} className={classes.empty}>{selectedOrder ? (detailLoading ? '상세 품목을 불러오는 중입니다.' : '상세 품목이 없습니다. 행 추가로 품목을 등록해 주세요.') : '주문을 선택해 주세요.'}</td></tr>}</tbody></table></div>
         <footer className={`${classes.panelFooter} ${manageClasses.cardFoot}`}><span className={manageClasses.footStat}>
           <span>품목<b>{number(selectedOrder ? itemDrafts.length : itemCount)}건</b></span><span>주문중량<b>{number(detailWeight)} KG</b></span></span></footer>
       </section>

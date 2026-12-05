@@ -11,6 +11,7 @@ import idempotency
 import report_cache
 import db as _shared_db
 from services.inventory import stock_cost as stock_cost_module
+from services.masterdata import PriceUnit as price_unit_module
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from services.closing import MonthClose as month_close_module
@@ -56,12 +57,12 @@ class TransferSaveRequest(BaseModel):
     @model_validator(mode="after")
     def validate_transfer(self):
         if self.fromwarehousecode == self.towarehousecode:
-            raise ValueError("출발 창고와 도착 창고는 달라야 합니다.")
+            raise ValueError("출고 창고와 입고 창고는 달라야 합니다.")
         keys = [(item.stocksourcetype, item.stocksourceno, item.stocksourceline) for item in self.items]
         if len(keys) != len(set(keys)):
             raise ValueError("같은 현재고를 두 번 선택했습니다.")
         if any(item.stocksourcetype not in {"OPENING", "INBOUND", "PROCESS"} for item in self.items):
-            raise ValueError("현재고 원천 구분을 확인해 주세요.")
+            raise ValueError("이동할 재고를 다시 선택해 주세요.")
         return self
 
 
@@ -69,19 +70,11 @@ def _row_dict(cursor, row):
     return dict(zip((column[0] for column in cursor.description), row))
 
 
-def _calculate_transfer_amount(qty, length, weight, unitprice, unit: str, unit_name: str):
+def _calculate_transfer_amount(qty, length, weight, unitprice, basis: str):
+    """이동분 공급가 = 기준량 × 재고 단가. 계산 기준(basis)은 단가단위의 '계산 기준' (PriceUnit.basis_of)."""
     if unitprice is None:
         return None, None, None
-    unit_token = f"{unit or ''} {unit_name or ''}".upper()
-    if "TON" in unit_token or "톤" in unit_token:
-        basis = weight / Decimal("1000")
-    elif "QTY" in unit_token or "수량" in unit_token or unit_token.strip() in {"EA", "PCS", "COUNT"}:
-        basis = qty
-    elif "LENGTH" in unit_token or "길이" in unit_token or unit_token.strip() in {"M", "METER"}:
-        basis = length or Decimal("0")
-    else:
-        basis = weight
-    supplyamt = (basis * Decimal(str(unitprice))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    supplyamt = price_unit_module.supply_amount(basis, weight, qty, length, unitprice)
     vat = (supplyamt * Decimal("0.10")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return supplyamt, vat, supplyamt + vat
 
@@ -264,11 +257,11 @@ def get_transfer(companyid: str, receiptno: str):
 
 def _delete_lock(cursor, companyid: str, receiptno: str, receptdate, items: list[dict]) -> tuple[str | None, str | None, list[dict]]:
     """삭제를 막는 사유 (배지 문구, 삭제 창 문구, 막는 전표 목록) — delete_transfer 와 같은 조건 (매입등록 배지와 같은 모양).
-    이전으로 생긴 재고 = ('INBOUND', 이 전표번호, 순번 × 2). 막는 전표 목록 = [{"kind", "nos": [...최대 20건], "count"}]"""
+    이동으로 생긴 재고 = ('INBOUND', 이 전표번호, 순번 × 2). 막는 전표 목록 = [{"kind", "nos": [...최대 20건], "count"}]"""
     through = month_close_module.closed_through(cursor, companyid)
     day = month_close_module._to_date(receptdate)
     if through and day and day <= through:
-        return "월마감 · 삭제 불가", (f"{through:%Y-%m}월까지 마감되어 {day:%Y-%m-%d} 일자 전표는 삭제할 수 없습니다. "
+        return "월마감 · 삭제 불가", (f"{through:%Y}년 {through.month}월까지 마감되어 {day:%Y-%m-%d} 일자 전표는 삭제할 수 없습니다. "
                                     "월마감 관리에서 마감을 취소한 뒤 삭제해 주세요."), []
     moved = [int(item["lineno"]) * 2 for item in items]
     if not moved:
@@ -284,7 +277,7 @@ def _delete_lock(cursor, companyid: str, receiptno: str, receptdate, items: list
                          WHERE companyid = %s AND stocksourcetype = 'INBOUND' AND stocksourceno = %s AND stocksourceline = ANY(%s)"""),
         docs("가공", """SELECT DISTINCT processno AS no FROM Process02t
                          WHERE companyid = %s AND linetype = 'SOURCE' AND stocksourcetype = 'INBOUND' AND stocksourceno = %s AND stocksourceline = ANY(%s)"""),
-        docs("재고이전", """SELECT DISTINCT receiptno AS no FROM inoutmove02t
+        docs("재고이동", """SELECT DISTINCT receiptno AS no FROM inoutmove02t
                            WHERE companyid = %s AND stocksourcetype = 'INBOUND' AND stocksourceno = %s AND stocksourceline = ANY(%s)"""),
         docs("매출반품", """SELECT DISTINCT receiptno AS no FROM outboundreturn02t
                            WHERE companyid = %s AND stocksourcetype = 'INBOUND' AND stocksourceno = %s AND stocksourceline = ANY(%s)"""),
@@ -292,8 +285,8 @@ def _delete_lock(cursor, companyid: str, receiptno: str, receptdate, items: list
     if used:
         names = "·".join(found["kind"] for found in used)
         return (f"{names} 사용 · 삭제 불가",
-                f"이전된 재고가 {names}에 사용된 기록이 있어 재고이전 전표를 삭제할 수 없습니다. {names} 전표를 먼저 삭제해 주세요.", used)
-    # 이전으로 생긴 재고 · 원천 재고가 주문 · 확정 가공계획에 잡혀 있으면 삭제 불가 (ensure_not_linked 와 같은 규칙)
+                f"이동된 재고가 {names}에 사용된 기록이 있어 재고이동 전표를 삭제할 수 없습니다. {names} 전표를 먼저 삭제해 주세요.", used)
+    # 이동으로 생긴 재고 · 원천 재고가 주문 · 확정 가공계획에 잡혀 있으면 삭제 불가 (ensure_not_linked 와 같은 규칙)
     keys = [("INBOUND", receiptno, line) for line in moved] + [
         (str(item["stocksourcetype"]), str(item["stocksourceno"]), int(item["stocksourceline"])) for item in items]
     cursor.execute(
@@ -309,9 +302,9 @@ def _delete_lock(cursor, companyid: str, receiptno: str, receptdate, items: list
         linked = ([{"kind": "가공계획", "nos": plans[:20], "count": len(plans)}] if plans else []) +                  ([{"kind": "주문", "nos": orders[:20], "count": len(orders)}] if orders else [])
         if plans:
             return ("계획 확정 · 삭제 불가",
-                    "이전한 재고가 확정된 가공계획에 잡혀 있어 삭제할 수 없습니다. 가공 최적화에서 계획을 취소한 뒤 삭제해 주세요.", linked)
+                    "이동한 재고가 확정된 가공계획에 잡혀 있어 삭제할 수 없습니다. 가공 최적화에서 계획을 취소한 뒤 삭제해 주세요.", linked)
         return ("주문 연결 · 삭제 불가",
-                "이전한 재고가 주문에 연결되어 삭제할 수 없습니다. 주문서 관리에서 연결을 해제한 뒤 삭제해 주세요.", linked)
+                "이동한 재고가 주문에 연결되어 삭제할 수 없습니다. 주문서 관리에서 연결을 해제한 뒤 삭제해 주세요.", linked)
     return None, None, []
 
 
@@ -353,19 +346,14 @@ def save_transfer(companyid: str, companyname: str, payload: dict, actor: str | 
             warehouse_names = {str(code).strip(): str(name or code).strip() for code, name, _ in warehouse_rows}
             active_warehouses = {str(code).strip() for code, _, active in warehouse_rows if active}
             if payload["fromwarehousecode"] not in warehouse_names:
-                raise ValueError("출발 창고를 현재 회사의 창고에서 선택해 주세요.")
+                raise ValueError("출고 창고를 다시 선택해 주세요.")
             if payload["towarehousecode"] not in active_warehouses:
-                raise ValueError("도착 창고를 현재 회사의 사용 중인 창고에서 선택해 주세요.")
-            cursor.execute(
-                """SELECT code, code_name FROM CodeMaster01t
-                   WHERE companyid = %s AND groupcode = 'PRICE_UNIT'""",
-                (companyid,),
-            )
-            price_unit_names = {str(code).strip(): str(name or "").strip() for code, name in cursor.fetchall()}
+                raise ValueError("입고 창고를 다시 선택해 주세요.")
+            price_bases = price_unit_module.load(cursor, companyid)
             from_code, to_code = payload["fromwarehousecode"], payload["towarehousecode"]
             if from_code == to_code:
-                raise ValueError("출발 창고와 도착 창고는 달라야 합니다.")
-            # 주문서 관리에서 주문에 연결된 재고는 이전할 수 없다
+                raise ValueError("출고 창고와 입고 창고는 달라야 합니다.")
+            # 주문서 관리에서 주문에 연결된 재고는 이동할 수 없다
             ensure_not_linked(cursor, companyid, {
                 (item["stocksourcetype"], item["stocksourceno"], item["stocksourceline"]) for item in payload["items"]
             })
@@ -401,26 +389,26 @@ def save_transfer(companyid: str, companyname: str, payload: dict, actor: str | 
                 )
                 row = cursor.fetchone()
                 if not row:
-                    raise ValueError("선택한 현재고가 이미 변경되었거나 다른 회사의 재고입니다. 현재고를 다시 조회해 주세요.")
+                    raise ValueError("선택한 재고를 찾을 수 없습니다. 현재고를 다시 조회해 주세요.")
                 stock = _row_dict(cursor, row)
                 if stock["warehousecode"] != from_code:
-                    raise ValueError(f"{stock['itemname']} 재고의 현재 창고가 선택한 출발 창고와 다릅니다.")
+                    raise ValueError(f"{stock['itemname']} 재고의 현재 창고가 선택한 출고 창고와 다릅니다.")
                 if stock["receiptdate"] and payload["receptdate"] < stock["receiptdate"]:
-                    raise ValueError(f"{stock['itemname']} 재고의 입고일({stock['receiptdate']:%Y-%m-%d})보다 앞선 날짜로 이전할 수 없습니다.")
+                    raise ValueError(f"{stock['itemname']} 재고의 입고일({stock['receiptdate']:%Y-%m-%d})보다 앞선 날짜로 이동할 수 없습니다.")
                 available_qty = Decimal(str(stock["qty"] or 0))
                 available_weight = Decimal(str(stock["weight"] or 0))
                 qty = Decimal(str(item["qty"]))
                 if available_qty <= 0 or available_weight <= 0:
-                    raise ValueError(f"{stock['itemname']} 재고의 현재고 수량 또는 중량이 없어 이전할 수 없습니다. 현재고를 다시 조회해 주세요.")
+                    raise ValueError(f"{stock['itemname']} 재고의 현재고 수량 또는 중량이 없어 이동할 수 없습니다. 현재고를 다시 조회해 주세요.")
                 if qty > available_qty:
-                    raise ValueError(f"{stock['itemname']} 이전 수량이 현재고 수량을 초과했습니다.")
+                    raise ValueError(f"{stock['itemname']} 이동 수량이 현재고 수량을 초과했습니다.")
                 weight = (available_weight * qty / available_qty).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
                 if weight <= 0:
-                    raise ValueError(f"{stock['itemname']} 이전 중량이 0이 되어 이전할 수 없습니다.")
+                    raise ValueError(f"{stock['itemname']} 이동 중량이 0이 되어 이동할 수 없습니다.")
                 unit_code = str(stock["unit"] or "").strip()
                 supplyamt, vat, unitamt = _calculate_transfer_amount(
                     qty, Decimal(str(stock["length"] or 0)), weight,
-                    stock["unitprice"], unit_code, price_unit_names.get(unit_code, unit_code),
+                    stock["unitprice"], price_unit_module.basis_of(price_bases, unit_code),
                 )
 
                 details.append((
@@ -476,7 +464,7 @@ def save_transfer(companyid: str, companyname: str, payload: dict, actor: str | 
             )
             for lineno, item, stock, moved_qty, moved_weight, moved_cost, moved_exp, moved_fee in stock_transfers:
                 movement_line = lineno * 2
-                # 원래 출처: 이전 전 재고에 적혀 있으면 그대로, 비어 있으면 이전 전 재고 자신 (여러 번 옮겨도 처음 입고·기초재고·가공을 가리킴)
+                # 원래 출처: 이동 전 재고에 적혀 있으면 그대로, 비어 있으면 이동 전 재고 자신 (여러 번 옮겨도 처음 입고·기초재고·가공을 가리킴)
                 origin = ((stock["origintype"], stock["originno"], stock["originline"]) if stock.get("originno")
                           else (stock["sourcetype"], stock["sourceno"], stock["sourceline"]))
                 cursor.execute(
@@ -514,7 +502,7 @@ def save_transfer(companyid: str, companyname: str, payload: dict, actor: str | 
     except IntegrityError as error:
         logger.exception("Inventory transfer integrity error")
         if "inoutmove01t" in str(error).lower() or "duplicate key" in str(error).lower():
-            raise ValueError("재고이전 전표번호가 중복되었습니다. 다시 저장해 주세요.") from error
+            raise ValueError("재고이동 전표번호가 중복되었습니다. 다시 저장해 주세요.") from error
         raise
     except Exception:
         logger.exception("Failed to save inventory transfer")
@@ -543,18 +531,18 @@ def delete_transfer(companyid: str, receiptno: str, actor: str | None = None):
         )
         details = cursor.fetchall()
         if not details:
-            raise ValueError("재고이전 상세가 없어 삭제할 수 없습니다.")
+            raise ValueError("재고이동 상세가 없어 삭제할 수 없습니다.")
         cursor.execute(
             """SELECT COUNT(*) FROM Iniop01t
                WHERE companyid = %s AND receiptno = %s AND iniotype IN ('IN', 'OUT')""",
             (companyid, receiptno),
         )
         if cursor.fetchone()[0] != len(details) * 2:
-            raise ValueError("재고이전 수불 내역이 완전하지 않아 삭제할 수 없습니다.")
-        # 이전으로 생긴 현재고(또는 예전 방식으로 창고만 옮긴 원천 재고)가 주문·계획에 잡혀 있으면 삭제하지 않는다
+            raise ValueError("재고이동 수불 내역이 완전하지 않아 삭제할 수 없습니다.")
+        # 이동으로 생긴 현재고(또는 예전 방식으로 창고만 옮긴 원천 재고)가 주문·계획에 잡혀 있으면 삭제하지 않는다
         ensure_not_linked(cursor, companyid, {("INBOUND", receiptno, lineno * 2) for lineno, *_ in details}
                           | {(t, n, int(l)) for _lineno, t, n, l, _q, _w in details}, action="삭제")
-        # 이전으로 생긴 재고를 한 번이라도 쓴 기록이 있으면 삭제하지 않는다 (지금 남은 양만 보면, 매출 뒤 전량
+        # 이동으로 생긴 재고를 한 번이라도 쓴 기록이 있으면 삭제하지 않는다 (지금 남은 양만 보면, 매출 뒤 전량
         # 매출반품되어 양이 돌아온 재고도 통과해 그 매출 · 반품이 사라진 재고를 가리키게 된다)
         cursor.execute(
             """SELECT k.l FROM unnest(%s::integer[]) AS k(l)
@@ -571,7 +559,7 @@ def delete_transfer(companyid: str, receiptno: str, actor: str | None = None):
              companyid, receiptno),
         )
         if cursor.fetchone():
-            raise ValueError("이전된 재고가 출고·가공·추가 이동에 사용된 기록이 있어 전표를 삭제할 수 없습니다.")
+            raise ValueError("이동된 재고가 출고·가공·추가 이동에 사용된 기록이 있어 전표를 삭제할 수 없습니다.")
         for lineno, source_type, source_no, source_line, qty, weight in details:
             cursor.execute(
                 """SELECT qty, weight, originalqty, originalweight, warehousecode
@@ -582,7 +570,7 @@ def delete_transfer(companyid: str, receiptno: str, actor: str | None = None):
             )
             source_stock = cursor.fetchone()
             if not source_stock:
-                raise ValueError("이전한 원천 재고가 없어 전표를 안전하게 되돌릴 수 없습니다.")
+                raise ValueError("이동한 재고를 찾을 수 없어 전표를 되돌릴 수 없습니다. 관리자에게 문의해 주세요.")
             source_qty, source_weight, original_qty, original_weight, source_warehouse = source_stock
 
             moved_stock_line = lineno * 2
@@ -607,15 +595,15 @@ def delete_transfer(companyid: str, receiptno: str, actor: str | None = None):
                     if cursor.rowcount != 1:
                         raise ValueError("현재고를 원래 창고로 되돌리지 못했습니다.")
                     continue
-                raise ValueError("이전된 입고 현재고가 없어 전표를 안전하게 되돌릴 수 없습니다.")
+                raise ValueError("이동된 입고 현재고가 없어 전표를 안전하게 되돌릴 수 없습니다.")
             moved_qty, moved_weight, moved_warehouse, moved_cost, moved_exp, moved_fee = moved_stock
             if (moved_warehouse != to_code or Decimal(str(moved_qty or 0)) != Decimal(str(qty))
                     or Decimal(str(moved_weight or 0)) != Decimal(str(weight))):
-                raise ValueError("이전된 재고가 출고·가공·추가 이동되어 전표를 삭제할 수 없습니다.")
+                raise ValueError("이동된 재고가 출고·가공·추가 이동되어 전표를 삭제할 수 없습니다.")
             if (source_warehouse != from_code
                     or Decimal(str(source_qty or 0)) + Decimal(str(qty)) > Decimal(str(original_qty or 0))
                     or Decimal(str(source_weight or 0)) + Decimal(str(weight)) > Decimal(str(original_weight or 0))):
-                raise ValueError("원천 재고가 변경되어 이전 전 상태로 되돌릴 수 없습니다.")
+                raise ValueError("재고가 이미 바뀌어 이동 전 상태로 되돌릴 수 없습니다.")
 
             cursor.execute(
                 """UPDATE CurrentStock01t SET qty = qty + %s, weight = weight + %s, costamt = costamt + %s,
@@ -633,7 +621,7 @@ def delete_transfer(companyid: str, receiptno: str, actor: str | None = None):
                 (companyid, receiptno, moved_stock_line),
             )
             if cursor.rowcount != 1:
-                raise ValueError("이전된 입고 현재고를 삭제하지 못했습니다.")
+                raise ValueError("이동된 입고 현재고를 삭제하지 못했습니다.")
         cursor.execute("DELETE FROM Iniop01t WHERE companyid = %s AND receiptno = %s AND iniotype IN ('IN', 'OUT')", (companyid, receiptno))
         cursor.execute("DELETE FROM inoutmove01t WHERE companyid = %s AND receiptno = %s", (companyid, receiptno))
         return 1

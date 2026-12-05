@@ -311,7 +311,7 @@ export default function UserInfo() {
             <span>이름 · 아이디 · 계정사용: 관리 › 계정관리</span>
           </div>
           <ScrollArea className={own.detailBody} type="auto">
-            {!selectedEmail && <div className={own.placeholder}>왼쪽 목록에서 직원을 선택하세요.</div>}
+            {!selectedEmail && <div className={own.placeholder}>왼쪽 목록에서 직원을 선택해 주세요.</div>}
             {selectedEmail && !draft && <div className={own.placeholder}>불러오는 중...</div>}
             {detail && draft && (
               <div className={own.form}>

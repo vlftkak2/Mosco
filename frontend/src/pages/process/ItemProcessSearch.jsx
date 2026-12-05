@@ -160,7 +160,7 @@ export default function ItemProcessSearch() {
 
   const runSearch = useCallback(() => {
     if (filterInputs.date_from && filterInputs.date_to && filterInputs.date_from > filterInputs.date_to) {
-      notifications.show({ title: '조회 조건 확인', message: '시작일은 종료일보다 뒤일 수 없습니다.', color: 'orange' });
+      notifications.show({ title: '조회 조건 확인', message: '시작일은 종료일보다 늦을 수 없습니다.', color: 'orange' });
       return;
     }
     setFilters(Object.fromEntries(Object.entries(filterInputs).map(([key, value]) => [key, String(value || '').trim()])));

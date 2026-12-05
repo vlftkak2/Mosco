@@ -243,13 +243,13 @@ function RequestDetail({ preview }) {
       await load(true);
       window.dispatchEvent(new Event('approval-changed'));   // 목록 · 헤더 알림 새로고침
     } catch (error) {
-      notifications.show({ title: '처리하지 못했습니다', message: errorText(error), color: 'red', autoClose: 9000 });
+      notifications.show({ title: '승인 처리 실패', message: errorText(error), color: 'red', autoClose: 9000 });
       DETAIL_CACHE.delete(requestno);
       await load(true);
     } finally { setBusy(false); }
   };
 
-  if (!preview) return <div className={own.empty}>목록에서 요청을 선택하세요.</div>;
+  if (!preview) return <div className={own.empty}>목록에서 요청을 선택해 주세요.</div>;
   const view = item?.requestno === requestno ? item : null;
   // 새 요청을 받는 동안에는 이전 화면을 흐리게 그대로 두고, 오면 부드럽게 바꾼다 (글자가 사라졌다 나타나지 않게)
   const shown = view || item;
@@ -350,7 +350,7 @@ function RequestDetail({ preview }) {
     {/* ⑧ 승인 · 반려: 창 아래에 붙어 있다 */}
     {view && (view.can_approve || view.can_reject || view.can_cancel) && <div className={own.actions}>
       {rejecting ? <>
-        <Textarea className={own.reasonInput} placeholder="반려 사유를 입력하세요 (필수)" autosize minRows={2} maxLength={500} data-autofocus
+        <Textarea className={own.reasonInput} placeholder="반려 사유를 입력해 주세요 (필수)" autosize minRows={2} maxLength={500} data-autofocus
           value={reason} onChange={(event) => setReason(event.currentTarget.value)} />
         <Group gap={6} justify="flex-end">
           <button type="button" className={`${own.btn} ${own.gray}`} disabled={busy} onClick={() => setRejecting(false)}>취소</button>
@@ -458,12 +458,12 @@ function SettingsTab({ reloadKey, saveRef, onDirty, bare = false }) {
     const missing = settings.policies.filter((policy) => (policy.on_create || policy.on_update || policy.on_delete) && !activeLine(policy)).map((policy) => policy.label);
     if (settings.credit?.on && !activeLine(settings.policies.find((policy) => policy.target === 'OUTBOUND'))) missing.push('여신 통제(매출 결재선)');
     if (missing.length) {
-      notifications.show({ title: '결재선을 지정해 주세요', message: `승인 통제를 켠 대상에 결재선이 없습니다: ${missing.join(', ')}`, color: 'red' });
+      notifications.show({ title: '결재선을 지정해 주세요', message: `승인 통제를 켰지만 결재선이 없는 대상이 있습니다 (${missing.join(', ')}).`, color: 'red' });
       return;
     }
     const inactive = settings.policies.flatMap((policy) => (policy.line || []).filter((member) => member.active === false).map((member) => `${policy.label} ${member.name}`));
     if (inactive.length) {
-      notifications.show({ title: '결재선에 사용중지된 직원이 있습니다', message: `결재선에서 제외해 주세요: ${inactive.join(', ')}`, color: 'red' });
+      notifications.show({ title: '결재선에 사용중지된 직원이 있습니다', message: `${inactive.join(', ')} 직원을 결재선에서 제외해 주세요.`, color: 'red' });
       return;
     }
     setSaving(true);

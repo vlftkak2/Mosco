@@ -937,7 +937,7 @@ def _analyze_coil(stocks, lines, settings):
     if chosen["kind"] == "STOCK" and raw_weight > chosen["weight"] + 1e-6:
         result["warnings"].append(f"가공중량이 현재고 {_kg_text(chosen['weight'])}kg 보다 큽니다.")
     if raw_weight <= 0:
-        result["message"] = "② 가공중량을 입력해 주세요. (발주 중량이 없는 '나머지' 품목만 있으면 신규 원자재의 투입중량을 정할 수 없습니다.)"
+        result["message"] = "② 가공중량을 입력해 주세요. 발주 중량이 없는 '나머지' 품목만으로는 투입중량을 정할 수 없습니다."
         return result
     if mode in ("PARTIAL", "SPLIT") and any(r <= 0 for r in runs):
         result["message"] = ("② 일부가공 중량은 0보다 커야 합니다." if mode == "PARTIAL"
@@ -945,7 +945,7 @@ def _analyze_coil(stocks, lines, settings):
         return result
     if (raw_width <= 0 or trim < 0 or trim >= raw_width or any(r < 0 for r in runs)
             or (mode == "SPLIT" and abs(process_weight - raw_weight) > 0.1) or (mode == "PARTIAL" and runs[0] > raw_weight + 1e-6)):
-        result["message"] = "② 원자재 폭·중량 또는 가공중량을 확인해 주세요. 등분 합계는 원코일 중량과 같아야 하고, 일부가공 중량은 원코일 중량 이하여야 합니다."
+        result["message"] = "② 가공중량을 확인해 주세요. 등분 합계는 원코일 중량과 같고, 일부가공 중량은 원코일 중량 이하여야 합니다."
         return result
 
     # ④ 조합
@@ -966,7 +966,7 @@ def _analyze_coil(stocks, lines, settings):
             result["warnings"].append(f"가공이력 {one.get('source') or ''}의 칼 배치가 현재 원자재 폭({raw_width:g}mm − 로스 {trim:g}mm)에 들어가지 않아 반영하지 못했습니다.")
     if not plans:
         need_more = combo == "MIXED" and len(demand) < 2 and not extras
-        result["message"] = ("혼합조합은 2개 이상의 폭이 필요합니다. 같은 소재의 대기 품목을 더 담거나, ③ 과거 가공이력 → 가공매출이력 · 직접 입력으로 가공 후보 폭을 더해 주세요."
+        result["message"] = ("혼합조합은 폭이 2개 이상 필요합니다. 같은 소재의 대기 품목을 더 담거나 가공 후보 폭을 추가해 주세요."
                              if need_more else "현재 원자재 폭과 로스 값으로 선택 발주폭 조합을 만들 수 없습니다. 원자재 폭 또는 단독·혼합 선택을 변경해 주세요.")
         return result
     # ④ 하단 안내: 방식 기준 + 미충족 사유
@@ -976,7 +976,7 @@ def _analyze_coil(stocks, lines, settings):
         warn = True
         widths_text = "·".join(f"{d['width']:g}" for d in demand)
         if mode != "SPLIT":
-            notes.append(f"단독조합은 한 번에 한 폭만 가공하므로 {widths_text}mm를 동시에 생산할 수 없습니다. 등분(품목별 차수) 또는 혼합조합을 선택하세요.")
+            notes.append(f"단독조합은 한 번에 한 폭만 가공하므로 {widths_text}mm를 동시에 생산할 수 없습니다. 등분(품목별 차수) 또는 혼합조합을 선택해 주세요.")
         elif len(runs) != len(demand):
             notes.append(f"등분 차수({len(runs)})와 발주 폭 수({len(demand)})가 달라 품목별 차수로 계산하지 못했습니다.")
         else:
@@ -985,8 +985,8 @@ def _analyze_coil(stocks, lines, settings):
     if over and mode == "ONE" and not plans[0]["ev"]["ok_all"]:
         # 화면에서 한 줄씩 보이게: 사실 → 해결 방법
         notes.append(" · ".join(f"{it['width']:g}mm {it['delta']:,.0f}kg" for it in over) + " 초과 생산됩니다.")
-        notes.append("주문에 맞추려면 가공방식을 '일부가공'으로 바꿔 가공중량을 줄이세요."
-                     + (" 또는 단독 + '등분'으로 권장 등분중량을 적용하세요." if len(demand) >= 2 else ""))
+        notes.append("주문에 맞추려면 가공방식을 '일부가공'으로 바꿔 가공중량을 줄여 주세요."
+                     + (" 또는 단독 + '등분'으로 권장 등분중량을 적용해 주세요." if len(demand) >= 2 else ""))
     if len(plans) < 2 and not plans[0].get("item_pass"):
         notes.append("추천 가능한 조합 1개")
     result["notes"], result["notes_warn"] = notes, warn
@@ -1429,8 +1429,15 @@ def _analyze_sheet(stocks, lines, settings):
     if rec and rec["short_sheets"] > 0:
         result["warnings"].append(f"필요 원판 {rec['sheets']}매 중 현재고는 {stock_sheets}매입니다. {rec['short_sheets']}매는 매입이 필요합니다.")
     if not cards:
-        why = result["bad"][0]["why"] if result["bad"] else "배치 가능한 조합이 없음"
-        result["message"] = f"{why}. 원판 규격을 바꾸거나 다른 후보 원판을 선택해 주세요."
+        why = str(result["bad"][0]["why"] or "").strip() if result["bad"] else ""
+        # 카드에 쓰는 짧은 사유(…보다 큼 / 김 / 없음)를 안내 문장으로 바꾼다
+        for short, polite in (("큼", "큽니다."), ("김", "깁니다."), ("없음", "없습니다.")):
+            if why.endswith(short):
+                why = why[: -len(short)] + polite
+                break
+        else:
+            why = f"{why}." if why and not why.endswith(".") else why
+        result["message"] = f"{why or '배치할 수 있는 조합이 없습니다.'} 원판 규격을 바꾸거나 다른 후보 원판을 선택해 주세요."
     return result
 
 
@@ -1507,7 +1514,7 @@ def _next_planno(cur, companyid: str) -> str:
     current = row["last"] if isinstance(row, dict) else row[0]
     number = next_number(cur, companyid, f"AIPLAN:{prefix}", current)
     if number > 99999:
-        raise ValueError("오늘의 계획번호 한도를 초과했습니다.")
+        raise ValueError("오늘 만들 수 있는 계획번호를 모두 썼습니다. 관리자에게 문의해 주세요.")
     return f"{prefix}{number:05d}"
 
 
@@ -1555,14 +1562,14 @@ def _ensure_same_plan(plan: dict, raw: dict, expect) -> None:
     if expect.get("sheets") is not None and now["sheets"] is not None and int(to_number(expect["sheets"]) or 0) != int(now["sheets"]):
         changed.append("원판 매수")
     if changed:
-        raise ValueError(f"계산 결과가 변경되었습니다 ({' · '.join(changed)}). 변경된 결과를 확인한 후 다시 저장하세요.")
+        raise ValueError(f"계산 결과가 변경되었습니다 ({' · '.join(changed)}). 변경된 결과를 확인한 후 다시 저장해 주세요.")
 
 
 def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> dict:
     """payload: {planno?, status: DRAFT|CONFIRMED, keys, settings, plan_id}. 서버에서 다시 계산해 저장한다."""
     status = payload.get("status") or "DRAFT"
     if status not in ("DRAFT", "CONFIRMED"):
-        raise ValueError("저장 상태를 확인해 주세요.")
+        raise ValueError("저장 구분(임시저장 · 계획 확정)이 올바르지 않습니다. 다시 저장해 주세요.")
     keys = [(str(k[0]), int(k[1])) for k in payload.get("keys") or []]
     planno = str(payload.get("planno") or "").strip()
     settings = payload.get("settings") or {}
@@ -1577,7 +1584,7 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
     # 화면에서 고른 원자재 · 안이 서버가 다시 계산한 결과와 같아야 저장한다 (그 사이 재고가 다른 계획에 잡히거나 값이 바뀌면 말없이 바꾸지 않음)
     wanted_raw = str(settings.get("raw_id") or "").strip()
     if wanted_raw and raw.get("id") != wanted_raw:
-        raise ValueError("선택한 원자재의 재고가 변경되었습니다 (출고 · 재고이동 · 가공 또는 다른 계획 확정). 다시 계산된 원자재 후보를 확인한 후 저장하세요.")
+        raise ValueError("선택한 원자재의 재고가 바뀌었습니다. 다시 계산된 후보를 확인한 뒤 저장해 주세요.")
     if status == "CONFIRMED" and not isinstance(payload.get("expect"), dict):
         raise ValueError("화면의 계산 결과 정보가 없습니다. 화면을 새로 고친 뒤 다시 확정해 주세요.")
     _ensure_same_plan(plan, raw, payload.get("expect"))
@@ -1593,8 +1600,9 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
     sheet_lots = plan.get("lots_used") if material == "SHEET" and raw["kind"] == "STOCK" and not plan.get("coil") else None
     if (status == "CONFIRMED" and material == "SHEET" and raw["kind"] == "STOCK" and not plan.get("coil")
             and (not sheet_lots or int(plan.get("sheets") or 0) > int(raw.get("wh_qty") or raw.get("qty") or 0))):
+        wh_label = raw.get('wh_name') or raw.get('warehouse') or ''
         raise ValueError(f"필요 원판 {int(plan.get('sheets') or 0)}매가 현재고 {int(raw.get('wh_qty') or raw.get('qty') or 0)}매"
-                         f"({raw.get('wh_name') or raw.get('warehouse') or ''})보다 많아 확정할 수 없습니다. "
+                         f"{f'({wh_label})' if wh_label else ''}보다 많아 확정할 수 없습니다. "
                          "재고가 충분한 원판을 고르거나 신규 매입 후보로 계획해 주세요.")
     if status == "CONFIRMED" and unmade:
         raise ValueError("이 조합으로 생산되지 않는 품목이 있어 확정할 수 없습니다: " + ", ".join(unmade[:5])
@@ -1617,16 +1625,16 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
             for key in ordered:
                 lot_now = now.get(key)
                 if not lot_now or (float(lot_now["qty"] or 0) <= 0 and float(lot_now["weight"] or 0) <= 0):
-                    raise ValueError(f"선택한 원자재 재고({key[1]}-{key[2]})가 없습니다 (출고 · 반품 · 재고이동). 다시 계산한 후 저장하세요.")
+                    raise ValueError(f"선택한 원자재 재고({key[1]}-{key[2]})가 없습니다 (출고 · 반품 · 재고이동). 다시 계산한 후 저장해 주세요.")
                 if sheet_lots and uses[key] > float(lot_now["qty"] or 0) + 1e-6:
                     raise ValueError(f"원판 재고({key[1]}-{key[2]})가 부족합니다 (현재 {int(float(lot_now['qty'] or 0))}매 · 필요 {int(uses[key])}매). "
-                                     "다시 계산한 후 저장하세요.")
+                                     "다시 계산한 후 저장해 주세요.")
             if not sheet_lots:
                 lot_now = now[ordered[0]]
                 need = float(plan.get("int_input") if plan.get("coil") and plan.get("int_input") is not None else plan.get("input_weight") or 0)
                 if need > float(lot_now["weight"] or 0) + 0.0005:
                     raise ValueError(f"선택한 원자재 재고가 부족합니다 (현재 {_kg_text(lot_now['weight'])}kg · 필요 {_kg_text(need)}kg). "
-                                     "다시 계산한 후 저장하세요.")
+                                     "다시 계산한 후 저장해 주세요.")
         first = None   # 임시저장 수정: 처음 작성자 · 작성 시각은 그대로 둔다
         if planno:
             cur.execute("SELECT status, created_at, created_by FROM aiplan01t WHERE companyid = %s AND planno = %s FOR UPDATE", (companyid, planno))
@@ -1664,7 +1672,7 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
                     raise ValueError("선택한 원자재 재고를 찾을 수 없습니다.")
                 if float(found["used"] or 0) + float(plan.get("input_weight") or 0) > float(found["weight"] or 0) + 0.0005:
                     raise ValueError(f"선택한 원자재 중 {_kg_text(found['used'])}kg이 다른 계획({found['plans']})에 배정되어 있습니다 "
-                                     f"(잔여 {_kg_text(max(0.0, float(found['weight']) - float(found['used'])))}kg · 가공중량 부족). 다시 계산한 후 저장하세요.")
+                                     f"(잔여 {_kg_text(max(0.0, float(found['weight']) - float(found['used'])))}kg · 가공중량 부족). 다시 계산한 후 저장해 주세요.")
             elif plan.get("coil"):
                 # 시트 '코일 길이 절단': 코일 슬리팅 확정 계획이 잡아 둔 중량 + 이번 가공중량 ≤ 코일 현재고
                 cur.execute(f"""SELECT s.weight, {plan_outstanding_sql('s', '%s')} AS used
@@ -1677,7 +1685,7 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
                 need = float(plan.get("int_input") if plan.get("int_input") is not None else plan.get("input_weight") or 0)
                 if float(found["used"] or 0) > 0 and float(found["used"]) + need > float(found["weight"] or 0) + 0.0005:
                     raise ValueError(f"선택한 코일 중 {_kg_text(found['used'])}kg이 다른 계획에 배정되어 있습니다 "
-                                     f"(잔여 {_kg_text(max(0.0, float(found['weight']) - float(found['used'])))}kg · 가공중량 부족). 다시 계산한 후 저장하세요.")
+                                     f"(잔여 {_kg_text(max(0.0, float(found['weight']) - float(found['used'])))}kg · 가공중량 부족). 다시 계산한 후 저장해 주세요.")
             if sheet_lots:
                 # 쓰는 로트가 다른 확정 계획(대표 로트 또는 로트 목록)에 잡혀 있으면 확정 불가
                 cur.execute("""SELECT string_agg(DISTINCT pl.planno, ', ') AS plans
@@ -1689,7 +1697,7 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
                             (companyid, planno, *([[x["sourcetype"] for x in sheet_lots], [x["sourceno"] for x in sheet_lots], [int(x["sourceline"]) for x in sheet_lots]] * 2)))
                 busy = cur.fetchone()
                 if busy and busy["plans"]:
-                    raise ValueError(f"선택한 원판 로트가 다른 계획({busy['plans']})에 배정되어 있습니다. 다시 계산한 후 저장하세요.")
+                    raise ValueError(f"선택한 원판 로트가 다른 계획({busy['plans']})에 배정되어 있습니다. 다시 계산한 후 저장해 주세요.")
             cur.execute("""SELECT string_agg(planno, ', ') AS plans, COALESCE(SUM(rawweight), 0) AS used_weight, COALESCE(SUM(rawsheets), 0) AS used_sheets
                              FROM aiplan01t WHERE companyid = %s AND status = 'CONFIRMED' AND rawkind = 'STOCK' AND materialtype = 'SHEET'
                              AND stocksourcetype = %s AND stocksourceno = %s AND stocksourceline = %s AND planno <> %s""",
@@ -1697,7 +1705,7 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
             other = cur.fetchone()
             if other and other["plans"] and (material == "COIL" or plan.get("coil")):
                 # 시트 계획이 잡은 원자재는 줄(로트 · 코일) 단위로 잠긴다 → 같은 줄로 다른 계획 확정 불가
-                raise ValueError(f"선택한 원자재가 다른 계획({other['plans']})에 배정되어 있습니다. 해당 계획을 재고가공 등록하거나 취소한 후 다시 계산하세요.")
+                raise ValueError(f"선택한 원자재가 다른 계획({other['plans']})에 배정되어 있습니다. 해당 계획을 재고가공 등록하거나 취소한 후 다시 계산해 주세요.")
             if material == "SHEET" and other and other["plans"]:
                 # 공유 재고(여러 주문 품목에 연결)는 배분량만큼 여러 계획이 나눠 쓸 수 있다 · 그 밖에는 한 계획만
                 cur.execute("SELECT weight, qty FROM currentstock01t WHERE companyid = %s AND sourcetype = %s AND sourceno = %s AND sourceline = %s",
@@ -1711,7 +1719,7 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
                     over = float(other["used_sheets"] or 0) + float(plan.get("sheets") or 0) > float(stock["qty"] or 0) + 1e-6
                 if not is_shared or over:
                     raise ValueError(f"선택한 원자재가 다른 계획({other['plans']})에 배정되어 있습니다."
-                                     + (" 계획별 투입량 합계가 재고량을 초과합니다." if is_shared else " 다시 계산한 후 저장하세요."))
+                                     + (" 계획별 투입량 합계가 재고량을 초과합니다." if is_shared else " 다시 계산한 후 저장해 주세요."))
         if not planno:
             planno = _next_planno(cur, companyid)
         header = {
@@ -1908,8 +1916,9 @@ def cancel_plan(companyid: str, planno: str, actor=None) -> bool:
             raise ValueError("이미 취소된 계획입니다.")
         if row["status"] == "DONE" or nos:
             # 짧게: 무엇 때문에 · 무엇을 하면 되는지
-            raise ValueError(f"{'가공완료된 계획입니다' if row['status'] == 'DONE' else '가공등록된 차수가 있습니다'}. "
-                             f"재고가공등록에서 {docs}을(를) 먼저 삭제해 주세요.")
+            reason = "가공완료된 계획이라" if row["status"] == "DONE" else "가공등록된 차수가 있어"
+            raise ValueError(f"{reason} 취소할 수 없습니다."
+                             + (f" 재고가공등록에서 {docs}을(를) 먼저 삭제해 주세요." if docs else ""))
         if row["status"] == "CONFIRMED":
             cur.execute("""UPDATE aiorder02t d SET optimize_status = 'WAITING', updated_at = CURRENT_TIMESTAMP, updated_by = COALESCE(%s, d.updated_by)
                            FROM aiplan02t p WHERE p.companyid = %s AND p.planno = %s AND p.linekind = 'ORDER'

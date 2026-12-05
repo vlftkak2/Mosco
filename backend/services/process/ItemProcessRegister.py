@@ -82,7 +82,7 @@ class SourceInput(BaseModel):
     def validate_tree(self):
         ids = [item.clientid for item in self.products]
         if len(ids) != len(set(ids)):
-            raise ValueError("한 원소재 안에서 가공 결과 행 식별값이 중복되었습니다.")
+            raise ValueError("가공 내역이 올바르지 않습니다. 화면을 새로고침한 뒤 다시 입력해 주세요.")
         known = set(ids)
         for item in self.products:
             if item.parent_clientid and item.parent_clientid not in known:
@@ -116,7 +116,7 @@ class ProcessSaveRequest(BaseModel):
     def unique_sources(self):
         keys = [(x.stocksourcetype, x.stocksourceno, x.stocksourceline) for x in self.sources]
         if len(keys) != len(set(keys)):
-            raise ValueError("동일한 현재고 원천 행을 한 전표에 중복 선택할 수 없습니다.")
+            raise ValueError("같은 재고를 한 전표에 두 번 선택할 수 없습니다.")
         return self
 
 
@@ -210,7 +210,7 @@ def _validate_weight_tree(source: dict):
 
     def visit(clientid: str, path: set[str]):
         if clientid in path:
-            raise ValueError("가공 단계가 순환 연결되어 있습니다.")
+            raise ValueError("가공 단계의 연결이 올바르지 않습니다. 하위 공정 연결을 확인해 주세요.")
         if clientid in visited:
             return
         children = by_parent.get(clientid, [])
@@ -244,7 +244,7 @@ def list_available_stock(
         pattern = f"%{warehouse.strip()}%"
         where.append("(warehousecode ILIKE %s OR warehousecodename ILIKE %s)")
         params.extend((pattern, pattern))
-    if date_from:  # 기준일 = 재고 입고일 (재고이전 선택창과 같은 기준)
+    if date_from:  # 기준일 = 재고 입고일 (재고이동 선택창과 같은 기준)
         where.append("receiptdate >= %s")
         params.append(date_from)
     if date_to:
@@ -410,27 +410,10 @@ def list_documents(
                                      AND child.parentlineno=d.lineno
                                )
                            ), 0) + COALESCE(SUM(d.lossweight) FILTER (WHERE d.linetype='PRODUCT'), 0) AS weight,
-                           SUM(d.supplyamt) FILTER (
-                               WHERE d.linetype='PRODUCT' AND NOT EXISTS (
-                                   SELECT 1 FROM Process02t child
-                                   WHERE child.companyid=d.companyid AND child.processno=d.processno
-                                     AND child.parentlineno=d.lineno
-                               )
-                           ) AS supplyamt,
-                           SUM(d.vat) FILTER (
-                               WHERE d.linetype='PRODUCT' AND NOT EXISTS (
-                                   SELECT 1 FROM Process02t child
-                                   WHERE child.companyid=d.companyid AND child.processno=d.processno
-                                     AND child.parentlineno=d.lineno
-                               )
-                           ) AS vat,
-                           SUM(d.unitamt) FILTER (
-                               WHERE d.linetype='PRODUCT' AND NOT EXISTS (
-                                   SELECT 1 FROM Process02t child
-                                   WHERE child.companyid=d.companyid AND child.processno=d.processno
-                                     AND child.parentlineno=d.lineno
-                               )
-                           ) AS unitamt
+                           -- 금액 = 모든 단계 가공비 합 (중간 단계도 실제로 낸 가공비 · 거래처원장 · 가공 상세와 같은 기준)
+                           SUM(d.supplyamt) FILTER (WHERE d.linetype='PRODUCT') AS supplyamt,
+                           SUM(d.vat) FILTER (WHERE d.linetype='PRODUCT') AS vat,
+                           SUM(d.unitamt) FILTER (WHERE d.linetype='PRODUCT') AS unitamt
                     FROM Process02t d
                     WHERE d.companyid=h.companyid AND d.processno=h.processno
                 ) summary ON TRUE
@@ -520,7 +503,7 @@ def _delete_lock(cursor, companyid: str, processno: str, processdate) -> tuple[s
     through = month_close_module.closed_through(cursor, companyid)
     day = month_close_module._to_date(processdate)
     if through and day and day <= through:
-        return "월마감 · 삭제 불가", (f"{through:%Y-%m}월까지 마감되어 {day:%Y-%m-%d} 일자 전표는 삭제할 수 없습니다. "
+        return "월마감 · 삭제 불가", (f"{through:%Y}년 {through.month}월까지 마감되어 {day:%Y-%m-%d} 일자 전표는 삭제할 수 없습니다. "
                                     "월마감 관리에서 마감을 취소한 뒤 삭제해 주세요."), []
     # 최종 가공품(하위 가공이 없는 줄) = 이 전표가 만든 재고
     cursor.execute(
@@ -545,7 +528,7 @@ def _delete_lock(cursor, companyid: str, processno: str, processdate) -> tuple[s
         docs("후속 가공", """SELECT DISTINCT processno AS no FROM Process02t
                             WHERE companyid=%s AND linetype='SOURCE' AND stocksourcetype IN ('INBOUND','PROCESS')
                               AND stocksourceno=%s AND stocksourceline = ANY(%s)"""),
-        docs("재고이전", """SELECT DISTINCT receiptno AS no FROM inoutmove02t
+        docs("재고이동", """SELECT DISTINCT receiptno AS no FROM inoutmove02t
                            WHERE companyid=%s AND stocksourcetype IN ('INBOUND','PROCESS') AND stocksourceno=%s AND stocksourceline = ANY(%s)"""),
     ) if found]
     if used:
@@ -680,7 +663,7 @@ def _load_plan(cursor, companyid: str, planno: str, editing_processno: str = "")
         cursor.execute("SELECT string_agg(processno, ', ') FROM Process01t WHERE companyid=%s AND planno=%s", (companyid, planno))
         raise ValueError(f"이미 가공등록된 계획입니다 ({cursor.fetchone()[0] or '-'}).")
     if plan["status"] not in allowed:
-        raise ValueError(f"{planno} 은(는) 확정 상태가 아니라 가공등록할 수 없습니다.")
+        raise ValueError(f"{planno} 계획은 확정 상태가 아니라 가공등록할 수 없습니다.")
     if plan["materialtype"] == "SHEET":
         sheet = (_plan_pattern(plan["pattern"]).get("plan")) or {}
         if not [x for x in sheet.get("pieces") or [] if int(x.get("produced_qty") or 0) > 0]:
@@ -723,8 +706,8 @@ def _ensure_sheet_plan_structure(plan: dict, source: dict) -> None:
     parent_ids = {p.get("parent_clientid") for p in products if p.get("parent_clientid")}
     actual = sorted((q3(p.get("width")), q3(p.get("length")), q3(p.get("qty"))) for p in products)
     if parent_ids or actual != expected:
-        raise ValueError(f"{plan['planno']} 계획과 가공 줄 구성이 다릅니다 (계획 {len(expected)}줄 · 등록 {len(actual)}줄, 품목별 폭 · 길이 · 매수가 같아야 합니다). "
-                         "계획 전표는 행을 추가하거나 지울 수 없습니다. 다르게 가공하려면 가공최적화에서 계획을 다시 확정해 주세요.")
+        raise ValueError(f"{plan['planno']} 계획과 가공 줄이 다릅니다 (계획 {len(expected)}줄 · 입력 {len(actual)}줄). "
+                         "다르게 가공하려면 가공최적화에서 계획을 다시 확정해 주세요.")
     if sheet.get("coil"):
         if Decimal(str(source["weight"])) + Decimal("0.001") < Decimal(str(plan.get("inputweight") or 0)):
             raise ValueError(f"{plan['planno']} 계획의 코일 투입중량({Decimal(str(plan.get('inputweight') or 0)):,.3f}kg)보다 적게 투입할 수 없습니다.")
@@ -750,8 +733,8 @@ def _ensure_plan_structure(plan: dict, source: dict) -> None:
     use_split = len(runs) > 1 or bool(keep)
     expected_roots = (len(runs) + (1 if keep else 0)) if use_split else len(cuts)
     if slit_widths != cuts or len(roots) != expected_roots:
-        raise ValueError(f"{plan['planno']} 계획과 가공 줄 구성이 다릅니다 (계획 칼 {len(cuts)}줄 · 등록 {len(slit_widths)}줄). "
-                         "계획 전표는 행을 추가하거나 지울 수 없습니다. 다르게 가공하려면 가공최적화에서 계획을 다시 확정해 주세요.")
+        raise ValueError(f"{plan['planno']} 계획과 가공 줄이 다릅니다 (계획 {len(cuts)}줄 · 입력 {len(slit_widths)}줄). "
+                         "다르게 가공하려면 가공최적화에서 계획을 다시 확정해 주세요.")
 
 
 def _ensure_plan_stock_free(cursor, companyid: str, plan: dict) -> None:
@@ -880,7 +863,7 @@ def _plan_lot_rows(cursor, companyid: str, plan: dict) -> list[dict]:
                        (companyid, *key))
         row = cursor.fetchone()
         if not row:
-            raise ValueError(f"계획 원판 로트 {key[1]}-{key[2]}를 현재고에서 찾을 수 없습니다. 가공최적화에서 계획을 다시 확정해 주세요.")
+            raise ValueError(f"계획 원판 로트 {key[1]}-{key[2]}을(를) 현재고에서 찾을 수 없습니다. 가공최적화에서 계획을 다시 확정해 주세요.")
         stock = _row_dict(cursor, row)
         if not Decimal(str(stock.get("length") or 0)) > 0:
             raise ValueError("계획 원자재의 형태(코일 · 원판)가 현재고와 다릅니다. 가공최적화에서 계획을 다시 확정해 주세요.")
@@ -952,10 +935,10 @@ def _ensure_sheet_lots_structure(cursor, companyid: str, plan: dict, sources: li
         use, items = expected[key]
         products = source["products"]
         if any(p.get("parent_clientid") for p in products) or sorted((q3(p.get("width")), q3(p.get("length")), q3(p.get("qty"))) for p in products) != items:
-            raise ValueError(f"{plan['planno']} 계획과 가공 줄 구성이 다릅니다 (로트 {key[1]}-{key[2]}). "
-                             "계획 전표는 행을 추가하거나 지울 수 없습니다. 다르게 가공하려면 가공최적화에서 계획을 다시 확정해 주세요.")
+            raise ValueError(f"{plan['planno']} 계획과 가공 줄이 다릅니다 (로트 {key[1]}-{key[2]}). "
+                             "다르게 가공하려면 가공최적화에서 계획을 다시 확정해 주세요.")
         if q3(source["qty"]) != q3(use):
-            raise ValueError(f"{plan['planno']} 계획의 로트 {key[1]}-{key[2]}는 원판 {use}매를 투입해야 합니다 (입력 {Decimal(str(source['qty'])):,.0f}매).")
+            raise ValueError(f"{plan['planno']} 계획의 로트 {key[1]}-{key[2]}은(는) 원판 {use}매를 투입해야 합니다 (입력 {Decimal(str(source['qty'])):,.0f}매).")
     missing = set(expected) - {(str(s["stocksourcetype"]), str(s["stocksourceno"]), int(s["stocksourceline"])) for s in sources}
     if missing:
         raise ValueError(f"{plan['planno']} 계획의 원판 로트가 빠졌습니다: " + ", ".join(f"{k[1]}-{k[2]}" for k in sorted(missing)))
@@ -1261,7 +1244,7 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
             )
             stock_row = cursor.fetchone()
             if not stock_row:
-                raise ValueError("선택한 원천 재고를 현재 회사에서 찾을 수 없습니다.")
+                raise ValueError("선택한 재고를 찾을 수 없습니다. 현재고를 다시 조회해 주세요.")
             stock = _row_dict(cursor, stock_row)
             qty = Decimal(str(source["qty"]))
             weight = Decimal(str(source["weight"]))
@@ -1275,7 +1258,7 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
                 if left <= 0:
                     qty = Decimal(str(stock["qty"]))
                 elif qty >= Decimal(str(stock["qty"])):
-                    raise ValueError(f"{stock['itemname']} 코일이 {left:,.3f}kg 남는데 수량이 0이 됩니다. 일부만 가공하면 투입 수량을 0으로 입력해 주세요.")
+                    raise ValueError(f"{stock['itemname']} 코일이 {left:,.3f}kg 남습니다. 코일 일부만 가공할 때는 투입 수량을 0으로 입력해 주세요.")
             elif qty <= 0:
                 raise ValueError(f"{stock['itemname']}의 투입 수량을 입력해 주세요.")
             if plan and key == plan["stock_key"]:
@@ -1285,7 +1268,7 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
                                (planno, companyid, *key))
                 reserved = Decimal(str(cursor.fetchone()[0] or 0))
                 if weight > Decimal(str(stock["weight"])) - reserved + Decimal("0.001"):
-                    raise ValueError(f"다른 확정 계획이 {reserved:,.3f}kg을 잡고 있어 투입중량 {weight:,.3f}kg을 쓸 수 없습니다.")
+                    raise ValueError(f"다른 확정 계획에 {reserved:,.3f}kg이 예약되어 있어 투입중량 {weight:,.3f}kg을 쓸 수 없습니다.")
 
             requested_processes = sorted({product["processid"] for product in source["products"]})
             cursor.execute(
@@ -1341,7 +1324,7 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
                 (qty, weight, consumed_cost, consumed_exp, consumed_fee, actor or None, companyid, *key, qty, weight),
             )
             if cursor.rowcount != 1:
-                raise ValueError("원천 재고가 다른 작업에서 변경되었습니다. 현재고를 다시 조회해 주세요.")
+                raise ValueError("선택한 재고가 다른 작업에서 바뀌었습니다. 현재고를 다시 조회해 주세요.")
             iniop_out.append((source_line, stock, qty, weight, consumed_cost, consumed_exp, consumed_fee))
 
             products = source["products"]
@@ -1382,7 +1365,7 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
                     pending.remove(product)
                     progressed = True
                 if not progressed:
-                    raise ValueError("가공 단계의 부모·자식 순서를 구성할 수 없습니다.")
+                    raise ValueError("가공 단계의 연결이 올바르지 않습니다. 하위 공정 연결을 확인해 주세요.")
 
             # 가공품 원가금액 = 원소재에서 빠진 원가 + 모든 단계 가공비를 최종 가공품에 재고중량 비율로 원 단위 배부 (끝전은 마지막)
             product_costs = stock_cost_module.process_product_parts(
@@ -1546,7 +1529,7 @@ def delete_documents(companyid: str, processnos: list[str], actor: str | None = 
                 )
                 if cursor.fetchone()[0]:
                     raise ValueError(
-                        f"{processno} 가공품이 출고·재고이전·후속 가공에 사용되어 전표를 삭제할 수 없습니다."
+                        f"{processno} 가공품이 출고·재고이동·후속 가공에 사용되어 전표를 삭제할 수 없습니다."
                     )
             ensure_not_linked(cursor, companyid, {(t, processno, line) for line in output_lines for t in ("INBOUND", "PROCESS")},
                               action="삭제")
@@ -1588,7 +1571,7 @@ def delete_documents(companyid: str, processnos: list[str], actor: str | None = 
             cursor.execute("DELETE FROM Process02t WHERE companyid=%s AND processno=%s", (companyid, processno))
             cursor.execute("DELETE FROM Process01t WHERE companyid=%s AND processno=%s", (companyid, processno))
             if cursor.rowcount != 1:
-                raise ValueError(f"가공전표 삭제에 실패했습니다: {processno}")
+                raise ValueError(f"가공전표 {processno}을(를) 삭제하지 못했습니다. 목록을 새로고침한 뒤 다시 시도해 주세요.")
             if linked_plan:
                 _sync_plan_status(cursor, companyid, linked_plan, actor)
             deleted.append(processno)

@@ -30,6 +30,7 @@ from psycopg2.extras import Json
 
 import db as _db
 from services.taxinvoice import bolta
+from validation_messages import josa
 from services.taxinvoice.guard import ALIVE_CONDITION
 
 logger = logging.getLogger(__name__)
@@ -191,7 +192,7 @@ def certificate_url(user: dict) -> dict:
         company = _company(cursor, companyid)
     missing = _supplier_missing(company)
     if missing:
-        raise ValueError("회사 정보에 " + " · ".join(missing) + "이(가) 없습니다. 사업장관리에서 먼저 입력해 주세요.")
+        raise ValueError("회사 정보에 " + josa(" · ".join(missing), "이가") + " 없습니다. 사업장관리에서 먼저 입력해 주세요.")
     issuer_id = company["issuerid"] if company["issuerenv"] == bolta.env() else None
     try:
         if not issuer_id:
@@ -220,7 +221,8 @@ def certificate_url(user: dict) -> dict:
                 )
         url = bolta.certificate_url(issuer_id)
     except bolta.BoltaError as error:
-        raise ValueError(f"볼타 인증서 등록 준비 실패: {error.message or error.code}") from error
+        logger.warning("bolta certificate url failed company=%s status=%s code=%s", companyid, error.status, error.code)
+        raise ValueError("인증서 등록을 시작하지 못했습니다. 잠시 뒤 다시 눌러 주세요.") from error
     if not url:
         raise ValueError("볼타에서 인증서 등록 주소를 받지 못했습니다. 잠시 뒤 다시 눌러 주세요.")
     return {"url": url}
@@ -241,7 +243,8 @@ def check_certificate(user: dict) -> dict:
             result = {"code": str(history.get("code") or ""), "message": str(history.get("message") or "")}
         issuer = bolta.get_issuer(company["issuerid"])
     except bolta.BoltaError as error:
-        raise ValueError(f"볼타 인증서 상태 조회 실패: {error.message or error.code}") from error
+        logger.warning("bolta certificate check failed company=%s status=%s code=%s", companyid, error.status, error.code)
+        raise ValueError("인증서 상태를 확인하지 못했습니다. 잠시 뒤 다시 확인해 주세요.") from error
     cert = issuer.get("certificate") or {}
     expires = _parse_dt(cert.get("expiresAt"))
     with _db.connect() as connection, connection.cursor() as cursor:
@@ -312,7 +315,7 @@ def _target_row(row: dict) -> dict:
 def list_targets(user: dict, date_from: date, date_to: date, q: str = "") -> dict:
     _require(user)
     if date_from > date_to:
-        raise ValueError("시작일이 끝일보다 늦습니다.")
+        raise ValueError("시작일은 종료일보다 늦을 수 없습니다.")
     if (date_to - date_from).days > 92:
         raise ValueError("조회 기간은 3개월 이내로 해 주세요.")
     params = {"companyid": user["companyid"], "date_from": date_from, "date_to": date_to}
@@ -631,11 +634,11 @@ def _mark_failed(cursor, companyid: str, invoiceno: str, code: str, message: str
 
 def _ready_company(user: dict, cursor) -> dict:
     if not bolta.configured():
-        raise ValueError("세금계산서 연동이 아직 설정되지 않았습니다 (관리자 문의).")
+        raise ValueError("세금계산서 연동이 설정되지 않았습니다. 관리자에게 문의해 주세요.")
     company = _company(cursor, user["companyid"])
     missing = _supplier_missing(company)
     if missing:
-        raise ValueError("회사 정보에 " + " · ".join(missing) + "이(가) 없습니다. 사업장관리에서 먼저 입력해 주세요.")
+        raise ValueError("회사 정보에 " + josa(" · ".join(missing), "이가") + " 없습니다. 사업장관리에서 먼저 입력해 주세요.")
     state = _issuer_state(company)
     if not state["registered"] or not state["cert_ok"]:
         raise ValueError("공동인증서가 등록되지 않았거나 만료되었습니다. 위의 [인증서 등록]을 먼저 해 주세요.")
@@ -715,7 +718,7 @@ def _invoice_row(row: dict) -> dict:
 def list_invoices(user: dict, date_from: date, date_to: date, q: str = "") -> dict:
     _require(user)
     if date_from > date_to:
-        raise ValueError("시작일이 끝일보다 늦습니다.")
+        raise ValueError("시작일은 종료일보다 늦을 수 없습니다.")
     params = {"companyid": user["companyid"], "date_from": date_from, "date_to": date_to}
     sql = f"SELECT {LIST_COLUMNS} FROM taxinvoice01t WHERE companyid = %(companyid)s AND writedate BETWEEN %(date_from)s AND %(date_to)s"
     keyword = str(q or "").strip()
@@ -757,7 +760,7 @@ def refresh(user: dict, invoiceno: str) -> dict:
     with _db.connect() as connection, connection.cursor() as cursor:
         row = _get(cursor, companyid, invoiceno)
     if row["env"] != bolta.env():
-        raise ValueError("지금 연동 환경과 다른 환경(테스트/운영)에서 보낸 세금계산서입니다.")
+        raise ValueError("테스트로 발행한 세금계산서라 여기서 처리할 수 없습니다. 관리자에게 문의해 주세요.")
     try:
         if row["status"] == "SENDING":
             try:
@@ -782,7 +785,8 @@ def refresh(user: dict, invoiceno: str) -> dict:
                 _apply_issued(companyid, invoiceno, detail)
     except bolta.BoltaError as error:
         if error.status != 400:
-            raise ValueError(f"볼타 상태 조회 실패: {error.message or error.code}") from error
+            logger.warning("bolta status check failed company=%s invoice=%s status=%s code=%s", companyid, invoiceno, error.status, error.code)
+            raise ValueError("세금계산서 상태를 확인하지 못했습니다. 잠시 뒤 [상태 확인]을 다시 눌러 주세요.") from error
     with _db.connect() as connection, connection.cursor() as cursor:
         return _invoice_row(_get(cursor, companyid, invoiceno))
 
@@ -802,7 +806,7 @@ def cancel(user: dict, invoiceno: str, write_date_value) -> dict:
         if original["cancelno"]:
             raise ValueError(f"이미 취소발행({original['cancelno']})이 있습니다.")
         if original["env"] != bolta.env():
-            raise ValueError("지금 연동 환경과 다른 환경(테스트/운영)에서 보낸 세금계산서입니다.")
+            raise ValueError("테스트로 발행한 세금계산서라 여기서 처리할 수 없습니다. 관리자에게 문의해 주세요.")
         if write_date.isoformat() < original["writedate"].isoformat():
             raise ValueError("계약 해제일은 원 작성일자보다 빠를 수 없습니다.")
         cancelno = _next_invoiceno(cursor, companyid)

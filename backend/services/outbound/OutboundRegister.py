@@ -14,6 +14,7 @@ import db as _shared_db
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from services.inventory import CurrentStock as current_stock_module
+from services.masterdata import PriceUnit as price_unit_module
 from services.outbound import OutboundReturn as outbound_return_module
 from services.taxinvoice import guard as tax_invoice_guard
 
@@ -49,7 +50,7 @@ class OutboundDetailInput(BaseModel):
     @model_validator(mode="after")
     def require_source_fields(self):
         if self.stocksourcetype not in {"OPENING", "INBOUND", "PROCESS"} or not self.stocksourceno:
-            raise ValueError("매출 원천 재고 구분과 전표번호를 확인해 주세요.")
+            raise ValueError("매출할 재고를 다시 선택해 주세요.")
         if self.weight - self.adjweight <= 0:
             raise ValueError("조정 전 중량(총중량 - 조정)은 0보다 커야 합니다.")
         return self
@@ -102,11 +103,11 @@ class OutboundSaveRequest(BaseModel):
             if expense.purchaseyn != "Y":
                 continue
             if not expense.customcode and not expense.customname:
-                raise ValueError(f"기타비용 {index}행: 비용여부 '예'는 거래처를 입력해 주세요.")
+                raise ValueError(f"기타비용 {index}행: 비용여부가 '예'이면 거래처를 입력해 주세요.")
             same_code = bool(header_code) and expense.customcode.lower() == header_code
             same_name = not expense.customcode and bool(header_name) and expense.customname.lower() == header_name
             if same_code or same_name:
-                raise ValueError(f"기타비용 {index}행: 비용여부 '예'의 거래처는 매출처와 다른 거래처를 입력해 주세요. "
+                raise ValueError(f"기타비용 {index}행: 비용여부가 '예'이면 매출처가 아닌 다른 거래처를 입력해 주세요. "
                                  "매출처 부담이면 '아니오'로 선택해 주세요.")
         return self
 
@@ -171,19 +172,11 @@ def _load_quantity_unit_maps(cursor, companyid: str) -> tuple[dict[str, str], di
 
 
 def _calculate_unit_amount(
-    weight: Decimal, unitprice: Decimal, unit_code: str, unit_name: str,
+    weight: Decimal, unitprice: Decimal, basis: str,
     qty: Decimal = Decimal("0"), length: Decimal = Decimal("0"),
 ) -> Decimal:
-    unit_token = f"{unit_code} {unit_name}".upper()
-    if "TON" in unit_token or "톤" in unit_token:
-        base_quantity = weight / Decimal("1000")
-    elif "QTY" in unit_token or "수량" in unit_token or unit_token.strip() == "EA":
-        base_quantity = qty
-    elif "LENGTH" in unit_token or "길이" in unit_token or unit_token.strip() in {"M", "METER"}:
-        base_quantity = length
-    else:
-        base_quantity = weight
-    return (base_quantity * unitprice).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    """공급가 = 기준량 × 단가. 계산 기준(basis)은 단가단위의 '계산 기준' (PriceUnit.basis_of)."""
+    return price_unit_module.supply_amount(basis, weight, qty, length, unitprice)
 
 
 def list_receipts(
@@ -457,7 +450,7 @@ def _edit_state(cursor, companyid: str, receiptno: str, header: dict) -> dict:
     through = month_close_module.closed_through(cursor, companyid)
     receptdate = header.get("receptdate")
     if not lock and through and receptdate and receptdate <= through:
-        lock, label = f"{through:%Y-%m}월까지 마감되어 수정할 수 없습니다.", "월마감 · 수정 불가"
+        lock, label = f"{through:%Y}년 {through.month}월까지 마감되어 수정할 수 없습니다.", "월마감 · 수정 불가"
     if not lock:
         cursor.execute(
             """SELECT requestno FROM approval_request01t
@@ -510,12 +503,12 @@ def _ensure_not_half_empty(source_key, demand: dict, stock: dict) -> None:
     left_weight = Decimal(str(stock["weight"])) - demand["weight"]
     if left_qty == 0 and left_weight > 0:
         raise ValueError(
-            f"원천 재고 {source_key[1]}/{source_key[2]}의 수량을 모두 매출하면 중량 {left_weight:,}이(가) 남아 다시 팔 수 없습니다. "
+            f"재고 {source_key[1]} {source_key[2]}행의 수량을 모두 매출하면 중량 {left_weight:,}이(가) 남아 다시 팔 수 없습니다. "
             f"중량을 잔량 전부({Decimal(str(stock['weight'])):,})로 맞추거나 조정중량으로 차이를 넣어 주세요."
         )
     if left_weight == 0 and left_qty > 0:
         raise ValueError(
-            f"원천 재고 {source_key[1]}/{source_key[2]}의 중량을 모두 매출하면 수량 {left_qty:,}이(가) 남아 다시 팔 수 없습니다. "
+            f"재고 {source_key[1]} {source_key[2]}행의 중량을 모두 매출하면 수량 {left_qty:,}이(가) 남아 다시 팔 수 없습니다. "
             f"수량을 잔량 전부({Decimal(str(stock['qty'])):,})로 맞춰 주세요."
         )
 
@@ -841,7 +834,7 @@ def _save_new_receipt_groups(companyid: str, companyname: str, payload: dict, ac
                 if not item["customcode"]:
                     matches = customer_tokens.get(item["customname"].strip().lower(), set())
                     if len(matches) != 1:
-                        raise ValueError(f"{index}행 거래처명을 회사 거래처 마스터에서 확인할 수 없습니다.")
+                        raise ValueError(f"{index}행 거래처를 찾을 수 없습니다. 등록된 거래처를 선택해 주세요.")
                     item["customcode"] = next(iter(matches))
                 customer_name = customers.get(item["customcode"])
                 if customer_name is None:
@@ -858,6 +851,7 @@ def _save_new_receipt_groups(companyid: str, companyname: str, payload: dict, ac
                 (companyid,),
             )
             price_unit_names = {code: code_name or "" for code, code_name in cursor.fetchall()}
+            price_bases = price_unit_module.load(cursor, companyid)
             invalid_units = [
                 f"{index}행 단가기준({item['unit'].strip()})"
                 for index, item in enumerate(items, start=1)
@@ -873,11 +867,11 @@ def _save_new_receipt_groups(companyid: str, companyname: str, payload: dict, ac
             for index, item in enumerate(items, start=1):
                 source_key = (item["stocksourcetype"].strip().upper(), item["stocksourceno"].strip(), int(item["stocksourceline"]))
                 if source_key[0] not in {"OPENING", "INBOUND", "PROCESS"}:
-                    raise ValueError(f"{index}행의 원천 재고 구분이 올바르지 않습니다.")
+                    raise ValueError(f"{index}행 재고를 다시 선택해 주세요.")
                 if source_key not in source_cache:
                     source_row = prefetched_sources.get(source_key)
                     if not source_row:
-                        raise ValueError(f"{index}행에서 선택한 원천 재고를 현재 회사에서 찾을 수 없습니다.")
+                        raise ValueError(f"{index}행에서 선택한 재고를 찾을 수 없습니다. 현재고를 다시 조회해 주세요.")
                     source_data = dict(source_row)
                     source_qtyunit = str(source_data.get("qtyunit") or "").strip()
                     source_data["qtyunit"] = quantity_unit_codes.get(source_qtyunit, source_qtyunit)
@@ -896,7 +890,7 @@ def _save_new_receipt_groups(companyid: str, companyname: str, payload: dict, ac
             for source_key, demand in demands.items():
                 stock = demand["stock"]
                 if demand["qty"] > Decimal(str(stock["qty"])) or demand["weight"] > Decimal(str(stock["weight"])):
-                    raise ValueError(f"원천 재고 {source_key[1]}/{source_key[2]}의 매출량이 잔량을 초과합니다.")
+                    raise ValueError(f"재고 {source_key[1]} {source_key[2]}행의 남은 양보다 많이 매출할 수 없습니다.")
                 _ensure_not_half_empty(source_key, demand, stock)
 
             # One save creates one sales receipt keyed by the header (출고일자 / 매출처).
@@ -931,7 +925,7 @@ def _save_new_receipt_groups(companyid: str, companyname: str, payload: dict, ac
                     weight = Decimal(str(item["weight"]))
                     unitprice = Decimal(str(item["unitprice"]))
                     supplyamt = _calculate_unit_amount(
-                        weight, unitprice, unit, price_unit_names[unit], qty=qty,
+                        weight, unitprice, price_unit_module.basis_of(price_bases, unit), qty=qty,
                         length=Decimal(str(stock["length"] or 0)),
                     )
                     vat = (supplyamt * Decimal("0.10")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -1086,8 +1080,9 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                     price_unit_names.setdefault(code, code_name or "")
                     if (code_name or "").strip():
                         price_unit_names.setdefault(code_name.strip(), code_name.strip())
+            price_bases = price_unit_module.load(cursor, companyid)
             unit_errors = [
-                f"{index}행 판매 단가기준 미등록 또는 사용중지({item['unit'].strip()})"
+                f"{index}행 판매 단가기준({item['unit'].strip()})이 없거나 사용중지 상태입니다"
                 for index, item in enumerate(items, start=1)
                 if item["unit"].strip() not in price_unit_names
             ]
@@ -1186,11 +1181,11 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                     int(item["stocksourceline"]),
                 )
                 if source_key[0] not in {"OPENING", "INBOUND", "PROCESS"}:
-                    raise ValueError(f"{index}행 원천 재고 구분이 올바르지 않습니다.")
+                    raise ValueError(f"{index}행 재고를 다시 선택해 주세요.")
                 if source_key not in source_cache:
                     source_row = prefetched_sources.get(source_key)
                     if not source_row:
-                        raise ValueError(f"{index}행 선택한 원천 재고를 현재 회사에서 찾을 수 없습니다.")
+                        raise ValueError(f"{index}행에서 선택한 재고를 찾을 수 없습니다. 현재고를 다시 조회해 주세요.")
                     source_data = dict(source_row)
                     source_qtyunit = str(source_data.get("qtyunit") or "").strip()
                     source_data["qtyunit"] = quantity_unit_codes.get(source_qtyunit, source_qtyunit)
@@ -1207,8 +1202,8 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                 stock = demand["stock"]
                 if demand["qty"] > Decimal(str(stock["qty"])) or demand["weight"] > Decimal(str(stock["weight"])):
                     raise ValueError(
-                        f"원천 재고 {source_key[1]}/{source_key[2]} 잔량을 초과했습니다. "
-                        f"수량 {stock['qty']}, 중량 {stock['weight']} 안에서 매출해 주세요."
+                        f"재고 {source_key[1]} {source_key[2]}행의 남은 양을 넘었습니다. "
+                        f"수량 {stock['qty']}, 중량 {stock['weight']} 이하로 입력해 주세요."
                     )
                 _ensure_not_half_empty(source_key, demand, stock)
 
@@ -1222,7 +1217,7 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                 weight = Decimal(str(item["weight"]))
                 unitprice = Decimal(str(item["unitprice"]))
                 supplyamt = _calculate_unit_amount(
-                    weight, unitprice, unit, price_unit_names[unit], qty=qty,
+                    weight, unitprice, price_unit_module.basis_of(price_bases, unit), qty=qty,
                     length=Decimal(str(stock["length"] or 0)),
                 )
                 vat = (supplyamt * Decimal("0.10")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -1372,6 +1367,7 @@ def update_receipt_sales_fields(companyid: str, receiptno: str, data: OutboundSa
                     unit_codes.setdefault(code_name, code)
                 if code:
                     unit_codes.setdefault(code, code)
+            price_bases = price_unit_module.load(cursor, companyid)
             for lineno, qty, weight, length, unit, old_price in lines:
                 unitprice = requested[int(lineno)]
                 if old_price is not None and Decimal(str(old_price)) == unitprice:
@@ -1379,7 +1375,7 @@ def update_receipt_sales_fields(companyid: str, receiptno: str, data: OutboundSa
                 unit_name = str(unit or "").strip()
                 # weight = 저장된 총중량 (조정 포함), length = 원천 재고 길이 — 저장 때 계산과 같은 값
                 supplyamt = _calculate_unit_amount(
-                    Decimal(str(weight or 0)), unitprice, unit_codes.get(unit_name, unit_name), unit_name,
+                    Decimal(str(weight or 0)), unitprice, price_unit_module.basis_of(price_bases, unit_name),
                     qty=Decimal(str(qty or 0)), length=Decimal(str(length or 0)),
                 )
                 vat = (supplyamt * Decimal("0.10")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)

@@ -47,7 +47,7 @@ def sanitize_template(html: str) -> str:
     if len(text) > MAX_TEMPLATE:
         raise ValueError(f"HTML 서식이 너무 깁니다 ({MAX_TEMPLATE:,}자까지).")
     if nh3 is None:
-        raise ValueError("서버에 HTML 정리 라이브러리(nh3)가 설치되지 않아 HTML 서식을 저장할 수 없습니다. 관리자에게 'pip install -r requirements.txt'를 요청해 주세요.")
+        raise ValueError("지금은 HTML 서식을 저장할 수 없습니다. 관리자에게 문의해 주세요.")
     cleaned = nh3.clean(text, tags=_TAGS, attributes=_ATTRS, filter_style_properties=_STYLES,
                         strip_comments=True, link_rel=None, url_schemes=set())
     # 배경 등에 url(...) · expression(...) 이 남지 않게 (외부 주소 불러오기 차단)
@@ -59,7 +59,7 @@ def _clean_name(raw, what: str) -> str:
     if not label:
         raise ValueError(f"{what} 이름을 입력해 주세요.")
     if "{" in label or "}" in label or "|" in label:
-        raise ValueError(f"{what} 이름에 {{ }} | 는 쓸 수 없습니다: {label}")
+        raise ValueError(f"{what} 이름에는 {{ }} | 기호를 쓸 수 없습니다: {label}")
     return label
 
 
@@ -117,7 +117,7 @@ def clean_fields(fields: list, existing: list | None = None) -> list:
         if not label:
             raise ValueError("입력칸 이름을 입력해 주세요.")
         if "{" in label or "}" in label or "|" in label:
-            raise ValueError(f"입력칸 이름에 {{ }} | 는 쓸 수 없습니다: {label}")
+            raise ValueError(f"입력칸 이름에는 {{ }} | 기호를 쓸 수 없습니다: {label}")
         if label in labels:
             raise ValueError(f"같은 이름의 입력칸이 있습니다: {label}")
         if kind not in FIELD_TYPES:

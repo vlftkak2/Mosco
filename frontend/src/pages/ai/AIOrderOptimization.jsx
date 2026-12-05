@@ -813,7 +813,7 @@ export default function AIOrderOptimization() {
           });
           setOrderGroups({ orderid, groups: grouped?.groups || [], plans: [...planCards.values()], excluded: grouped?.excluded || [] });
         } else {
-          notifications.show({ title: '최적화 대기 품목 없음', message: `${orderid} 주문에는 최적화 대기 품목이 없습니다. 이미 계획에 들어갔거나 아직 보내지 않았습니다.`, color: 'orange' });
+          notifications.show({ title: '최적화 대기 품목 없음', message: `${orderid} 주문에는 최적화 대기 품목이 없습니다. 이미 계획에 들어갔거나 아직 가공최적화로 보내지 않은 주문입니다.`, color: 'orange' });
         }
       }
     } catch (error) {
@@ -975,7 +975,7 @@ export default function AIOrderOptimization() {
       // 임시저장 뒤 원자재 재고가 변경됨 (출고 · 재고이동 · 가공 · 반품 · 다른 계획 확정) → 다시 계산된 결과로 저장하도록 알린다
       if (data.header.stock_issue) {
         notifications.show({ title: '원자재 재고 변경', color: 'orange', autoClose: 8000,
-          message: `${planno} · ${stockIssueLabel(data.header.stock_issue)}${data.header.stock_issue.startsWith('계획확정') ? ` (${data.header.stock_issue.replace('계획확정 ', '')})` : ''}. 다시 계산된 결과를 확인한 후 저장하세요.` });
+          message: `${planno} · ${stockIssueLabel(data.header.stock_issue)}${data.header.stock_issue.startsWith('계획확정') ? ` (${data.header.stock_issue.replace('계획확정 ', '')})` : ''}. 다시 계산된 결과를 확인한 후 저장해 주세요.` });
       }
     } catch (error) {
       notifications.show({ title: '계획 조회 실패', message: errorText(error, '계획을 불러오지 못했습니다.'), color: 'red' });
@@ -1032,7 +1032,7 @@ export default function AIOrderOptimization() {
     try {
       analyzeCache.clear();
       const { data } = await axios.post(`${API}/return`, { keys: toKeys(groupKeys) }, authConfig());
-      notifications.show({ title: '주문서 관리로 돌려보냄', message: `${data.returned}개 품목을 미전송으로 돌렸습니다. 주문서 관리에서 수정할 수 있습니다.`, color: 'teal' });
+      notifications.show({ title: '주문서 관리로 돌려보내기 완료', message: `${data.returned}개 품목을 '미전송' 상태로 돌렸습니다. 주문서 관리에서 수정할 수 있습니다.`, color: 'teal' });
       resetWork();
       await loadData();
     } catch (error) {
@@ -1242,7 +1242,7 @@ export default function AIOrderOptimization() {
       <Button size="sm" variant="default" onClick={() => setPlanPickerFilter({ query: '', status: 'ALL' })}>초기화</Button>
     </>}
     guide={<p>임시저장 계획은 조건을 수정할 수 있습니다. 확정 · 가공완료 계획은 저장된 가공 결과를 조회합니다. 행을 두 번 누르면 바로 불러옵니다.</p>}
-    listTitle="저장된 계획" count={filteredPlans.length} loading={loading} listHint="행을 눌러 계획을 고르세요"
+    listTitle="저장된 계획" count={filteredPlans.length} loading={loading} listHint="행을 눌러 계획을 골라 주세요"
     selectedCount={pickedPlan ? 1 : 0} onClearSelection={() => setPlanPicked('')}
     onApply={() => { if (pickedPlan) { setPlanPicked(''); void openPlan(pickedPlan.planno); } }} applyLabel="불러오기" applyDisabled={!pickedPlan}>
     <table className={pickerClasses.table} style={{ width: `max(100%, ${planPickerColumns.tableWidth}px)` }} aria-label="저장된 가공 계획">

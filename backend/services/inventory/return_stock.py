@@ -64,17 +64,6 @@ def share(total, remaining_basis, basis, places: Decimal = CENT) -> Decimal:
     return min(total, (total * basis / remaining_basis).quantize(places, rounding=ROUND_HALF_UP))
 
 
-def price_basis(unit_code: str, unit_name: str = "") -> str:
-    """단가기준이 수량 · 길이면 'QTY' (길이 기준은 한 줄 길이가 같으므로 수량 비율), 톤 · 중량이면 'WEIGHT'.
-    매입 · 매출 금액 계산(_calculate_unit_amount)과 같은 판별 순서."""
-    token = f"{unit_code or ''} {unit_name or ''}".strip().upper()
-    if "수량" in token or "QTY" in token or token in {"EA", "PCS", "COUNT"} or "COUNT" in token:
-        return "QTY"
-    if "길이" in token or "LENGTH" in token or token in {"M", "METER"}:
-        return "QTY"
-    return "WEIGHT"
-
-
 def ensure_whole_or_part(label: str, qty, weight, left_qty, left_weight) -> None:
     """반품 뒤 수량만 남거나 중량만 남으면 다시 팔거나 반품할 수 없는 자투리가 된다 → 둘 다 남기거나 둘 다 비워야 한다."""
     left_qty, left_weight = dec(left_qty) - dec(qty), dec(left_weight) - dec(weight)
@@ -97,7 +86,7 @@ def ensure_weight_within_share(label: str, qty, weight, left_qty, left_weight) -
     예) 50개 · 175kg 에서 25개 반품 → 중량은 87.5kg 까지. 남은 25개가 몫보다 가벼운 자투리가 되지 않게."""
     cap = weight_share(qty, left_qty, left_weight)
     if dec(weight) > cap:
-        raise ValueError(f"{label}: 반품 수량 {dec(qty):,}에 해당하는 중량은 {cap:,}kg 까지입니다. 중량을 그 이하로 넣어 주세요.")
+        raise ValueError(f"{label}: 반품 수량 {dec(qty):,}에 해당하는 중량은 {cap:,}kg까지입니다. 중량을 그 이하로 넣어 주세요.")
 
 
 def next_receiptno(cursor, companyid: str, table: str, letters: str) -> str:

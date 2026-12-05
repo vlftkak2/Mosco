@@ -30,7 +30,7 @@ def test_tools_follow_menu_permissions():
     assert tools.tools_for(_user(set())) == []
     # 같은 계산을 쓰는 두 메뉴 중 하나만 있어도 된다
     assert _data_tools(_user({"GROSS_PROFIT"})) == ["gross_profit_summary"]
-    assert _data_tools(_user({"CUSTOMER_LEDGER"})) == ["receivable_payable_summary"]
+    assert _data_tools(_user({"CUSTOMER_LEDGER"})) == ["receivable_payable_summary", "credit_status"]
     # 급여 · 인사 권한만 있으면 쓸 도구도 안내도 없다
     assert tools.tools_for(_user({"PAYROLL", "PAYROLL_MY", "USER_MANAGEMENT"})) == []
     # 모스코 MASTER 는 전부

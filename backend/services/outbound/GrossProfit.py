@@ -14,7 +14,7 @@
       가공비   = 빠진 원가 중 누적 가공비 몫 — 여러 번 가공했으면 모든 단계 (Iniop01t.feeamt)
       매입금액 / 가공 원재료비(material_amt) = 나머지 실제원가(원재료 원가). 원가구분이 가공이면 가공 원재료비,
       입고·기초면 매입금액 칸에 둔다. (가공 원재료비 = 가공에 투입된 원재료 원가 중 이번에 판 몫)
-      재고이전으로 생긴 재고는 원래 출처(originno/originline)의 구분을 따른다.
+      재고이동으로 생긴 재고는 원래 출처(originno/originline)의 구분을 따른다.
 
   원가기준 / 기준수량 / 매입단가 칸은 참고용 표시다 (입고 금액 계산과 같은 단가기준 규칙).
   매출비용(−) = 출고 기타비용 중 비용여부 '예'   → 출고 전표 안에서 중량 비율로 행별 배분
@@ -27,6 +27,7 @@ from decimal import Decimal
 
 import db as _shared_db
 import report_cache
+from services.masterdata import PriceUnit as price_unit_module
 
 _connect = _shared_db.connect
 
@@ -41,10 +42,11 @@ ZERO = Decimal("0")
 
 
 # ---------------------------------------------------------------------------
-# 단가기준 판별 (입고등록 _calculate_unit_amount 와 같은 규칙: 수량 → 길이 → 톤 → 그 외 중량)
+# 단가기준 판별: 단가단위의 '계산 기준'(PriceUnit, price_units CTE 의 basis). 계산 기준이 없는 옛 자료 · 코드표에 없는 값만
+# 아래 이름 규칙(PriceUnit.guess_basis 와 같은 규칙: 수량 → 길이 → 톤 → 그 외 중량)으로 판단한다.
 # ---------------------------------------------------------------------------
 def _kind_sql(token_sql: str) -> str:
-    """단가기준 판별(수량 → 길이 → 톤 → 그 외 중량, 입고등록과 같은 규칙)을 SQL 로. (psycopg2 dict 파라미터용으로 % 는 %% 로 적는다)"""
+    """이름 규칙 판별(수량 → 길이 → 톤 → 그 외 중량)을 SQL 로. (psycopg2 dict 파라미터용으로 % 는 %% 로 적는다)"""
     return f"""CASE
         WHEN {token_sql} LIKE '%%수량%%' OR {token_sql} LIKE '%%QTY%%' OR {token_sql} LIKE '%%COUNT%%'
              OR {token_sql} ~ '(^| )(EA|PCS)( |$)' THEN 'QTY'
@@ -96,18 +98,19 @@ def _build_query(filters: dict, cursor):
     SELECT l.receiptno, l.lineno, s.unitprice, s.length AS stock_length, s.originalqty AS stock_originalqty,
            COALESCE(os.stockkind, s.stockkind) AS origin_stockkind,
            {ledger_cols},
-           {_kind_sql("COALESCE(pu.token, UPPER(BTRIM(COALESCE(s.unit, l.unit, ''))))")} AS cost_unit,
+           COALESCE(CASE pu.basis WHEN 'WEIGHT' THEN 'KG' ELSE pu.basis END,
+                    {_kind_sql("COALESCE(pu.token, UPPER(BTRIM(COALESCE(s.unit, l.unit, ''))))")}) AS cost_unit,
            COALESCE(s.originno, l.stocksourceno) AS sn,
            COALESCE(s.originline, l.stocksourceline) AS sl
     FROM {lines} l
     LEFT JOIN CurrentStock01t s ON s.companyid = %(companyid)s AND s.sourcetype = l.stocksourcetype
                                 AND s.sourceno = l.stocksourceno AND s.sourceline = l.stocksourceline
 {ledger_joins}
-    -- 재고이전으로 생긴 재고면 원래 출처 재고의 구분(입고/기초/가공)을 따른다
+    -- 재고이동으로 생긴 재고면 원래 출처 재고의 구분(입고/기초/가공)을 따른다
     LEFT JOIN CurrentStock01t os ON s.originno IS NOT NULL AND os.companyid = s.companyid
                                 AND os.sourcetype = s.origintype AND os.sourceno = s.originno AND os.sourceline = s.originline
     LEFT JOIN LATERAL (
-        SELECT token FROM price_units
+        SELECT token, basis FROM price_units
         WHERE BTRIM(code) = BTRIM(COALESCE(s.unit, l.unit)) OR BTRIM(code_name) = BTRIM(COALESCE(s.unit, l.unit))
         ORDER BY (BTRIM(code) = BTRIM(COALESCE(s.unit, l.unit))) DESC
         LIMIT 1
@@ -190,7 +193,8 @@ ret_lines AS MATERIALIZED (
     WHERE {head_sql}
 ),
 price_units AS MATERIALIZED (
-    SELECT code, code_name, UPPER(BTRIM(code) || ' ' || COALESCE(BTRIM(code_name), '')) AS token
+    SELECT code, code_name, UPPER(BTRIM(code) || ' ' || COALESCE(BTRIM(code_name), '')) AS token,
+           {price_unit_module.label_sql("property1")} AS basis
     FROM CodeMaster01t WHERE companyid = %(companyid)s AND groupcode = 'PRICE_UNIT'
 ),
 {origin_sql},

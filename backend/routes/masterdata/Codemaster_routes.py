@@ -114,7 +114,7 @@ def _database_error(error: Exception) -> HTTPException:
     """DB 예외 상세는 숨기고 API 공통 500 오류로 변환합니다."""
     return HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        detail="공통코드 데이터베이스 처리 중 오류가 발생했습니다.",
+        detail="공통코드를 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.",
     )
 
 
@@ -122,7 +122,7 @@ def _require_fixed_group(groupcode: str) -> str:
     """허용된 고정 그룹인지 확인하고 화면 표시용 그룹명을 반환합니다."""
     groupname = code_master_module.GROUP_NAMES.get(groupcode.strip())
     if groupname is None:
-        raise HTTPException(status_code=404, detail="정의되지 않은 공통코드 그룹입니다.")
+        raise HTTPException(status_code=404, detail="없는 코드 그룹입니다. 화면을 새로고침해 주세요.")
     return groupname
 
 
@@ -186,7 +186,7 @@ def save_code_group(
             actor=user.get("email"),
         )
         if not saved:
-            raise HTTPException(status_code=404, detail="공통코드 그룹을 찾을 수 없습니다.")
+            raise HTTPException(status_code=404, detail="코드 그룹을 찾을 수 없습니다. 화면을 새로고침해 주세요.")
         groups = code_master_module.list_group_summaries(user["companyid"])
     except code_master_module.CodeMasterConflictError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error

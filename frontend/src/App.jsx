@@ -159,20 +159,20 @@ function App() {
           <Route path="/MonthClose" element={menuPage('MONTH_CLOSING', <MonthClose />)} />
           {/* 통제관리 = 통제 설정 (승인 · 내 요청은 결재함 · 내 결재현황의 통제 갈래) */}
           <Route path="/ControlManagement" element={<ControlManagementRoute />} />
-          {/* 결재 문서 메뉴 4개: 같은 화면을 메뉴별로 (권한은 전자결재 하나) */}
+          {/* 결재 문서 메뉴 4개: 같은 화면을 메뉴별로, 권한도 메뉴마다 (0028) */}
           <Route path="/EApproval" element={menuPage('EAPPROVAL', <EApproval box="write" />)} />
-          <Route path="/EApprovalDrafts" element={menuPage('EAPPROVAL', <EApproval box="drafts" />)} />
-          <Route path="/EApprovalMine" element={<RequireMenuAccess menuid="EAPPROVAL" control="mine"><EApproval box="mine" /></RequireMenuAccess>} />
-          <Route path="/EApprovalInbox" element={<RequireMenuAccess menuid="EAPPROVAL" control="inbox"><EApproval box="inbox" /></RequireMenuAccess>} />
-          {/* 결재·통제 설정 / 휴가설정: 같은 화면을 탭 묶음별로 (권한은 결재양식관리 하나) */}
-          <Route path="/EApprovalFormManage" element={menuPage('EAPPROVAL_FORM', <EApprovalFormManage />)} />
+          <Route path="/EApprovalDrafts" element={menuPage('EAPPROVAL_DRAFTS', <EApproval box="drafts" />)} />
+          <Route path="/EApprovalMine" element={<RequireMenuAccess menuid="EAPPROVAL_MINE" control="mine"><EApproval box="mine" /></RequireMenuAccess>} />
+          <Route path="/EApprovalInbox" element={<RequireMenuAccess menuid="EAPPROVAL_INBOX" control="inbox"><EApproval box="inbox" /></RequireMenuAccess>} />
+          {/* 결재·통제 설정 / 휴가설정: 같은 화면을 탭 묶음별로, 권한은 메뉴마다 (결재·통제 설정은 전자결재 · 승인 통제 둘 중 하나) */}
+          <Route path="/EApprovalFormManage" element={menuPage('EAPPROVAL_FORM_MANAGE', <EApprovalFormManage />)} />
           <Route path="/EApprovalForm" element={<RequireMenuAccess menuid="EAPPROVAL_FORM" anyOf={['CONTROL_MANAGEMENT']}><EApprovalForm screen="approval" /></RequireMenuAccess>} />
-          <Route path="/LeaveSetting" element={menuPage('EAPPROVAL_FORM', <EApprovalForm screen="leave" />)} />
-          <Route path="/LeaveStatus" element={menuPage('EAPPROVAL', <LeaveStatus />)} />
+          <Route path="/LeaveSetting" element={menuPage('EAPPROVAL_LEAVE_SETTING', <EApprovalForm screen="leave" />)} />
+          <Route path="/LeaveStatus" element={menuPage('EAPPROVAL_LEAVE', <LeaveStatus />)} />
           <Route path="/PayrollEntry" element={menuPage('PAYROLL', <PayrollEntry />)} />
-          <Route path="/PayrollLedger" element={menuPage('PAYROLL', <PayrollLedger />)} />
+          <Route path="/PayrollLedger" element={menuPage('PAYROLL_LEDGER', <PayrollLedger />)} />
           <Route path="/TaxInvoice" element={menuPage('TAX_INVOICE', <TaxInvoice />)} />
-          <Route path="/PayrollItems" element={menuPage('PAYROLL', <PayrollItems />)} />
+          <Route path="/PayrollItems" element={menuPage('PAYROLL_ITEMS', <PayrollItems />)} />
           <Route path="/MyPayroll" element={menuPage('PAYROLL_MY', <MyPayroll />)} />
           <Route path="/UserInfo" element={menuPage('USER_MANAGEMENT', <UserInfo />)} />
           <Route path="/Company" element={menuPage('COMPANY_REGISTRATION', <Company />)} />

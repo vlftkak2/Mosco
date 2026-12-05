@@ -1,4 +1,4 @@
-// 양식관리 (메뉴: 결재 › 결재 관리 › 양식관리, 권한은 결재·통제 설정의 양식·결재선(EAPPROVAL_FORM)과 같다)
+// 양식관리 (메뉴: 결재 › 결재 관리 › 양식관리, 권한: EAPPROVAL_FORM_MANAGE)
 // 배치 · 글자 · 입력칸: 급여등록과 같은 모양 — 왼쪽 양식 목록 / 오른쪽 선택한 양식, 아래 고정 줄에 삭제 · 저장
 //  양식 추가 · 추가 양식: 3칸 [목록 | 입력칸 · HTML 서식 탭 | 미리보기] — 고치면 미리보기가 바로 바뀐다. 기본 양식은 2칸 [목록 | 안내].
 //   항목: 양식 이름 + 항목 표(엑셀처럼 바로 입력: 항목명 · 종류 · 필수 · 보기 · 순서) + [+ 제목 · 내용 · 기간 …] 바로 넣기
@@ -351,7 +351,7 @@ export default function EApprovalFormManage() {
 
       {/* 가운데: 선택한 양식 (기본 양식 안내는 내용 크기만큼의 작은 카드) */}
       <section className={`${pc.detailCard} ${!editable && current ? ea.fmCompact : ''}`}>
-        {!adding && !current ? <div className={pc.placeholder}>{loading ? '불러오는 중…' : '왼쪽 목록에서 양식을 선택하세요.'}</div>
+        {!adding && !current ? <div className={pc.placeholder}>{loading ? '불러오는 중…' : '왼쪽 목록에서 양식을 선택해 주세요.'}</div>
           : !editable ? <>
             {/* 안내 카드: 기본 양식(보기만) · 추가 양식(저장된 모양, [수정]으로 편집) */}
             <div className={`${pc.personHead} ${ea.fmHead}`}>
@@ -372,10 +372,10 @@ export default function EApprovalFormManage() {
               {current.custom
                 ? <div className={ea.fmInfoActions}>
                   <button type="button" className={`${pc.btn} ${pc.btnGray}`} onClick={() => setDeleteOpen(true)} disabled={saving || !canDelete}
-                    title={current.doc_count ? '이 양식으로 작성한 문서가 있어 삭제할 수 없습니다. 결재·통제 설정에서 사용을 해제하세요.' : undefined}>삭제</button>
+                    title={current.doc_count ? '이 양식으로 작성한 문서가 있어 삭제할 수 없습니다. 결재·통제 설정에서 사용을 해제해 주세요.' : undefined}>삭제</button>
                   <button type="button" className={`${pc.btn} ${pc.btnRed}`} onClick={() => { setDraft(toDraft(current)); setMode('fields'); setPreviewValues({}); setDirty(false); setEditing(true); }}>수정</button>
                 </div>
-                : <p className={ea.fmInfoFoot}>다른 입력칸이 필요하면 왼쪽 위 [양식 추가]로 새 양식을 만드세요.</p>}
+                : <p className={ea.fmInfoFoot}>다른 입력칸이 필요하면 왼쪽 위 [양식 추가]로 새 양식을 만들어 주세요.</p>}
             </div>
           </> : <>
             <div className={`${pc.personHead} ${ea.fmHead}`}>
@@ -492,7 +492,7 @@ export default function EApprovalFormManage() {
               <div className={pc.saveActions}>
                 {(adding || dirty || editing) && <button type="button" className={`${pc.btn} ${pc.btnGray}`} onClick={cancel} disabled={saving}>취소</button>}
                 {!adding && <button type="button" className={`${pc.btn} ${pc.btnGray}`} onClick={() => setDeleteOpen(true)} disabled={saving || !canDelete}
-                  title={current?.doc_count ? '이 양식으로 작성한 문서가 있어 삭제할 수 없습니다. 결재·통제 설정에서 사용을 해제하세요.' : undefined}>삭제</button>}
+                  title={current?.doc_count ? '이 양식으로 작성한 문서가 있어 삭제할 수 없습니다. 결재·통제 설정에서 사용을 해제해 주세요.' : undefined}>삭제</button>}
                 <button type="button" className={`${pc.btn} ${pc.btnRed}`} onClick={save} disabled={saving || !canSave || (!dirty && !adding)}>{adding ? '추가' : '저장'}</button>
               </div>
             </div>

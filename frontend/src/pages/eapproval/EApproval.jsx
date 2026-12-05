@@ -184,7 +184,7 @@ function FormCards({ forms, categories, onPick }) {
   return <Paper className={`${ea.sheetPanel} ${ea.pickPanel}`} withBorder>
     <div className={ea.pickHead}>
       <h2>새 문서 작성</h2>
-      <p>작성할 결재 양식을 선택하세요.</p>
+      <p>작성할 결재 양식을 선택해 주세요.</p>
     </div>
     {groups.length > 1 && <div className={ea.pickFilters} role="tablist">
       {[{ name: '', count: forms.length }, ...groups.map((g) => ({ name: g.name, count: g.forms.length }))].map((f) => <button key={f.name || 'all'} type="button" role="tab"
@@ -285,7 +285,7 @@ function WriteTab({ setup, draft, onSaved, onBack }) {
     <ConfirmDeleteModal opened={deleteOpen} onClose={() => setDeleteOpen(false)} onConfirm={remove} loading={busy}
       title="임시저장 문서를 삭제할까요?" target={docno} message="작성한 내용이 모두 삭제되며" note="삭제한 문서는 복구할 수 없습니다." />
     <ConfirmDeleteModal opened={leaveAsk} onClose={() => setLeaveAsk(false)} onConfirm={() => { setLeaveAsk(false); setTouched(false); setFormcode(null); }}
-      showIcon={false} title="작성 중인 내용이 있습니다" target={form?.formname} message="양식 선택으로 돌아가면 입력한 내용이 사라집니다." note="내용을 유지하려면 먼저 임시저장하세요." confirmLabel="돌아가기" />
+      showIcon={false} title="작성 중인 내용이 있습니다" target={form?.formname} message="양식 선택으로 돌아가면 입력한 내용이 사라집니다." note="내용을 유지하려면 먼저 임시저장해 주세요." confirmLabel="돌아가기" />
   </div>;
 }
 
@@ -322,11 +322,11 @@ function DocDetail({ docno, setup, onChanged, onRewrite, onWithdrawn }) {
       await load();
       onChanged?.();
     } catch (error) {
-      notifications.show({ title: '처리하지 못했습니다', message: errorText(error), color: 'red', autoClose: 8000 });
+      notifications.show({ title: '결재 처리 실패', message: errorText(error), color: 'red', autoClose: 8000 });
     } finally { setBusy(false); }
   };
 
-  if (!docno) return <div className={own.empty}>목록에서 문서를 선택하세요.</div>;
+  if (!docno) return <div className={own.empty}>목록에서 문서를 선택해 주세요.</div>;
   const view = doc?.docno === docno ? doc : null;
   if (!view) return <div className={own.detail}><div className={own.loadingRow}><Loader size="xs" color="red" /></div></div>;
   // 결재가 끝난 문서: 마지막으로 처리한 단계 (승인 = 마지막 단계, 반려 = 반려한 단계)
@@ -356,9 +356,9 @@ function DocDetail({ docno, setup, onChanged, onRewrite, onWithdrawn }) {
       <b>{view.my_wait_step}차 결재 대기</b>
       <span>{(view.steps.find((x) => x.step === view.current_step) || {}).name || '앞 결재자'}님의 {view.current_step}차 결재가 완료되면 결재할 수 있습니다.</span>
     </div>}
-    {(view.can_approve || view.can_withdraw || (view.status === 'REJECTED' && view.writer === localStorage.getItem('user_email'))) && <div className={own.actions}>
+    {(view.can_approve || view.can_withdraw || (onRewrite && view.status === 'REJECTED' && view.writer === localStorage.getItem('user_email'))) && <div className={own.actions}>
       {view.can_approve && (rejecting ? <>
-        <Textarea className={own.reasonInput} placeholder="반려 사유를 입력하세요 (필수)" autosize minRows={2} maxLength={500} data-autofocus value={comment} onChange={(event) => setComment(event.currentTarget.value)} />
+        <Textarea className={own.reasonInput} placeholder="반려 사유를 입력해 주세요 (필수)" autosize minRows={2} maxLength={500} data-autofocus value={comment} onChange={(event) => setComment(event.currentTarget.value)} />
         <Group gap={6} justify="flex-end">
           <button type="button" className={`${own.btn} ${own.gray}`} disabled={busy} onClick={() => setRejecting(false)}>취소</button>
           <button type="button" className={`${own.btn} ${own.navy}`} disabled={busy || !comment.trim()} onClick={() => act('reject')}>반려</button>
@@ -371,7 +371,7 @@ function DocDetail({ docno, setup, onChanged, onRewrite, onWithdrawn }) {
         </Group>
       </>)}
       {view.can_withdraw && <Group gap={6} justify="flex-end"><button type="button" className={`${own.btn} ${own.gray}`} disabled={busy} onClick={() => act('withdraw')}>회수</button></Group>}
-      {view.status === 'REJECTED' && view.writer === localStorage.getItem('user_email') && <Group gap={6} justify="flex-end">
+      {onRewrite && view.status === 'REJECTED' && view.writer === localStorage.getItem('user_email') && <Group gap={6} justify="flex-end">
         <button type="button" className={`${own.btn} ${own.red}`} onClick={() => onRewrite?.(view)}>다시 작성</button>
       </Group>}
     </div>}
@@ -665,7 +665,16 @@ export default function EApproval({ box = 'write' }) {
   const navigate = useNavigate();
   const tab = EAPPROVAL_BOXES[box] ? box : 'write';
   const access = useContext(MenuAccessContext);
-  const hasDoc = (access.companyid === '001' && access.authority === 'MASTER') || (access.menuids || []).includes('EAPPROVAL');
+  // 메뉴권한은 화면마다 (0028): 새 문서 작성 · 임시저장함 · 내 결재현황 · 결재함. 다른 화면으로 넘어가는 흐름은 그 화면 권한이 있을 때만.
+  const master = access.companyid === '001' && access.authority === 'MASTER';
+  const can = {
+    write: master || (access.menuids || []).includes('EAPPROVAL'),
+    drafts: master || (access.menuids || []).includes('EAPPROVAL_DRAFTS'),
+    mine: master || (access.menuids || []).includes('EAPPROVAL_MINE'),
+    inbox: master || (access.menuids || []).includes('EAPPROVAL_INBOX'),
+  };
+  const hasDoc = can[tab];   // 이 화면에서 결재 문서를 다루는지 (결재함 · 내 결재현황은 권한이 없으면 통제 건만)
+  const canOpen = (key) => can[key] || (key === 'inbox' && access.control?.inbox) || (key === 'mine' && access.control?.mine);
   const withBox = tab === 'inbox' || tab === 'mine';   // 결재 문서 + 통제 한 목록
   // 다른 화면(알림 · 승인요청 안내)에서 골라 온 것: 문서 { doc } · 통제 요청 { request }
   const initialPick = location.state?.request?.requestno ? { kind: 'control', no: location.state.request.requestno, item: location.state.request }
@@ -690,8 +699,8 @@ export default function EApproval({ box = 'write' }) {
   usePageReactivated(() => { if (hasDoc) void loadSetup(); });
   useErpPageRibbon({ onSearch: () => { setReloadKey((v) => v + 1); if (hasDoc) void loadSetup(); } });
 
-  const goBox = (key, state) => navigate(EAPPROVAL_BOXES[key].path, state ? { state } : undefined);
-  const openWrite = (next) => goBox('write', { rewrite: next });
+  const goBox = (key, state) => { if (canOpen(key)) navigate(EAPPROVAL_BOXES[key].path, state ? { state } : undefined); };
+  const openWrite = can.write ? (next) => goBox('write', { rewrite: next }) : undefined;
   // 임시저장 문서는 임시저장함 안에서 연다
   const openDraft = async (docno) => {
     try {
@@ -730,7 +739,7 @@ export default function EApproval({ box = 'write' }) {
       {withBox
         ? (hasDoc && !setup ? <div className={own.empty}><Loader size="sm" color="red" /></div>
           : <BoxTab key={initialPick ? `${tab}:${location.key}` : tab} box={tab === 'inbox' ? 'todo' : 'mine'}   /* 알림 · 팝업에서 골라 오면 그 건을 선택한 채 다시 연다 */ setup={setup} hasDoc={hasDoc} reloadKey={reloadKey} onWithdrawn={onWithdrawn}
-            onRewrite={(doc) => openWrite({ formcode: doc.formcode, content: doc.content })} initial={initialPick} />)
+            onRewrite={openWrite && ((doc) => openWrite({ formcode: doc.formcode, content: doc.content }))} initial={initialPick} />)
         : !setup ? <div className={own.empty}><Loader size="sm" color="red" /></div> : <>
         {tab === 'write' && <WriteTab key={writeKey} setup={setup} draft={draft} onSaved={onSaved} />}
         {tab === 'drafts' && (editDraft

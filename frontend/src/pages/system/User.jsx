@@ -136,7 +136,7 @@ export default function User() {
   const readOnlyExisting = isSubmaster && !isNew && !canSubmasterEditSelected;
   const selectedAccount = users.find((item) => item.email === selectedEmail) || null;
   const canSubmasterDeleteSelected = isSubmaster
-    && selectedAccount?.authority === 'USER'
+    && ['USER', 'SUBMASTER'].includes(selectedAccount?.authority)
     && !isSelectedSelf;
 
   const loadCompanies = useCallback(async () => {
@@ -229,7 +229,7 @@ export default function User() {
       notifications.show({
         title: '계정 등록 불가',
         message: accountCompany?.company_status !== 'ACTIVE'
-          ? '이용 상태가 ACTIVE인 고객사에만 계정을 등록할 수 있습니다.'
+          ? '이용 중인 고객사에만 계정을 등록할 수 있습니다.'
           : '허용된 계정 수를 모두 사용 중입니다.',
         color: 'orange',
       });
@@ -354,8 +354,8 @@ export default function User() {
     if (!companyid || !selectedEmail || isNew) return;
     const target = users.find((item) => item.email === selectedEmail);
     if (!target) return;
-    if (isSubmaster && (target.authority !== 'USER' || selectedEmail.toLowerCase() === currentEmail)) {
-      notifications.show({ title: '삭제할 수 없습니다', message: '고객사 관리자는 본인 계정을 삭제할 수 없으며 일반 사용자 계정만 삭제할 수 있습니다.', color: 'red' });
+    if (isSubmaster && (!['USER', 'SUBMASTER'].includes(target.authority) || selectedEmail.toLowerCase() === currentEmail)) {
+      notifications.show({ title: '삭제할 수 없습니다', message: '본인 계정은 삭제할 수 없습니다.', color: 'red' });
       return;
     }
 
@@ -664,7 +664,7 @@ export default function User() {
                         style={{ flex: 1 }}
                         label={isNew ? '초기 비밀번호' : '새 비밀번호 / 관리자 재설정'}
                         withAsterisk={isNew}
-                        description={isNew ? '초기 비밀번호를 입력해 주세요.' : <>변경할 때만 입력 후 저장하세요.<br />비워두면 기존 비밀번호를 유지합니다.</>}
+                        description={isNew ? '초기 비밀번호를 입력해 주세요.' : <>변경할 때만 입력 후 저장해 주세요.<br />비워두면 기존 비밀번호를 유지합니다.</>}
                         value={draft.password}
                         onChange={(event) => updateDraft('password', event.currentTarget.value)}
                         autoComplete="new-password"

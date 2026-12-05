@@ -3,6 +3,7 @@ from psycopg2.extras import RealDictCursor, execute_values
 from pydantic import BaseModel, Field, field_validator
 
 from config import DB_CONFIG
+from security import COMPANY_ADMIN_MENUS
 
 
 conn_str = (
@@ -129,28 +130,34 @@ def get_user_menu_permissions(companyid: str, useremail: str, is_master: bool):
                ORDER BY m.sort_order, m.menuname, m.menuid""",
             (companyid, target["email"], companyid),
         )
-        return {"target": dict(target), "items": [dict(row) for row in cursor.fetchall()]}
+        items = [dict(row) for row in cursor.fetchall()]
+        if companyid != "001":
+            # 고객사의 관리 메뉴(계정관리 · 메뉴권한관리)는 권한으로 정해진다: 고객사 관리자는 항상 체크, 일반 사용자는 항상 해제.
+            #   화면에는 보이되 체크를 바꿀 수 없다 (locked). 저장 때는 무시한다.
+            is_admin = target["authority"] == "SUBMASTER"
+            for item in items:
+                if item["menuid"] in COMPANY_ADMIN_MENUS:
+                    item["granted"] = is_admin
+                    item["locked"] = True
+                    item["locked_reason"] = ("고객사 관리자는 항상 사용합니다." if is_admin
+                                             else "고객사 관리자로 바꾸면 자동으로 생깁니다.")
+        return {"target": dict(target), "items": items}
 
 
 def save_user_menu_permissions(data: UserMenuPermissionInput, manager_email: str, is_master: bool,
                                actor: dict | None = None):
     actor = actor or {}
     actor_is_platform_admin = actor.get("companyid") == "001" and str(actor.get("authority") or "").upper() == "MASTER"
-    # 권한 상승 방지 ① 자기 메뉴 권한: 고객사 관리자(SUBMASTER)는 바꿀 수 있다 (어차피 회사 안 누구에게나 줄 수 있는 권한이라
-    #   막으면 플랫폼 관리자만 부여하게 된다). 일반 사용자 · 모스코 직원은 스스로 바꾸지 못한다.
-    #   메뉴권한관리를 스스로 빼서 회사에 관리자가 없어지는 것은 아래 '잠김 방지'가 막는다.
-    is_self = (str(actor.get("companyid") or "") == data.companyid
-               and str(actor.get("email") or manager_email).strip().lower() == data.useremail.strip().lower())
-    company_admin = data.companyid != "001" and str(actor.get("authority") or "").upper() == "SUBMASTER"
-    if is_self and not company_admin:
-        raise PermissionError("자기 계정의 메뉴 권한은 직접 바꿀 수 없습니다. 다른 관리자에게 요청해 주세요.")
-    # 권한 상승 방지 ② 모스코(001) 직원의 권한(플랫폼 메뉴 포함)은 모스코 최종관리자만 바꾼다
+    # 고객사에서 이 화면을 쓰는 사람은 고객사 관리자(SUBMASTER)뿐이다 (메뉴권한관리는 관리자에게만 켜짐, security.company_menuids).
+    #   관리자는 자기 회사 계정(자기 포함)의 메뉴에 전권을 가진다. 회사 범위는 라우트에서 막는다.
+    # 모스코(001) 직원의 권한(플랫폼 메뉴 포함)은 모스코 최종관리자만 바꾼다
     if data.companyid == "001" and not actor_is_platform_admin:
-        raise PermissionError("모스코 직원의 메뉴 권한은 최종관리자(MASTER)만 바꿀 수 있습니다.")
+        raise PermissionError("모스코 직원의 메뉴 권한은 최종관리자만 바꿀 수 있습니다.")
     with _connect() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
         target = _get_target_user(cursor, data.companyid, data.useremail, is_master)
 
-        # 모스코(001) 직원에게만 모스코 전용(PLATFORM) 메뉴를 줄 수 있다
+        # 모스코(001) 직원에게만 모스코 전용(PLATFORM) 메뉴를 줄 수 있다.
+        # 고객사의 관리 메뉴(계정관리 · 메뉴권한관리)는 권한으로 정해지므로 여기서 주고받지 않는다 (저장된 값도 건드리지 않음).
         cursor.execute(
             """SELECT menuid
                FROM menucatalog01t
@@ -159,30 +166,18 @@ def save_user_menu_permissions(data: UserMenuPermissionInput, manager_email: str
             (data.companyid,),
         )
         assignable_menuids = {row["menuid"] for row in cursor.fetchall()}
+        if data.companyid != "001":
+            assignable_menuids -= COMPANY_ADMIN_MENUS
         requested_menuids = set(data.menuids)
+        if data.companyid != "001":
+            requested_menuids -= COMPANY_ADMIN_MENUS   # 화면에 잠겨 보이는 관리 메뉴는 권한으로 정해지므로 저장에서 뺀다
         invalid_menuids = sorted(requested_menuids - assignable_menuids)
         if invalid_menuids:
-            raise ValueError(f"부여할 수 없는 메뉴가 포함되어 있습니다: {', '.join(invalid_menuids)}")
-
-        # 권한 상승 방지 ③ 일반 사용자(메뉴권한관리를 받은 USER)는 '자기가 가진 메뉴'만 새로 줄 수 있다.
-        #   (계정을 새로 만들어 자기에게 없는 급여 · 세금계산서 같은 메뉴를 주고 그 계정으로 보는 우회를 막음)
-        #   대상자가 이미 가진 메뉴는 그대로 둘 수 있다 (새로 켜는 메뉴만 검사).
-        #   예외: 회사 관리자(MASTER · SUBMASTER), 모스코 최종관리자, 고객사를 지원하는 모스코 직원(다른 회사 대상).
-        actor_authority = str(actor.get("authority") or "").upper()
-        unrestricted = (actor_is_platform_admin or actor_authority in ("MASTER", "SUBMASTER")
-                        or (str(actor.get("companyid") or "") == "001" and data.companyid != "001"))
-        if not unrestricted:
-            cursor.execute(
-                """SELECT menuid FROM usermenupermission01t
-                   WHERE companyid = %s AND LOWER(useremail) = LOWER(%s) AND UPPER(COALESCE(useyn, 'N')) = 'Y'""",
-                (data.companyid, target["email"]),
-            )
-            already = {row["menuid"] for row in cursor.fetchall()}
-            own = set(actor.get("menuids") or ())
-            beyond = sorted((requested_menuids - already) - own)
-            if beyond:
-                raise PermissionError("본인에게 없는 메뉴는 줄 수 없습니다: " + ", ".join(beyond)
-                                      + ". 회사 관리자에게 요청해 주세요.")
+            # 화면에는 메뉴 ID 대신 메뉴 이름을 보여 준다
+            cursor.execute("SELECT menuname FROM menucatalog01t WHERE menuid = ANY(%s) ORDER BY sort_order, menuname",
+                           (invalid_menuids,))
+            names = [row["menuname"] for row in cursor.fetchall() if row["menuname"]]
+            raise ValueError(f"줄 수 없는 메뉴가 있습니다: {', '.join(names)}" if names else "줄 수 없는 메뉴가 있습니다. 화면을 새로고침해 주세요.")
 
         # 바뀐 메뉴만 수정일자 · 수정자를 남긴다: 해제는 '이번에 빠진 메뉴'만, 부여는 '새로 켜진 메뉴'만.
         cursor.execute(
@@ -190,13 +185,10 @@ def save_user_menu_permissions(data: UserMenuPermissionInput, manager_email: str
                SET useyn = 'N', updatedby = %s, updatedat = CURRENT_TIMESTAMP
                WHERE companyid = %s
                  AND LOWER(useremail) = LOWER(%s)
-                 AND menuid IN (
-                     SELECT menuid FROM menucatalog01t
-                     WHERE assignable = TRUE AND (access_scope = 'COMPANY' OR (access_scope = 'PLATFORM' AND companyid = '001'))
-                 )
+                 AND menuid = ANY(%s)
                  AND NOT (menuid = ANY(%s))
                  AND UPPER(COALESCE(useyn, 'N')) <> 'N'""",
-            (manager_email, data.companyid, target["email"], sorted(requested_menuids)),
+            (manager_email, data.companyid, target["email"], sorted(assignable_menuids), sorted(requested_menuids)),
         )
 
         rows = [
@@ -220,18 +212,6 @@ def save_user_menu_permissions(data: UserMenuPermissionInput, manager_email: str
                 rows,
                 template="(%s, %s, %s, 'Y', %s, NULL, NULL)",
             )
-
-        # 잠김 방지: 모스코가 아닌 회사는 메뉴권한관리 권한을 가진 활성 직원이 한 명은 남아야 한다
-        if data.companyid != "001":
-            cursor.execute(
-                """SELECT 1 FROM usermenupermission01t p
-                   JOIN user01t u ON u.companyid = p.companyid AND u.email = p.useremail AND UPPER(COALESCE(u.useyn, 'N')) = 'Y'
-                   WHERE p.companyid = %s AND p.menuid = 'USER_MENU_PERMISSION' AND UPPER(COALESCE(p.useyn, 'N')) = 'Y'
-                   LIMIT 1""",
-                (data.companyid,),
-            )
-            if cursor.fetchone() is None:
-                raise ValueError("메뉴권한관리 권한을 가진 직원이 한 명은 있어야 합니다. 다른 직원에게 먼저 부여해 주세요.")
 
         return {
             "companyid": data.companyid,

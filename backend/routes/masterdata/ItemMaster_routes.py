@@ -114,7 +114,7 @@ def save_items(
     except Exception as error:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="품목 저장 중 오류가 발생했습니다.",
+            detail="품목을 저장하지 못했습니다. 다시 시도해 주세요.",
         ) from error
 
 
@@ -137,7 +137,7 @@ def bulk_insert_items(
     except Exception as error:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="품목 일괄 등록 중 오류가 발생했습니다.",
+            detail="품목을 일괄 등록하지 못했습니다. 다시 시도해 주세요.",
         ) from error
 
 
@@ -155,5 +155,5 @@ def delete_items(
     except Exception as error:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="품목 삭제 중 오류가 발생했습니다.",
+            detail="품목을 삭제하지 못했습니다. 다시 시도해 주세요.",
         ) from error

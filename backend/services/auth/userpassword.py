@@ -57,7 +57,7 @@ def password_change(item: PasswordRequest, companyid: str, email: str):
             return {"success": False, "message": "현재 회사 정보와 이메일에 해당하는 계정을 찾을 수 없습니다."}
         if not user_module.verify_password(item.password, row[0]):
             login_limiter.add_failure(limit_key, PASSWORD_CHANGE_MAX_FAILURES)
-            return {"success": False, "message": "기존 비밀번호가 일치하지 않습니다."}
+            return {"success": False, "message": "현재 비밀번호가 일치하지 않습니다."}
         login_limiter.reset(limit_key)
 
         # 비밀번호는 새 계정과 같은 방식으로 해시해 저장합니다.
@@ -70,9 +70,9 @@ def password_change(item: PasswordRequest, companyid: str, email: str):
         conn.commit()
 
         if updated > 0:
-            return {"success": True, "message": "비밀번호가 성공적으로 변경되었습니다.", "session_id": session_id}
+            return {"success": True, "message": "비밀번호를 변경했습니다.", "session_id": session_id}
         else:
-            return {"success": False, "message": "업데이트 실패"} 
+            return {"success": False, "message": "비밀번호를 변경하지 못했습니다. 다시 시도해 주세요."} 
             
     finally:
         if conn:

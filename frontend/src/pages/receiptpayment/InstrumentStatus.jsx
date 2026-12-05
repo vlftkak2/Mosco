@@ -217,7 +217,7 @@ export default function InstrumentStatus() {
 
   const applyFilters = useCallback((next) => {
     if (next.maturity_from && next.maturity_to && next.maturity_from > next.maturity_to) {
-      notifications.show({ title: '조회 조건 확인', message: '만기 시작일은 종료일보다 뒤일 수 없습니다.', color: 'orange' });
+      notifications.show({ title: '조회 조건 확인', message: '만기 시작일은 종료일보다 늦을 수 없습니다.', color: 'orange' });
       return;
     }
     setFilterInputs(next); setFilters(next); setPage(1);
@@ -357,7 +357,7 @@ export default function InstrumentStatus() {
       ? `외 ${Number(summary.outgoing_count) - summary.outgoing_items.length}건은 목록에서 상태를 '전체'로 조회`
       : '배서 어음의 거래처는 받은 곳(지급처) · 발행 어음 보관이 먼저 나옵니다' },
     due30: { title: '30일 안에 만기 (진행 중)', rows: [
-      { op: '=', label: `만기 도래 ${Number(summary.due_30.count || 0)}건`, hint: overdueCount ? `만기 지났는데 처리 안 한 것 ${overdueCount}건 포함` : '', value: money(summary.due_30.amount), strong: true },
+      { op: '=', label: `만기 도래 ${Number(summary.due_30.count || 0)}건`, hint: overdueCount ? `만기 경과 미처리 ${overdueCount}건 포함` : '', value: money(summary.due_30.amount), strong: true },
       ...itemRows(summary.due_30.items, (item) => `${item.kind === 'PAYABLE' ? '채무' : '채권'} · 만기 ${mmdd(item.maturitydate)}`),
     ], note: moreNote(summary.due_30) || (summary.due_30.count ? '' : '30일 안에 만기가 오는 진행 중 어음이 없습니다') },
     dishonored: { title: '부도 내역', rows: [

@@ -120,7 +120,7 @@ export default function MyPayroll() {
             </section>
 
             <section className={pc.card}>
-              {!slip ? <div className={pc.placeholder}>달을 고르세요.</div> : <>
+              {!slip ? <div className={pc.placeholder}>달을 골라 주세요.</div> : <>
                 <div className={pc.cardHead}>
                   <h4>{ymLabel(slip.payym)} 급여명세서</h4>
                 </div>

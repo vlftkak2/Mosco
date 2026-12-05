@@ -263,7 +263,7 @@ export default function SharedStock() {
   const search = useCallback(() => {
     const source = tab === 'stock' ? inputs : trendInputs;
     if (source.date_from && source.date_to && source.date_from > source.date_to) {
-      notifications.show({ title: '조회조건 확인', message: '기간 시작일은 종료일보다 뒤일 수 없습니다.', color: 'orange' });
+      notifications.show({ title: '조회조건 확인', message: '기간 시작일은 종료일보다 늦을 수 없습니다.', color: 'orange' });
       return;
     }
     const trimmed = Object.fromEntries(Object.entries(source).map(([key, value]) => [key, String(value || '').trim()]));

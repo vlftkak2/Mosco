@@ -27,6 +27,7 @@ import { useUnsavedChanges } from '../../utils/dirtyRegistry';
 import { apiErrorMessage } from '../../utils/apiError';
 import { useRequestKey } from '../../utils/requestKey';
 import { fetchAllPages, loadMaster, peekMaster } from '../../utils/masterCache';
+import { baseQuantity, basisOfUnit, roundMoney } from '../../utils/priceBasis';
 
 const INBOUND_CODE_GROUPS = ['PRICE_UNIT', 'QTY', 'WAREHOUSE', 'MATERIAL', 'SURFACE', 'OTHER_COST'];
 // 지난번에 받은 코드 목록 (없으면 빈 목록) — 화면 첫 그림부터 단위·창고 선택지가 보이게
@@ -255,18 +256,11 @@ const amountOf = (row, priceUnits = []) => {
   if (!String(row.unitprice ?? '').trim()) return '';
   const price = Number(row.unitprice);
   if (!Number.isFinite(price)) return '';
-  const priceUnit = priceUnits.find((option) => option.code === row.unit);
-  const unitToken = `${row.unit || ''} ${priceUnit?.name || ''}`.trim().toLocaleUpperCase();
-  let basis;
-  if (unitToken.includes('수량') || /QTY|(^|[\s_-])(EA|PCS|COUNT)([\s_-]|$)/.test(unitToken)) {
-    basis = Number(cleanNumericInput(row.qty));
-  } else if (unitToken.includes('길이') || unitToken.includes('LENGTH') || /(^|[\s_-])(M|METER)([\s_-]|$)/.test(unitToken)) {
-    basis = Number(cleanNumericInput(row.length));
-  } else {
-    const weight = Number(cleanNumericInput(row.weight));
-    basis = /TON|톤/.test(unitToken) ? weight / 1000 : weight;
-  }
-  return Number.isFinite(basis) ? (basis * price).toFixed(2) : '';
+  // 계산 기준 = 단가단위의 '계산 기준' (utils/priceBasis, 서버 PriceUnit 과 같은 규칙)
+  const basis = baseQuantity(basisOfUnit(row.unit, priceUnits), {
+    weight: cleanNumericInput(row.weight), qty: cleanNumericInput(row.qty), length: cleanNumericInput(row.length),
+  });
+  return Number.isFinite(basis) ? roundMoney(basis * price).toFixed(2) : '';
 }
 const vatOf = (row, priceUnits = []) => {
   if (row.vat_manual) {
@@ -276,7 +270,7 @@ const vatOf = (row, priceUnits = []) => {
   const supplyValue = amountOf(row, priceUnits);
   if (supplyValue === '') return '';
   const supply = Number(supplyValue);
-  return Number.isFinite(supply) ? (Math.round((supply * 0.1 + Number.EPSILON) * 100) / 100).toFixed(2) : '';
+  return Number.isFinite(supply) ? roundMoney(supply * 0.1).toFixed(2) : '';
 };
 const totalAmountOf = (row, priceUnits = []) => {
   const supply = Number(amountOf(row, priceUnits));
@@ -1319,7 +1313,7 @@ const DetailCells = memo(function DetailCells({ row, index, selected, disabled, 
             ref={(element) => registerCellInput(row.id, key, element)}
             className={`${codeClasses.cellInput} ${NUMERIC_FIELDS.has(key) || key === 'unitamt' ? classes.numberInput : ''} ${key === 'productname' ? classes.fixedValueInput : ''} ${key === 'itemname' || key === 'warehousecodename' ? classes.autoFilledInput : ''} ${key === 'warehousecode' ? classes.itemCodePickerInput : ''}`}
             aria-label={label}
-            title={key === 'warehousecode' ? `${label} - 더블클릭하여 마스터에서 선택` : undefined}
+            title={key === 'warehousecode' ? `${label} - 더블클릭하여 목록에서 선택` : undefined}
             data-row-id={row.id}
             data-field={key}
             inputMode={NUMERIC_FIELDS.has(key) ? 'decimal' : undefined}
@@ -1488,7 +1482,7 @@ export default function InboundRegisterPage() {
   const [selectedReceiptno, setSelectedReceiptno] = useState('');
   const selectedReceiptnoRef = useRef('');
   useEffect(() => { selectedReceiptnoRef.current = selectedReceiptno; }, [selectedReceiptno]);
-  // 다른 탭에서 매출 · 가공 · 재고이전 · 반품 · 월마감을 한 뒤 돌아오면, 열려 있는 전표의 수불 확정 · 삭제 불가 배지만 다시 읽는다
+  // 다른 탭에서 매출 · 가공 · 재고이동 · 반품 · 월마감을 한 뒤 돌아오면, 열려 있는 전표의 수불 확정 · 삭제 불가 배지만 다시 읽는다
   // (입력 중인 내용 · 선택 · 스크롤은 그대로 둔다)
   // 열린 전표의 수불 확정 · 삭제 불가 배지만 다시 읽는다 ([조회] · 탭 복귀 때)
   const refreshLock = useCallback(() => {
@@ -1508,7 +1502,7 @@ export default function InboundRegisterPage() {
   }, []);
   usePageReactivated(refreshLock);
   const [subulyn, setSubulyn] = useState('N');
-  const [deleteLock, setDeleteLock] = useState('');   // 삭제를 막는 사유 (반품 · 매출/가공/재고이전 사용 · 월마감) — 삭제 창에 띄운다
+  const [deleteLock, setDeleteLock] = useState('');   // 삭제를 막는 사유 (반품 · 매출/가공/재고이동 사용 · 월마감) — 삭제 창에 띄운다
   const [deleteLockLabel, setDeleteLockLabel] = useState('');   // 같은 사유의 짧은 배지 문구
   const [deleteLockDocs, setDeleteLockDocs] = useState([]);   // 삭제를 막는 전표 [{ kind: '매출', nos: [...], count }] — 배지를 누르면 보여 준다
   const [editLock, setEditLock] = useState('');   // 담당자 칸을 잠그는 사유 (월마감 · 이 전표의 승인 대기 요청) — 서버가 담당자 수정도 막는 경우
@@ -1685,7 +1679,7 @@ export default function InboundRegisterPage() {
     [...items.filter((item) => item.use), ...items.filter((item) => !item.use)].forEach((item) => {
       const code = String(item.code || '').trim();
       const key = code.toLocaleUpperCase();
-      if (code && !uniqueOptions.has(key)) uniqueOptions.set(key, { code, name: item.name || code, use: Boolean(item.use) });
+      if (code && !uniqueOptions.has(key)) uniqueOptions.set(key, { code, name: item.name || code, use: Boolean(item.use), basis: item.properties?.[0] || '' });
     });
     return [...uniqueOptions.values()];
   }), []);
@@ -2049,7 +2043,7 @@ export default function InboundRegisterPage() {
 
   const openReceipt = useCallback(async (receiptno, allowDiscard = false) => {
     if (hasPendingChanges && !allowDiscard) {
-      notifications.show({ title: '저장되지 않은 변경사항', message: '현재 입고 내용을 먼저 저장해 주세요.', color: 'orange' });
+      notifications.show({ title: '저장되지 않은 변경 사항', message: '현재 입고 내용을 먼저 저장해 주세요.', color: 'orange' });
       return false;
     }
     openRequestRef.current.controller?.abort();
@@ -2121,7 +2115,7 @@ export default function InboundRegisterPage() {
 
   const createReceipt = useCallback(() => {
     if (hasPendingChanges) {
-      notifications.show({ title: '저장되지 않은 변경사항', message: '현재 입고 내용을 먼저 저장해 주세요.', color: 'orange' });
+      notifications.show({ title: '저장되지 않은 변경 사항', message: '현재 입고 내용을 먼저 저장해 주세요.', color: 'orange' });
       return false;
     }
     // Cancel a receipt still loading so its late response cannot overwrite the new draft.
@@ -2811,7 +2805,7 @@ export default function InboundRegisterPage() {
     setDocumentDirty(true);
     notifications.show({
       title: '상세 행 삭제 완료',
-      message: `선택한 ${deleteCount.toLocaleString()}개 행을 입력 목록에서 제거했습니다. 저장해야 반영됩니다.`,
+      message: `선택한 ${deleteCount.toLocaleString()}개 행을 입력 목록에서 제거했습니다. 저장하면 반영됩니다.`,
       color: 'teal',
     });
   }, [selectedIds, readOnly]);
@@ -2945,7 +2939,7 @@ export default function InboundRegisterPage() {
       }
     }
     if (selectedReceiptno) {
-      notifications.show({ title: '저장된 전표', message: '저장된 전표는 수정할 수 없습니다. 상단 헤더의 추가를 눌러 새 전표를 시작해 주세요.', color: 'orange' });
+      notifications.show({ title: '저장된 전표', message: '저장된 전표는 수정할 수 없습니다. 위쪽 [추가]를 눌러 새 전표를 시작해 주세요.', color: 'orange' });
       return false;
     }
     const sourceHeader = header;
@@ -3113,7 +3107,7 @@ export default function InboundRegisterPage() {
   const runSearch = useCallback(() => {
     const nextFilters = Object.fromEntries(Object.entries(filterInputs).map(([key, value]) => [key, String(value || '').trim()]));
     if (nextFilters.date_from && nextFilters.date_to && nextFilters.date_from > nextFilters.date_to) {
-      notifications.show({ title: '날짜 범위 확인', message: '시작일이 종료일보다 뒤에 올 수 없습니다.', color: 'orange' });
+      notifications.show({ title: '날짜 범위 확인', message: '시작일은 종료일보다 늦을 수 없습니다.', color: 'orange' });
       return;
     }
     setFilters(nextFilters);
@@ -3192,7 +3186,7 @@ export default function InboundRegisterPage() {
       return;
     }
     if (hasPendingChanges) {
-      notifications.show({ title: '저장되지 않은 변경사항', message: '삭제 전에 현재 변경사항을 먼저 정리해 주세요.', color: 'orange' });
+      notifications.show({ title: '저장되지 않은 변경 사항', message: '삭제하기 전에 변경 내용을 저장하거나 취소해 주세요.', color: 'orange' });
       return;
     }
     // 삭제 불가 전표: 확인 대신 바로 사유와 막는 전표를 보여 준다 (서버도 같은 조건으로 막는다)
@@ -3268,7 +3262,7 @@ export default function InboundRegisterPage() {
   );
   const renderHeader = useCallback((column) => (
     <Table.Th key={column.key} className={[codeClasses.resizableHeader, column.className].filter(Boolean).join(' ')} style={{ width: columnWidths[column.key] ?? column.width }}>
-      <span style={{ whiteSpace: 'nowrap' }}>{column.label}</span><span className={codeClasses.columnResizeHandle} onPointerDown={(event) => resizeColumn(event, column.key, column.width, column.minWidth, tableWidth)} role="separator" aria-label={`${column.key} 열 너비 조절`} />
+      <span style={{ whiteSpace: 'nowrap' }}>{column.label}</span><span className={codeClasses.columnResizeHandle} onPointerDown={(event) => resizeColumn(event, column.key, column.width, column.minWidth, tableWidth)} role="separator" aria-label={`${column.label} 열 너비 조절`} />
     </Table.Th>
   ), [columnWidths, resizeColumn, tableWidth]);
   const detailHeaderRow = useMemo(() => <Table.Tr>{headerColumns.map(renderHeader)}</Table.Tr>, [headerColumns, renderHeader]);
@@ -3359,7 +3353,7 @@ export default function InboundRegisterPage() {
   const expenseHeader = useMemo(() => {
     const th = (key, width, label, align) => (
       <Table.Th className={codeClasses.resizableHeader} style={{ width: expenseWidths[key] ?? width }} ta={align}>
-        {label}<span className={codeClasses.columnResizeHandle} onPointerDown={(event) => resizeExpenseColumn(event, key, width)} role="separator" aria-label={`${key} 열 너비 조절`} />
+        {label}<span className={codeClasses.columnResizeHandle} onPointerDown={(event) => resizeExpenseColumn(event, key, width)} role="separator" aria-label={`${label} 열 너비 조절`} />
       </Table.Th>
     );
     const required = <span className={codeClasses.required}> *</span>;
@@ -3593,7 +3587,7 @@ export default function InboundRegisterPage() {
                 <Box className={classes.emptyDetailMessage}>매입 상세가 없습니다.</Box>
               ) : (
                 <Box className={`${classes.emptyDetailMessage} ${classes.emptyPasteTarget}`} tabIndex={0} role="textbox" aria-label="매입 상세 붙여넣기" onPaste={handleEmptyDetailPaste}>
-                  상단 헤더의 추가를 눌러 품목을 등록하거나, 여기를 클릭하고 엑셀 범위를 붙여넣으세요 (Ctrl+V · 제품번호 칸부터).
+                  위쪽 [추가]를 눌러 품목을 등록하거나, 여기를 클릭하고 엑셀 범위를 붙여넣어 주세요 (Ctrl+V · 제품번호 칸부터).
                 </Box>
               )
             )}

@@ -109,7 +109,7 @@ function CoilRun({ run, index, count, rawWidth, colorOf, hatchId }) {
     <div className={classes.cvRunHead}><b>{run.label || (count > 1 ? `${index + 1}차 가공` : '가공')}</b>
       <span>투입 {fmt(run.weight)}kg · {knives}칼</span></div>
     <svg className={classes.isoSvg} viewBox={`0 0 ${W} ${H}`} role="img"
-      aria-label={`원코일 ${fmt(total)}mm 를 칼 ${knives}개로 슬리팅: ${run.pieces.map((piece) => `${piece.width}mm ${piece.cuts}롤`).join(', ')}${run.remain > 0.001 ? `, 로스 ${fmt(run.remain)}mm` : ''}`}>
+      aria-label={`원코일 ${fmt(total)}mm를 칼 ${knives}개로 슬리팅: ${run.pieces.map((piece) => `${piece.width}mm ${piece.cuts}롤`).join(', ')}${run.remain > 0.001 ? `, 로스 ${fmt(run.remain)}mm` : ''}`}>
       <defs>
         <pattern id={hatchId} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#e8ecf0" /><rect width="2" height="6" fill="#cfd6dc" /></pattern>
         {shapes.filter((s) => !s.roll.loss).map((s) => <linearGradient key={s.i} id={`${hatchId}-g${s.i}`} x1="0" y1="0" x2="0" y2="1">
@@ -284,7 +284,7 @@ export function CoilShearIso({ plan }) {
   });
   return <div className={classes.isoWrap}>
     <svg className={classes.isoSvg} viewBox={`0 0 ${W} ${H}`} role="img"
-      aria-label={`코일 ${fmt(plan.total_m)}m 를 풀어 길이로 절단: ${pieces.map((piece) => `${fmt(piece.width)}×${fmt(piece.length)} ${fmt(piece.produced_qty, 0)}매`).join(', ')}`}>
+      aria-label={`코일 ${fmt(plan.total_m)}m를 풀어 길이로 절단: ${pieces.map((piece) => `${fmt(piece.width)}×${fmt(piece.length)} ${fmt(piece.produced_qty, 0)}매`).join(', ')}`}>
       <defs>
         <linearGradient id={`${gid}-body`} x1="0" y1="0" x2="1" y2="0">
           <stop offset="0" stopColor="#8a97a8" /><stop offset="0.3" stopColor="#dfe5ec" /><stop offset="0.5" stopColor="#ffffff" /><stop offset="0.8" stopColor="#b5c0cc" /><stop offset="1" stopColor="#8a97a8" />

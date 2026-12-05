@@ -72,7 +72,7 @@ def save_stand_items(
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except Exception as error:
-        raise HTTPException(status_code=500, detail="기초재고 저장 중 오류가 발생했습니다.") from error
+        raise HTTPException(status_code=500, detail="기초재고를 저장하지 못했습니다. 다시 시도해 주세요.") from error
 
 
 @router.put("/items/prices")
@@ -90,7 +90,7 @@ def update_stand_prices(
         raise HTTPException(status_code=409, detail=str(error)) from error
     except Exception as error:
         logger.exception("Failed to update opening stock price fields (companyid=%s)", user.get("companyid"))
-        raise HTTPException(status_code=500, detail="기초재고 단가정보 수정 중 오류가 발생했습니다.") from error
+        raise HTTPException(status_code=500, detail="기초재고 단가를 수정하지 못했습니다. 다시 시도해 주세요.") from error
 
 
 @router.delete("/items")
@@ -109,4 +109,4 @@ def delete_stand_items(
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except Exception as error:
-        raise HTTPException(status_code=500, detail="기초재고 삭제 중 오류가 발생했습니다.") from error
+        raise HTTPException(status_code=500, detail="기초재고를 삭제하지 못했습니다. 다시 시도해 주세요.") from error

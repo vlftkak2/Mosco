@@ -31,8 +31,11 @@ from psycopg2.extras import Json
 import db as _db
 
 KST = ZoneInfo("Asia/Seoul")
-MENU_PAYROLL = "PAYROLL"
-MENU_MY = "PAYROLL_MY"
+# 메뉴별 권한 = 화면 하나에 하나 (0028)
+MENU_PAYROLL = "PAYROLL"        # 급여등록 (생성 · 계산 · 저장 · 삭제 · 마감)
+MENU_LEDGER = "PAYROLL_LEDGER"  # 급여대장 (조회)
+MENU_ITEMS = "PAYROLL_ITEMS"    # 급여설정 (지급 · 공제 항목)
+MENU_MY = "PAYROLL_MY"          # 내 급여현황
 
 PAY_FIELDS = ("pay_base", "pay_position", "pay_duty", "pay_overtime", "pay_bonus", "pay_leave", "pay_etc",
               "pay_meal", "pay_car", "pay_childcare", "pay_research")
@@ -76,8 +79,13 @@ def _has(user: dict, menuid: str) -> bool:
     return (user.get("companyid") == "001" and user.get("authority") == "MASTER") or menuid in (user.get("menuids") or ())
 
 
-def _require(user: dict, menuid: str = MENU_PAYROLL, what: str = "급여관리"):
+def _require(user: dict, menuid: str = MENU_PAYROLL, what: str = "급여등록"):
     if not _has(user, menuid):
+        raise PermissionError(f"{what} 권한이 없습니다.")
+
+
+def _require_any(user: dict, menuids: tuple, what: str):
+    if not any(_has(user, menuid) for menuid in menuids):
         raise PermissionError(f"{what} 권한이 없습니다.")
 
 
@@ -245,7 +253,7 @@ def _clean(data: dict, defs: list | None = None) -> dict:
     if not 0 <= out["child_cnt"] <= out["family_cnt"] - 1:
         raise ValueError("자녀 수는 공제대상가족 수(본인 포함)보다 1명 이상 적어야 합니다.")
     if out["tax_rate"] not in (80, 100, 120):
-        raise ValueError("원천징수 비율은 80 · 100 · 120% 중에서 고릅니다.")
+        raise ValueError("원천징수 비율은 80 · 100 · 120% 중에서 골라 주세요.")
     out["base_monthly"] = out["pay_base"]   # 보수월액 칸은 기록용: 항상 기본급과 같다
     given = data.get("pay_extra") if isinstance(data.get("pay_extra"), dict) else {}
     extra = {}
@@ -308,7 +316,7 @@ def _active_users(cursor, companyid: str, payym: str) -> list:
 
 def list_slips(user: dict, payym: str) -> dict:
     """급여입력 · 급여대장: 그달 급여 목록 + 아직 급여가 없는 재직자(추가 후보)."""
-    _require(user)
+    _require_any(user, (MENU_PAYROLL, MENU_LEDGER), "급여등록")   # 급여대장도 명세를 연다
     companyid, payym = user["companyid"], _check_ym(payym)
     with _db.connect() as connection, connection.cursor() as cursor:
         cursor.execute(
@@ -375,7 +383,7 @@ def _used_extra_keys(cursor, companyid: str) -> set:
 
 def get_items(user: dict) -> dict:
     """지급항목 설정 화면: 회사 지급항목 + used(금액이 있는 급여가 있는지 — 삭제해도 지난 급여에 남는다는 안내용)."""
-    _require(user)
+    _require(user, MENU_ITEMS, "급여설정")
     companyid = user["companyid"]
     with _db.connect() as connection, connection.cursor() as cursor:
         defs = _item_defs(cursor, companyid)
@@ -393,7 +401,7 @@ def save_items(user: dict, items: list) -> dict:
     """지급항목 설정 저장. items = 쓰는 항목 (화면 순서) [{key?, label, limit, fixed}] — key 가 없으면 새 추가 항목.
     목록에 없는 항목은 삭제: 기본 항목 · 금액이 남은 추가 항목은 useyn = 'N'(지난 급여에 그대로 보임),
     한 번도 쓰지 않은 추가 항목은 행을 지운다. 기본 항목은 이름 · 과세 구분을 바꿀 수 없다 (법정 비과세는 코드 기준)."""
-    _require(user)
+    _require(user, MENU_ITEMS, "급여설정")
     companyid = user["companyid"]
     if not isinstance(items, list):
         raise ValueError("지급항목 형식이 올바르지 않습니다.")
@@ -446,7 +454,7 @@ def save_items(user: dict, items: list) -> dict:
         used = _used_extra_keys(cursor, companyid)
         for key, d in defs.items():
             if key not in listed and d["label"] in names and (d["builtin"] or key in used):
-                raise ValueError(f"'{d['label']}'은(는) 삭제한 항목 이름입니다. 삭제한 항목에서 [다시 사용]을 누르거나 다른 이름을 쓰세요.")
+                raise ValueError(f"'{d['label']}'은(는) 삭제한 항목 이름입니다. 삭제한 항목에서 [다시 사용]을 누르거나 다른 이름을 입력해 주세요.")
 
         def upsert(key, name, limit, fixed, sort, use):
             cursor.execute(
@@ -479,11 +487,11 @@ def save_items(user: dict, items: list) -> dict:
 
 def period_ledger(user: dict, from_ym: str, to_ym: str) -> dict:
     """기간 급여대장: 시작월 ~ 끝월의 년-월별 급여 줄. 귀속월 범위로 조회해 PK 인덱스를 탄다."""
-    _require(user)
+    _require(user, MENU_LEDGER, "급여대장")
     companyid = user["companyid"]
     from_ym, to_ym = _check_ym(from_ym), _check_ym(to_ym)
     if from_ym > to_ym:
-        raise ValueError("시작월이 끝월보다 늦습니다.")
+        raise ValueError("시작월은 종료월보다 늦을 수 없습니다.")
     span = (int(to_ym[:4]) - int(from_ym[:4])) * 12 + int(to_ym[5:]) - int(from_ym[5:]) + 1
     if span > 36:
         raise ValueError("한 번에 36개월까지 조회할 수 있습니다.")
@@ -526,7 +534,7 @@ def generate(user: dict, payym: str, paydate: date) -> dict:
     companyid, payym = user["companyid"], _check_ym(payym)
     with _db.connect() as connection, connection.cursor() as cursor:
         if _is_closed(cursor, companyid, payym):
-            raise ValueError(f"{payym} 급여는 마감되었습니다. 마감취소 후 불러오세요.")
+            raise ValueError(f"{payym} 급여는 마감되었습니다. 마감을 취소한 뒤 불러와 주세요.")
         cursor.execute("SELECT useremail FROM pay_slip01t WHERE companyid = %s AND payym = %s", (companyid, payym))
         have = {r[0] for r in cursor.fetchall()}
         targets = [u for u in _active_users(cursor, companyid, payym) if u["email"] not in have]

@@ -133,8 +133,8 @@ export default function Workplace() {
   // 칸별 오류 (입력을 끝낸 칸이나 저장을 누른 뒤에만 보여 준다)
   const errors = {
     ceoname: !form.ceoname.trim() && '대표자명을 입력해 주세요.',
-    businessno: !digits(form.businessno) ? '사업자등록번호를 입력해 주세요.' : !validBusinessNo(form.businessno) && '사업자등록번호가 올바르지 않습니다. 번호를 다시 확인해주세요.',
-    corporationno: isCorp && (!digits(form.corporationno) ? '법인등록번호를 입력해 주세요.' : !validCorporationNo(form.corporationno) && '법인등록번호가 올바르지 않습니다. 번호를 다시 확인해주세요.'),
+    businessno: !digits(form.businessno) ? '사업자등록번호를 입력해 주세요.' : !validBusinessNo(form.businessno) && '사업자등록번호가 올바르지 않습니다. 번호를 다시 확인해 주세요.',
+    corporationno: isCorp && (!digits(form.corporationno) ? '법인등록번호를 입력해 주세요.' : !validCorporationNo(form.corporationno) && '법인등록번호가 올바르지 않습니다. 번호를 다시 확인해 주세요.'),
     ledgerstartdate: !form.ledgerstartdate && '시스템 시작일을 선택해 주세요.',
   };
   const shown = (key) => (touched[key] || touched.__all ? errors[key] || null : null);

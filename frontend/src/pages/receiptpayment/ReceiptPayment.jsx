@@ -671,7 +671,8 @@ const HELD_COLUMNS = [
 ];
 const CUSTOMER_PICKER_COLUMNS = [
   { key: 'customercode', label: '거래처코드', width: 130 },
-  { key: 'customername', label: '거래처명', width: 260 },
+  { key: 'customername', label: '거래처명', width: 260,
+    render: (row) => (String(row.useyn || '').trim().toUpperCase() === 'Y' ? row.customername : `${row.customername || ''} (사용중지)`) },
   { key: 'ceoname', label: '대표자', width: 140 },
   { key: 'businessno', label: '사업자번호', width: 150 },
 ];
@@ -790,7 +791,7 @@ const ReceiptCustomerPickerModal = memo(function ReceiptCustomerPickerModal({ op
     try {
       const { data } = await axios.get('/api/list', {
         ...authConfig(),
-        params: { search_keyword: nextSearch || undefined, status: 'Y', page: nextPage, page_size: 20, include_total: true },
+        params: { search_keyword: nextSearch || undefined, page: nextPage, page_size: 20, include_total: true },   // 사용중지 거래처도 (남은 미수 · 미지급 정리)
       });
       if (request !== requestRef.current) return;
       setCustomers(data.data || []); setTotal(data.total || 0); setPage(nextPage); setSearch(nextSearch);
@@ -812,7 +813,7 @@ const ReceiptCustomerPickerModal = memo(function ReceiptCustomerPickerModal({ op
   const invalidatePending = () => { requestRef.current += 1; onClose(); };
 
   return <SelectPickerModal opened={opened} onClose={invalidatePending} size="lg"
-    title="거래처 선택" description="수금·지급 전표에 넣을 거래처를 고릅니다." icon={<IconBuildingStore size={21} stroke={1.8} />}
+    title="거래처 선택" description="수금·지급 전표에 넣을 거래처를 고릅니다. 사용중지 거래처도 고를 수 있습니다." icon={<IconBuildingStore size={21} stroke={1.8} />}
     searchValue={searchInput} onSearchChange={setSearchInput} onSearch={runSearch} searchPlaceholder="거래처코드 또는 거래처명 검색"
     listTitle="거래처" columns={CUSTOMER_PICKER_COLUMNS} rows={customers} rowKey={(customer) => customer.customercode} onSelect={select}
     loading={loading} total={total} page={page} pageCount={Math.max(1, Math.ceil(total / 20))} onPageChange={(nextPage) => void load(nextPage, search)}
@@ -853,7 +854,11 @@ export default function ReceiptPayment() {
   const [filters, setFilters] = useState(makeFilters);
   const [documents, setDocuments] = useState([]);
   const [header, setHeader] = useState(emptyHeader);
-  const [customers, setCustomers] = useState(() => peekMaster('customers:active') || []);
+  const [activeCustomers, setActiveCustomers] = useState(() => peekMaster('customers:active') || []);
+  // 사용중지 거래처도 수금 · 지급은 된다 (남은 미수 · 미지급 정리) → 목록 뒤에 '(사용중지)'로 붙인다
+  const [inactiveCustomers, setInactiveCustomers] = useState(() => peekMaster('customers:inactive') || []);
+  const customers = useMemo(() => [...activeCustomers, ...inactiveCustomers.map((customer) => ({ ...customer, inactive: true }))],
+    [activeCustomers, inactiveCustomers]);
   const [bankOptions, setBankOptions] = useState(() => peekMaster('receipt-payment:bank-options') || []);
   const [items, setItems] = useState([]);
   const [customerPickerOpen, setCustomerPickerOpen] = useState(false);
@@ -971,7 +976,7 @@ export default function ReceiptPayment() {
   }, []);
 
   const baseCustomerOptions = useMemo(() => customers
-    .map((customer) => ({ value: customer.customercode, label: customer.customername }))
+    .map((customer) => ({ value: customer.customercode, label: customer.inactive && customer.customername ? `${customer.customername} (사용중지)` : customer.customername }))
     .filter((option) => option.value && option.label), [customers]);
   // Keep the same array unless the current customer is missing: a new array makes the Select redraw every option (hundreds of customers).
   const customerOptions = useMemo(() => (
@@ -988,9 +993,15 @@ export default function ReceiptPayment() {
         ...authConfig(), params: { status: 'Y', page: pageNumber, page_size: 200, include_total: true },
       });
       return { items: data.data || [], total: data.total || 0 };
-    }, 200)).then((list) => { if (!cancelled) setCustomers(list); }).catch((error) => {
+    }, 200)).then((list) => { if (!cancelled) setActiveCustomers(list); }).catch((error) => {
       if (!cancelled) notifications.show({ title: '거래처 조회 실패', message: errorText(error), color: 'red' });
     });
+    void loadMaster('customers:inactive', () => fetchAllPages(async (pageNumber) => {
+      const { data } = await axios.get('/api/list', {
+        ...authConfig(), params: { status: 'N', page: pageNumber, page_size: 200, include_total: true },
+      });
+      return { items: data.data || [], total: data.total || 0 };
+    }, 200)).then((list) => { if (!cancelled) setInactiveCustomers(list); }).catch(() => { /* 사용 중 목록만으로도 저장 가능 */ });
     return () => { cancelled = true; };
   }, [pageActivation]);
 
@@ -1225,7 +1236,7 @@ export default function ReceiptPayment() {
   const openProcess = useCallback((action) => {
     const rows = selectedItems.filter((row) => canProcess(row, header.transactiontype, action));
     if (!rows.length || rows.length !== selectedItems.length) {
-      notifications.show({ title: `${PROCESS_ACTION_INFO[action].label}할 수 없습니다`, message: `선택한 행 중 ${PROCESS_ACTION_INFO[action].label}할 수 없는 행이 있습니다. 상태를 확인해 주세요.`, color: 'orange' });
+      notifications.show({ title: `${PROCESS_ACTION_INFO[action].label} 처리 불가`, message: `선택한 행 중 ${PROCESS_ACTION_INFO[action].label} 처리할 수 없는 행이 있습니다. 상태를 확인해 주세요.`, color: 'orange' });
       return;
     }
     setProcessRequest({ action, receiptno: header.receiptno, rows });
@@ -1445,7 +1456,7 @@ export default function ReceiptPayment() {
     });
     applyDetailRows(next, changedIds, identityIds);
     setSelectedRows([]);
-    if (invalidAmounts) notifications.show({ title: '숫자 입력 확인', message: '금액 칸에 숫자가 아니거나 소수점 셋째 자리 이상인 값은 붙여넣지 않았습니다.', color: 'red' });
+    if (invalidAmounts) notifications.show({ title: '숫자 입력 확인', message: '금액 칸에는 숫자가 아니거나 소수점 아래가 세 자리 이상인 값은 붙여넣지 않았습니다.', color: 'red' });
     if (unresolved.length) notifications.show({
       title: '값 확인 필요', color: 'orange', autoClose: 8000,
       message: `${unresolved.slice(0, 5).join(' · ')}${unresolved.length > 5 ? ` 외 ${unresolved.length - 5}건` : ''}. 목록에 있는 종류·상태와 올바른 날짜(YYYY-MM-DD)만 들어가 해당 칸은 비워 두었습니다.`,
@@ -1665,7 +1676,7 @@ export default function ReceiptPayment() {
       const usable = instrumentSource.filter((row) => !row.source_receiptno);
       const skipped = instrumentSource.length - usable.length;
       if (!cashHasInput && !usable.length) {
-        notifications.show({ title: '복사할 내용 없음', message: skipped ? '지급어음 선택으로 넣은 증권은 다시 쓸 수 없어 복사할 내용이 없습니다.' : '복사할 금액이 없는 전표입니다.', color: 'orange' });
+        notifications.show({ title: '복사할 내용 없음', message: skipped ? '보유증권 불러오기로 넣은 증권은 다시 쓸 수 없어 복사할 내용이 없습니다.' : '복사할 금액이 없는 전표입니다.', color: 'orange' });
         return;
       }
       selectedReceiptRef.current = '';
@@ -1686,7 +1697,7 @@ export default function ReceiptPayment() {
       setDrafting(true);
       notifications.show({
         title: '전표 복사 완료',
-        message: `${sourceNo} 전표를 새 ${typeName(header.transactiontype)} 전표로 복사했습니다 (수금/지급일 오늘).${skipped ? ` 지급어음 선택 증권 ${skipped}장은 다시 쓸 수 없어 뺐습니다.` : ''} 확인 후 저장해 주세요.`,
+        message: `${sourceNo} 전표를 새 ${typeName(header.transactiontype)} 전표로 복사했습니다 (일자: 오늘).${skipped ? ` 다시 쓸 수 없는 증권 ${skipped}장은 뺐습니다.` : ''}`,
         color: 'teal',
       });
       return;
@@ -2023,7 +2034,7 @@ export default function ReceiptPayment() {
                 return <Box className={`${codeClasses.tableWrap} ${classes.detailTableWrap}`}>
                   <CashEntryTable form={cashForm} readOnly={readOnlyDocument} showRow={showCashRow} disabled={saving || cashLocked} onChange={updateCashForm} />
                   {!showCashRow && <Box className={classes.emptyDetailMessage}>{detailLoading ? <Loader size="sm" color="red" />
-                    : isSavedDocument ? '기본 입력이 없는 전표입니다.' : '상단의 추가를 눌러 수금/지급 전표를 등록하세요.'}</Box>}
+                    : isSavedDocument ? '기본 입력이 없는 전표입니다.' : '상단의 추가를 눌러 수금/지급 전표를 등록해 주세요.'}</Box>}
                 </Box>;
               })()}
             </Box> : <>
@@ -2080,7 +2091,7 @@ export default function ReceiptPayment() {
                   />)}</Table.Tbody>
                 </Table>
                 {!items.length && <Box className={classes.emptyDetailMessage}>{detailLoading ? <Loader size="sm" color="red" />
-                  : isSavedDocument ? '어음/수표가 없는 전표입니다.' : '상단의 추가를 눌러 수금/지급 전표를 등록하세요.'}</Box>}
+                  : isSavedDocument ? '어음/수표가 없는 전표입니다.' : '상단의 추가를 눌러 수금/지급 전표를 등록해 주세요.'}</Box>}
               </Box>
             </>}
             <Group className={`${sharedClasses.footer} ${codeClasses.tableFooter} ${classes.detailFooter}`} justify="flex-end" wrap="wrap">

@@ -1,4 +1,4 @@
-// 결재·통제 설정 · 휴가설정 (메뉴권한: EAPPROVAL_FORM) — 양식 사용 여부 · 양식별 기본 결재선(고정) · 휴가 시간 · 직원별 연차 발생 일수
+// 결재·통제 설정 · 휴가설정 (메뉴권한: 결재·통제 설정 = EAPPROVAL_FORM · CONTROL_MANAGEMENT, 휴가설정 = EAPPROVAL_LEAVE_SETTING) — 양식 사용 여부 · 양식별 기본 결재선(고정) · 휴가 시간 · 직원별 연차 발생 일수
 // 결재·통제 설정의 [결재 · 통제] 탭 = 위 승인 통제(메뉴권한 '승인 통제' · 통제 대상 · 금액 조건 · 여신 · 대상별 결재선) · 아래 전자결재 양식 — 전자결재 결재선과
 // 통제 결재선을 한 메뉴에서 관리한다. 탭마다 권한이 따로라, 한쪽 권한만 있으면 그 탭만 보인다.
 // 양식 추가 · 입력칸 수정은 양식관리 화면 (EApprovalFormManage.jsx)
@@ -135,7 +135,7 @@ const PENDING_KINDS = {
     changeUrl: (no) => `/api/control/requests/${no}/change-approver`, rejectUrl: (no) => `/api/control/requests/${no}/force-reject`,
     rejectBody: (reason) => ({ reason }), event: 'approval-changed',
     columns: relabel(PENDING_COLUMNS, { docno: '요청번호', form: '구분', title: '내용' }, { form: 120, title: 200 }),
-    head: '결재자가 사용중지되어 멈춘 통제 요청은 결재자를 변경하거나 반려할 수 있습니다.',
+    head: '결재자 계정이 사용중지되어 진행이 멈춘 통제 요청은 결재자를 변경하거나 반려할 수 있습니다.',
     search: '요청번호, 거래처, 요청자 검색', unit: '요청', empty: '진행 중인 통제 요청이 없습니다.', emptySearched: '조건에 맞는 통제 요청이 없습니다.',
     hint: { blocked: '현재 결재자가 사용중지 상태여서 결재가 진행되지 않는 요청입니다.', warn: '현재는 진행 중이지만, 다음 단계 결재자가 사용중지 상태여서 해당 단계에서 멈출 요청입니다.' },
     changeHint: '이 요청에만 적용되며 통제 결재선은 그대로입니다.',
@@ -344,11 +344,11 @@ const formsKey = (forms) => JSON.stringify((forms || []).map((f) => [f.formcode,
 
 export default function EApprovalForm({ screen = 'approval' }) {
   const base = FORM_SCREENS[screen] || FORM_SCREENS.approval;
-  // 권한: 전자결재 양식 · [진행 문서] · 휴가 = 양식·결재선(EAPPROVAL_FORM), 승인 통제 = 승인 통제(CONTROL_MANAGEMENT)
-  //  한쪽 권한만 있으면 그 구역만 보인다. [결재 · 통제] 탭은 둘 중 하나만 있어도 보인다.
+  // 권한 (화면마다 — 0028): 결재·통제 설정 = 전자결재(EAPPROVAL_FORM: 양식 · 결재선 · [진행 문서]) · 승인 통제(CONTROL_MANAGEMENT),
+  //  휴가설정 = EAPPROVAL_LEAVE_SETTING. 결재·통제 설정은 한쪽 권한만 있으면 그 구역만 보인다.
   const access = useContext(MenuAccessContext);
   const master = access.companyid === '001' && access.authority === 'MASTER';
-  const canForm = master || (access.menuids || []).includes('EAPPROVAL_FORM');
+  const canForm = master || (access.menuids || []).includes(screen === 'leave' ? 'EAPPROVAL_LEAVE_SETTING' : 'EAPPROVAL_FORM');
   const canControl = screen === 'approval' && (master || (access.menuids || []).includes('CONTROL_MANAGEMENT'));
   const view = useMemo(() => ({
     ...base, tabs: base.tabs.filter(([key]) => (key === 'lines' || key === 'pending' ? canForm || canControl : canForm)),

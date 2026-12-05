@@ -56,8 +56,15 @@ const MENU_SECTIONS = [
   },
   { label: '재고', menuids: ['STOCK_CURRENT', 'STOCK_HISTORY', 'STOCK_INITIAL', 'INOUTMOVE_REGISTER', 'INOUTMOVE_SEARCH'] },
   { label: '자금', menuids: ['RECEIPT_PAYMENT', 'RECEIPT_PAYMENT_SEARCH', 'INSTRUMENT_STATUS', 'CUSTOMER_LEDGER', 'CUSTOMER_BALANCE_DASHBOARD'] },
-  { label: '인사', menuids: ['USER_MANAGEMENT', 'PAYROLL', 'PAYROLL_MY'] },
-  { label: '결재', menuids: ['EAPPROVAL', 'EAPPROVAL_FORM', 'CONTROL_MANAGEMENT'] },   // 승인 통제 = 결재·통제 설정 › 결재 · 통제 탭
+  // 메뉴(화면) 하나에 권한 하나 (0028). 결재·통제 설정만 구역이 둘이라 권한도 둘 (전자결재 · 승인 통제)
+  {
+    label: '인사',
+    menuids: ['USER_MANAGEMENT', 'EAPPROVAL_LEAVE', 'EAPPROVAL_LEAVE_SETTING', 'PAYROLL', 'PAYROLL_LEDGER', 'PAYROLL_MY', 'PAYROLL_ITEMS'],
+  },
+  {
+    label: '결재',
+    menuids: ['EAPPROVAL', 'EAPPROVAL_DRAFTS', 'EAPPROVAL_MINE', 'EAPPROVAL_INBOX', 'EAPPROVAL_FORM_MANAGE', 'EAPPROVAL_FORM', 'CONTROL_MANAGEMENT'],
+  },
   { label: '소통', menuids: ['CUSTOMER_SUPPORT'] },
   { label: '설정', menuids: ['DATA_CODE', 'DATA_ITEM', 'DATA_CUSTOMER', 'WORKPLACE_MANAGEMENT', 'MONTH_CLOSING'] },
   { label: '관리', menuids: ['COMPANY_USER_MANAGEMENT', 'USER_MENU_PERMISSION'] },
@@ -131,8 +138,11 @@ export default function UserMenu() {
     [companyid, selectedEmail, users],
   );
   const selectedMenuSet = useMemo(() => new Set(selectedMenuids), [selectedMenuids]);
-  const allSelected = menus.length > 0 && menus.every((menu) => selectedMenuSet.has(menu.menuid));
-  const partiallySelected = menus.some((menu) => selectedMenuSet.has(menu.menuid)) && !allSelected;
+  // 잠긴 메뉴(고객사의 계정관리 · 메뉴권한관리: 권한으로 정해짐)는 체크를 바꿀 수 없고 저장에서도 뺀다
+  const editableMenus = useMemo(() => menus.filter((menu) => !menu.locked), [menus]);
+  const lockedGrantedIds = useMemo(() => menus.filter((menu) => menu.locked && menu.granted).map((menu) => menu.menuid), [menus]);
+  const allSelected = editableMenus.length > 0 && editableMenus.every((menu) => selectedMenuSet.has(menu.menuid));
+  const partiallySelected = editableMenus.some((menu) => selectedMenuSet.has(menu.menuid)) && !allSelected;
   const menuGroups = useMemo(() => {
     const groups = new Map();
     menus.forEach((menu) => {
@@ -276,15 +286,17 @@ export default function UserMenu() {
       return;
     }
     setSaving(true);
+    const lockedIds = new Set(menus.filter((menu) => menu.locked).map((menu) => menu.menuid));
+    const savedMenuids = selectedMenuids.filter((menuid) => !lockedIds.has(menuid));
     try {
       await axios.put('/api/user-menu/permissions', {
         companyid,
         useremail: selectedUser.email,
-        menuids: selectedMenuids,
+        menuids: savedMenuids,
       }, authConfig());
       notifications.show({
         title: '메뉴 권한 저장 완료',
-        message: `${selectedUser.username} 계정에 ${selectedMenuids.length}개 메뉴 권한을 반영했습니다.`,
+        message: `${selectedUser.username} 계정에 ${savedMenuids.length}개 메뉴 권한을 반영했습니다.`,
         color: 'teal',
       });
       // 내 권한을 바꿨으면 왼쪽 메뉴도 바로 다시 읽는다
@@ -301,7 +313,7 @@ export default function UserMenu() {
     } finally {
       setSaving(false);
     }
-  }, [companyid, loadPermissions, selectedMenuids, selectedUser]);
+  }, [companyid, loadPermissions, menus, selectedMenuids, selectedUser]);
 
   const handleSearch = useCallback(async () => {
     await loadUsers(companyid, selectedEmail);
@@ -415,7 +427,7 @@ export default function UserMenu() {
                             : !companyid
                               ? '고객사를 선택해 주세요.'
                               : isPlatformMaster && companyid === '001'
-                                ? '최종관리자(MASTER) 말고는 등록된 모스코 계정이 없습니다. 최종관리자는 전체 권한이 있어 설정 대상이 아닙니다.'
+                                ? '최종관리자 말고는 등록된 모스코 계정이 없습니다. 최종관리자는 모든 메뉴를 쓸 수 있어 설정하지 않습니다.'
                                 : isPlatformMaster
                                   ? '선택한 고객사에 메뉴 권한을 관리할 계정이 없습니다.'
                                   : '등록된 계정이 없습니다. 고객사관리에서 계정을 추가해 주세요.'}
@@ -486,8 +498,9 @@ export default function UserMenu() {
                   <Table.Th className={`${pickerClasses.resizableHead} ${classes.checkColumn}`}>
                     <span className={classes.headCheck}>
                       <Checkbox size="xs" color="red" radius={3} aria-label="모든 메뉴 접근 허용"
-                        checked={allSelected} indeterminate={partiallySelected} disabled={!selectedUser || menus.length === 0}
-                        onChange={(event) => setSelectedMenuids(event.currentTarget.checked ? menus.map((menu) => menu.menuid) : [])} />
+                        checked={allSelected} indeterminate={partiallySelected} disabled={!selectedUser || editableMenus.length === 0}
+                        onChange={(event) => setSelectedMenuids(event.currentTarget.checked
+                          ? [...editableMenus.map((menu) => menu.menuid), ...lockedGrantedIds] : lockedGrantedIds)} />
                       접근
                     </span>
                     <ColumnResizeHandle column={PERM_COLUMNS[1]} columns={permCols} />
@@ -512,14 +525,16 @@ export default function UserMenu() {
                       <Table.Tr
                         key={menu.menuid}
                         className={`${menu.useyn === 'Y' ? '' : classes.inactiveMenuRow}`}
-                        title={menu.useyn === 'Y' ? undefined : '전역 메뉴 운영상태가 사용중지입니다. 사용자 권한과 별도로 유지됩니다.'}
+                        title={menu.useyn === 'Y' ? undefined : '이 메뉴는 지금 사용중지 상태라 권한을 주어도 화면에 보이지 않습니다.'}
                       >
                         <Table.Td className={classes.nameCell} title={menu.menuname}><span className={classes.treeMark}>└</span>{menu.menuname}
-                          {menu.access_scope === 'PLATFORM' && group.key !== PLATFORM_SECTION && <span className={classes.platformTag}>모스코 전용</span>}</Table.Td>
+                          {menu.access_scope === 'PLATFORM' && group.key !== PLATFORM_SECTION && <span className={classes.platformTag}>모스코 전용</span>}
+                          {menu.locked && <span className={classes.platformTag} title={menu.locked_reason}>{menu.granted ? '고객사 관리자 기본' : '고객사 관리자만'}</span>}</Table.Td>
                         <Table.Td className={classes.checkColumn}>
                           <Checkbox size="xs" color="red" radius={3}
                             checked={selectedMenuSet.has(menu.menuid)}
-                            disabled={!selectedUser}
+                            disabled={!selectedUser || menu.locked}
+                            title={menu.locked ? menu.locked_reason : undefined}
                             onChange={(event) => toggleMenu(menu.menuid, event.currentTarget.checked)}
                             onClick={(event) => event.stopPropagation()}
                             aria-label={`${menu.menuname} 접근 허용`} />

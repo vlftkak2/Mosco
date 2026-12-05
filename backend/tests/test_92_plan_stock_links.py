@@ -70,7 +70,7 @@ def test_confirmed_sheet_plan_greys_every_lot_and_blocks_with_saas_messages(api)
         "items": [outbound_line(k2, 1, 280)]})
     assert sale.status_code == 400
     assert sale.json()["detail"] == (f"가공계획이 확정된 재고는 사용할 수 없습니다 (재고 {inno}-2 · 계획 {planno}). "
-                                     "가공 최적화에서 계획을 취소한 후 다시 시도하세요.")
+                                     "가공 최적화에서 계획을 취소한 후 다시 시도해 주세요.")
     moved = api.post("/api/inoutmove-register/documents", json={"receiptno": "", "receptdate": "2026-11-21", "fromwarehousecode": "W1",
         "towarehousecode": "W2", "manager": "", "description": "", "items": [
             {"stocksourcetype": k2[0], "stocksourceno": k2[1], "stocksourceline": k2[2], "qty": "1"}]})

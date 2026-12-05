@@ -66,15 +66,15 @@ const saveFailureNotice = (error, changed, rows, filteredRows, source = 'table')
       const number = source === 'excel' && row ? batchIndex + 2 : rowNumber(row);
       const rowPrefix = number ? (source === 'excel' ? '엑셀 ' : '') + number + '행 ' : '';
       const field = location.at(-1);
-      const rawReason = String(issue.msg || '서버 검증 실패').replace(/^Value error,\s*/i, '');
-      if (field && ITEM_FIELD_LABELS[field]) return rowPrefix + ITEM_FIELD_LABELS[field] + ' (' + field + '): ' + rawReason;
+      const rawReason = String(issue.msg || '입력값을 확인해 주세요.').replace(/^Value error,\s*/i, '');
+      if (field && ITEM_FIELD_LABELS[field]) return rowPrefix + ITEM_FIELD_LABELS[field] + ': ' + rawReason;
       if (field && field !== 'items' && field !== 'body') {
-        return rowPrefix + '전송 필드 "' + field + '"를 서버가 인식하지 못했습니다. 키 매핑을 확인해 주세요. (' + rawReason + ')';
+        return rowPrefix + '입력값을 확인해 주세요.';
       }
       return rowPrefix + rawReason;
     });
     return {
-      title: '입력 데이터 검증 실패',
+      title: '입력값 확인',
       message: messages.join(' / ') + (detail.length > 5 ? ' 외 ' + (detail.length - 5) + '건' : ''),
       color: 'orange',
     };
@@ -91,10 +91,10 @@ const saveFailureNotice = (error, changed, rows, filteredRows, source = 'table')
       const conflict = changed.find((item) => item.itemcode && detail.includes(String(item.itemcode).trim()));
       const conflictIndex = conflict ? changed.indexOf(conflict) : -1;
       const fileRow = source === 'excel' && conflictIndex >= 0 ? ' 엑셀 ' + (conflictIndex + 2) + '행' : '';
-      return { title: '형태구분 확인 필요', message: detail + fileRow + ' 코드마스터의 SHAPE 그룹에서 코드와 사용 상태를 확인해 주세요.', color: 'orange' };
+      return { title: '형태구분 확인 필요', message: detail + fileRow + ' 기초코드 관리의 형태구분에서 코드와 사용 여부를 확인해 주세요.', color: 'orange' };
     }
     if (error.response?.status >= 500) {
-      return { title: '서버 저장 오류', message: detail + ' 서버 로그와 데이터베이스 제약 조건을 확인해 주세요.', color: 'red' };
+      return { title: '저장 실패', message: detail, color: 'red' };
     }
     return { title: '저장 실패', message: detail, color: 'orange' };
   }
@@ -103,11 +103,11 @@ const saveFailureNotice = (error, changed, rows, filteredRows, source = 'table')
     return { title: '저장 권한 확인 필요', message: '로그인 상태와 품목 저장 권한을 확인해 주세요.', color: 'red' };
   }
   if (!error.response) {
-    return { title: '서버 연결 실패', message: '저장 API에 연결하지 못했습니다. 백엔드 실행 상태와 네트워크를 확인해 주세요.', color: 'red' };
+    return { title: '연결 실패', message: '서버에 연결하지 못했습니다. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.', color: 'red' };
   }
   return {
-    title: '저장 실패 (HTTP ' + (error.response.status || '오류') + ')',
-    message: '서버 응답에 상세 사유가 없습니다. 전송 필드 키 매핑과 백엔드 로그를 확인해 주세요.',
+    title: '저장 실패',
+    message: '품목을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.',
     color: 'red',
   };
 };
@@ -351,7 +351,7 @@ const virtuosoComponents = {
           <div className={s.empty}>
             <span className={s.emptyIcon}>{context.searching ? <IconSearch size={20} /> : <IconDatabaseOff size={20} />}</span>
             <strong>{context.emptyMessage || '등록된 품목이 없습니다.'}</strong>
-            <span>{context.searching ? '조회조건의 품목정보 또는 사용 여부를 바꿔 보세요.' : '리본의 [추가]로 새 품목을 입력하거나 엑셀로 일괄등록하세요.'}</span>
+            <span>{context.searching ? '조회조건의 품목정보 또는 사용 여부를 바꿔 보세요.' : '리본의 [추가]로 새 품목을 입력하거나 엑셀로 일괄등록해 주세요.'}</span>
           </div>
         </Table.Td>
       </Table.Tr>
@@ -557,7 +557,7 @@ export default function ItemMaster() {
 
   const requireNoPendingChanges = useCallback(() => {
     if (!hasPendingChanges) return true;
-    notifications.show({ title: '저장되지 않은 변경사항', message: '현재 입력 내용을 먼저 저장해 주세요.', color: 'orange' });
+    notifications.show({ title: '저장되지 않은 변경 사항', message: '현재 입력 내용을 먼저 저장해 주세요.', color: 'orange' });
     return false;
   }, [hasPendingChanges]);
 
@@ -874,9 +874,9 @@ export default function ItemMaster() {
       };
       const unmappedHeaders = Object.entries(requiredHeaderAliases)
         .filter(([, aliases]) => !aliases.some((alias) => normalizedHeaders.has(normalizeHeader(alias))))
-        .map(([field]) => ITEM_FIELD_LABELS[field] + ' (' + field + ')');
+        .map(([field]) => ITEM_FIELD_LABELS[field]);
       if (unmappedHeaders.length) {
-        throw new Error('엑셀 1행 헤더/열 매핑 오류: ' + unmappedHeaders.join(', ') + ' 열 이름을 샘플양식과 맞춰 주세요.');
+        throw new Error('엑셀 첫 줄의 열 이름이 양식과 다릅니다: ' + unmappedHeaders.join(', ') + ' 열 이름을 샘플양식과 맞춰 주세요.');
       }
       imported = XLSX.utils.sheet_to_json(sheet, { defval: '' }).map(normalizeImportedRow)
         .filter((item) => item.itemcode || item.itemname);
@@ -895,7 +895,7 @@ export default function ItemMaster() {
         else invalidShapes.push(`${index + 2}행 ${shapeValue}`);
       });
       if (invalidShapes.length) {
-        throw new Error(`형태구분 코드 또는 코드명을 확인해주세요: ${invalidShapes.slice(0, 5).join(' / ')}`);
+        throw new Error(`형태구분 코드 또는 코드명을 확인해 주세요: ${invalidShapes.slice(0, 5).join(' / ')}`);
       }
 
       const invalid = imported.flatMap((item, index) => {
@@ -907,7 +907,7 @@ export default function ItemMaster() {
         else if (!['Y', 'N'].includes(item.use_yn)) errors.push('사용여부는 Y/N 입력');
         return errors.length ? [`${index + 2}행 ${errors.join(', ')}`] : [];
       });
-      if (invalid.length) throw new Error('필수값 누락 또는 값 형식 오류: ' + invalid.slice(0, 5).join(' / '));
+      if (invalid.length) throw new Error('입력값을 확인해 주세요: ' + invalid.slice(0, 5).join(' / '));
 
       const firstCodeRows = new Map();
       const duplicateCodes = [];
@@ -942,9 +942,10 @@ export default function ItemMaster() {
       const notice = error.response
         ? saveFailureNotice(error, imported, rows, filteredRows, 'excel')
         : {
-            title: /중복.*품목코드|이미 등록된 품목코드/i.test(error.message || '') ? '품목코드 중복'
-              : /형태구분/.test(error.message || '') ? '형태구분 확인 필요'
-                : /헤더|열 매핑/.test(error.message || '') ? '엑셀 열 매핑 오류'
+            // 열 이름 안내에도 '형태구분'이 들어 있으므로 열 이름 확인을 먼저 본다
+            title: /열 이름이 양식과 다릅니다/.test(error.message || '') ? '엑셀 열 이름 확인'
+              : /중복.*품목코드|이미 등록된 품목코드/i.test(error.message || '') ? '품목코드 중복'
+                : /형태구분/.test(error.message || '') ? '형태구분 확인 필요'
                   : /누락|형식 오류/.test(error.message || '') ? '엑셀 데이터 검증 실패'
                     : '엑셀 업로드 실패',
             message: error.message || '엑셀 일괄등록을 완료하지 못했습니다.',

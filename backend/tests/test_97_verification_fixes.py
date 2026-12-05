@@ -2,7 +2,7 @@
 
 B1 배서어음 부도 vs 배서 지급전표 삭제 · 수정: 원래 수금 어음이 결제 · 할인 · 부도 처리됐으면 '보관' 복원을 거부
 A1 사업자번호 회사 간 중복 금지(숫자 비교), 발급자 등록 뒤 사업자번호 변경 금지, 다른 회사에 연결된 볼타 발급자 채택 금지
-A2 일반 사용자(메뉴권한관리)는 자기에게 없는 메뉴를 새로 줄 수 없음 (관리자 · 모스코 지원 직원은 예외, 대상이 가진 메뉴는 유지 가능)
+A2 (12/05 변경) 고객사 일반 사용자는 메뉴권한관리를 쓸 수 없음 — 예전에 받은 행이 있어도 꺼짐. 관리자 · 모스코 지원 직원은 어떤 메뉴든 줌
 C2 거래처 '수정' 통제가 켜져 있고 이 사용자의 수정이 승인 대상이면 기초잔액 일괄반영 거부
 C1 승인 실행(매출 저장)이 여신 확인과 같은 거래처 잠금을 잡음 (경쟁 창을 넓혀 재현)
 B2 결재 대기 · 결재선에 걸린 계정 삭제 거부 (사용중지는 허용)
@@ -388,7 +388,7 @@ def test_a1_cert_url_new_registration_still_works(api, biz, monkeypatch):
     assert one("SELECT tax_issuerid FROM company01t WHERE companyid = 'T02'")["tax_issuerid"] == "iss-t97-new"
 
 
-# ═══ A2 메뉴 부여: 부여자가 가진 메뉴만 ═══════════════════════════════════════════
+# ═══ A2 메뉴 부여: 고객사는 관리자만 ═══════════════════════════════════════════
 def _menus(email):
     return {r["menuid"] for r in rows("""SELECT menuid FROM usermenupermission01t
                                          WHERE companyid = %s AND useremail = %s AND useyn = 'Y'""", (C, email))}
@@ -398,36 +398,12 @@ def _grant(api, actor, target, menus):
     return api.put("/api/user-menu/permissions", actor, json={"companyid": C, "useremail": target, "menuids": menus})
 
 
-def test_a2_limited_user_cannot_grant_menus_they_lack(api):
+def test_a2_plain_user_cannot_use_menu_permission(api):
+    # LIM 은 일반 사용자인데 예전에 받은 메뉴권한관리 · 계정관리 행이 남아 있다 → 권한(일반 사용자)이 우선해 꺼짐
     before = _menus(TGT)
-    response = _grant(api, LIM, TGT, ["HOME", "PAYROLL", "TAX_INVOICE"])
-    assert response.status_code == 403 and "TAX_INVOICE" in response.text, response.text
+    assert _grant(api, LIM, TGT, ["HOME", "OUTBOUND_SEARCH"]).status_code == 403
+    assert api.get("/api/company-users", LIM, params={"companyid": C}).status_code == 403
     assert _menus(TGT) == before
-    # 새로 만든 계정에 자기에게 없는 급여 메뉴 → 거부 (예전 우회 경로)
-    new = "t97.new@mosco-test.local"
-    ok(api.post("/api/company-users", LIM, json={"companyid": C, "username": "새직원", "email": new, "password": "Passw0rd!x"}), 201)
-    try:
-        response = _grant(api, LIM, new, ["HOME", "PAYROLL"])
-        assert response.status_code == 403 and "PAYROLL" in response.text, response.text
-        assert "PAYROLL" not in _menus(new)
-        # 자기가 가진 메뉴는 줄 수 있다
-        ok(_grant(api, LIM, new, ["HOME", "OUTBOUND_SEARCH"]))
-        assert _menus(new) == {"HOME", "OUTBOUND_SEARCH"}
-    finally:
-        execute("DELETE FROM usermenupermission01t WHERE companyid = %s AND useremail = %s", (C, new))
-        execute("DELETE FROM user01t WHERE companyid = %s AND email = %s", (C, new))
-
-
-def test_a2_limited_user_keeps_target_existing_menus(api):
-    # 대상이 이미 가진 급여(PAYROLL)는 그대로 두고, 자기가 가진 매출조회를 새로 준다 / 메뉴 빼기도 가능
-    ok(_grant(api, LIM, TGT, ["HOME", "PAYROLL", "OUTBOUND_SEARCH"]))
-    assert _menus(TGT) == {"HOME", "PAYROLL", "OUTBOUND_SEARCH"}
-    ok(_grant(api, LIM, TGT, ["HOME", "PAYROLL"]))
-    assert _menus(TGT) == {"HOME", "PAYROLL"}
-    # 한번 뺀 급여는 다시 '새로 주는 것'이라 거부
-    ok(_grant(api, LIM, TGT, ["HOME"]))
-    assert _grant(api, LIM, TGT, ["HOME", "PAYROLL"]).status_code == 403
-    ok(_grant(api, ADMIN, TGT, ["HOME", "PAYROLL"]))
 
 
 @pytest.mark.parametrize("actor", [MASTER, SUB], ids=["MASTER", "SUBMASTER"])
@@ -447,11 +423,6 @@ def test_a2_platform_support_staff_grants_freely():
     data = user_menu.UserMenuPermissionInput(companyid=C, useremail=TGT, menuids=["HOME", "PAYROLL", "TAX_INVOICE"])
     user_menu.save_user_menu_permissions(data, actor["email"], True, actor=actor)
     assert "TAX_INVOICE" in _menus(TGT)
-    # 같은 사람이 회사 관리자가 아닌 고객사 사용자(자기 회사 소속)라면 막힌다
-    customer_actor = {**actor, "companyid": C, "email": LIM}
-    data = user_menu.UserMenuPermissionInput(companyid=C, useremail=TGT, menuids=["HOME", "PAYROLL", "TAX_INVOICE", "CONTROL_MANAGEMENT"])
-    with pytest.raises(PermissionError):
-        user_menu.save_user_menu_permissions(data, LIM, False, actor=customer_actor)
     data = user_menu.UserMenuPermissionInput(companyid=C, useremail=TGT, menuids=["HOME", "PAYROLL"])
     user_menu.save_user_menu_permissions(data, actor["email"], True, actor=actor)
     assert _menus(TGT) == {"HOME", "PAYROLL"}

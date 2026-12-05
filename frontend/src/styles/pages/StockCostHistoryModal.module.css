@@ -88,7 +88,7 @@
 .empty strong { color: var(--ch-sub); font-size: 13px; font-weight: 700; }
 .empty span { color: var(--ch-mute); font-size: 12px; }
 
-/* ── 로트 족보 (원가 이력 데이터를 그림으로만) ── */
+/* ── 로트 흐름 (원가 이력 데이터를 그림으로만) ── */
 .flowScroll { overflow-x: auto; padding-bottom: 2px; }
 .flowSvg { display: block; margin: 0 auto; }
 .flowSvg text { font-family: Pretendard, 'Malgun Gothic', sans-serif; }

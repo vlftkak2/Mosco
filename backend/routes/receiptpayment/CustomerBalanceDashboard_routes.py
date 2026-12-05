@@ -24,7 +24,7 @@ def get_dashboard(
 ):
     end = as_of or date.today()
     if date_from and date_from > end:
-        raise HTTPException(status_code=422, detail="시작일은 종료일보다 뒤일 수 없습니다.")
+        raise HTTPException(status_code=422, detail="시작일은 종료일보다 늦을 수 없습니다.")
     try:
         return {"success": True, **ledger_module.dashboard(user["companyid"], end, with_vat=with_vat, date_from=date_from,
                                                             ckey=(ckey or "").strip() or None)}

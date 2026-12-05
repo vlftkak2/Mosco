@@ -28,7 +28,7 @@ def get_analysis(
 ):
     """출고 행별 매출·원가·이익 + 매출처 소계 + 총계."""
     if date_from > date_to:
-        raise HTTPException(status_code=422, detail="시작일은 종료일보다 뒤일 수 없습니다.")
+        raise HTTPException(status_code=422, detail="시작일은 종료일보다 늦을 수 없습니다.")
     if (date_to - date_from).days > 366:
         raise HTTPException(status_code=422, detail="조회 기간은 1년 이내로 지정해 주세요.")
     origin = origin.strip().upper()

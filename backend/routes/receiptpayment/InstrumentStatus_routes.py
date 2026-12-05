@@ -30,7 +30,7 @@ def get_instruments(
 ):
     """수표/어음 현황: 현재 상태 기준 증권 목록 + 요약 카드 + 만기 구간."""
     if maturity_from and maturity_to and maturity_from > maturity_to:
-        raise HTTPException(status_code=422, detail="만기 시작일은 종료일보다 뒤일 수 없습니다.")
+        raise HTTPException(status_code=422, detail="만기 시작일은 종료일보다 늦을 수 없습니다.")
     try:
         return {"success": True, **instrument_status_module.list_instruments(
             user["companyid"], page, page_size, kind.upper(), status.upper(), bucket, maturity_from, maturity_to,

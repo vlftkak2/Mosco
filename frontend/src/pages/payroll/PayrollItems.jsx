@@ -167,14 +167,14 @@ export default function PayrollItems() {
       const parts = [`사용 중 ${data.pay_items.filter((d) => d.use).length}개`];
       if (data.hidden) parts.push(`삭제 ${data.hidden}개 (지난 급여 금액은 그대로 보입니다)`);
       if (data.removed) parts.push(`쓰지 않은 항목 ${data.removed}개 정리`);
-      notifications.show({ title: '지급항목 저장', message: parts.join(' · '), color: 'teal' });
+      notifications.show({ title: '지급항목 저장 완료', message: `지급항목을 저장했습니다. ${parts.join(' · ')}`, color: 'teal' });
     } catch (error) {
       notifications.show({ title: '지급항목 저장 실패', message: apiErrorMessage(error, '지급항목을 저장하지 못했습니다.'), color: 'red' });
     } finally { setSaving(false); }
   }, [list, current]);
 
   useErpPageRibbon({
-    onSearch: () => { if (!dirty) void load(); else notifications.show({ title: '조회', message: '저장하지 않은 내용이 있습니다. 저장하거나 [변경 취소] 후 조회하세요.', color: 'yellow' }); },
+    onSearch: () => { if (!dirty) void load(); else notifications.show({ title: '저장되지 않은 변경 사항', message: '저장하거나 [변경 취소]를 누른 뒤 조회해 주세요.', color: 'yellow' }); },
     onAdd: saved ? add : undefined,
     onSave: dirty && !saving ? save : undefined,
     onDelete: current && !isRemoved && current.key !== 'pay_base' ? remove : undefined,
@@ -273,7 +273,7 @@ export default function PayrollItems() {
 
       {/* 오른쪽: 고른 항목 (급여등록 직원 상세와 같은 모양) */}
       <section className={pc.detailCard}>
-        {!current ? <div className={pc.placeholder}>{loading ? '조회 중...' : '왼쪽 목록에서 항목을 선택하세요.'}</div> : <>
+        {!current ? <div className={pc.placeholder}>{loading ? '조회 중...' : '왼쪽 목록에서 항목을 선택해 주세요.'}</div> : <>
           <div className={pc.personHead}>
             <h3>{current.label.trim() || '새 항목'}</h3>
             {changedIds.has(current.id) && <span className={pc.dirtyMark}>변경됨</span>}

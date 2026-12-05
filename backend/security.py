@@ -35,6 +35,21 @@ def _connect():
     return _shared_db.connect()
 
 
+# 고객사 관리 메뉴: 고객사에서는 메뉴권한으로 주고받지 않고 권한(authority)으로 정한다.
+#   고객사 관리자(SUBMASTER) = 항상 켜짐(회사 안 계정 · 메뉴 전권), 일반 사용자 = 항상 꺼짐.
+#   관리자를 늘리려면 모스코나 그 회사 관리자가 계정관리에서 고객사 관리자로 올린다. 모스코(001)는 기존대로 메뉴권한으로 준다.
+COMPANY_ADMIN_MENUS = frozenset({"COMPANY_USER_MANAGEMENT", "USER_MENU_PERMISSION"})
+
+
+def company_menuids(companyid: str, authority: str, menuids) -> frozenset:
+    menuids = frozenset(menuids or ())
+    if companyid == "001":
+        return menuids
+    if str(authority or "").upper() in ("SUBMASTER", "MASTER"):   # 고객사 MASTER 는 예전 자료에만 있을 수 있다 (관리자로 취급)
+        return menuids | COMPANY_ADMIN_MENUS
+    return menuids - COMPANY_ADMIN_MENUS
+
+
 def _load_auth_snapshot(companyid: str, email: str) -> dict | None:
     with _connect() as connection, connection.cursor() as cursor:
         cursor.execute(
@@ -72,13 +87,14 @@ def _load_auth_snapshot(companyid: str, email: str) -> dict | None:
      license_expired, menuids) = row
     if str(user_useyn).upper() != "Y" or str(company_status).upper() != "ACTIVE" or license_expired:
         return None
+    authority = str(authority or "USER").upper()
     return {
         "companyid": str(companyid_value),
         "companyname": companyname or "",
         "username": username or "",
         "email": db_email,
-        "authority": str(authority or "USER").upper(),
-        "menuids": frozenset(menuids or ()),
+        "authority": authority,
+        "menuids": company_menuids(str(companyid_value), authority, menuids),
         "session_id": session_id or "",
     }
 
@@ -172,7 +188,7 @@ def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ) -> dict:
     if len(JWT_SECRET_KEY) < 32:
-        raise HTTPException(status_code=503, detail="인증 키가 서버에 설정되지 않았습니다.")
+        raise HTTPException(status_code=503, detail="지금 서비스에 접속할 수 없습니다. 관리자에게 문의해 주세요.")
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -247,7 +263,7 @@ def user_has_menu_access(companyid: str, email: str, menuid: str) -> bool:
 def require_platform_company(user: dict = Depends(get_current_user)) -> dict:
     """플랫폼 운영사(001 · 모스코) 계정이면 권한과 상관없이 통과 (예: 타사 재고현황). 다른 고객사 계정은 403."""
     if user.get("companyid") != "001":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="모스코(001) 계정만 사용할 수 있습니다.")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="이 기능을 사용할 권한이 없습니다.")
     return user
 
 

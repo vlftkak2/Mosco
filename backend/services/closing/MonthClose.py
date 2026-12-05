@@ -10,7 +10,7 @@
     · 마감 = monthclose01t 에 그 달 행 추가, 마감 취소 = 그 행 삭제 (별도 이력 테이블은 두지 않는다).
 
   막는 대상 (전표 일자 <= 마감 기준일)
-    입고 · 출고 (기타비용 포함) · 기초재고 · 재고이전 · 가공 · 수금/지급 의 저장 · 수정 · 삭제 · 담당자 수정,
+    입고 · 출고 (기타비용 포함) · 기초재고 · 재고이동 · 가공 · 수금/지급 의 저장 · 수정 · 삭제 · 담당자 수정,
     수표/어음 결제·할인·부도 처리와 처리취소 (처리일 기준).
 
   동시성
@@ -75,7 +75,7 @@ def ensure_open(cursor, companyid: str, dates, action: str = "저장") -> None:
     closed = sorted({value for value in (_to_date(item) for item in dates) if value and value <= through})
     if closed:
         raise ValueError(
-            f"{through:%Y-%m}월까지 마감되어 {closed[0]:%Y-%m-%d} 일자 전표는 {action}할 수 없습니다. "
+            f"{through:%Y}년 {through.month}월까지 마감되어 {closed[0]:%Y-%m-%d} 일자 전표는 {action}할 수 없습니다. "
             f"월마감 관리에서 마감을 취소한 뒤 {action}해 주세요."
         )
 
@@ -202,9 +202,9 @@ def close_month(companyid: str, companyname: str, month: str, actor: str | None)
             raise ValueError("아직 오지 않은 달은 마감할 수 없습니다.")
         last = _last_closed_month(cursor, companyid)
         if last and target <= last:
-            raise ValueError(f"{target:%Y-%m}월은 이미 마감되었습니다.")
+            raise ValueError(f"{target:%Y}년 {target.month}월은 이미 마감되었습니다.")
         if last and target != _next_month(last):
-            raise ValueError(f"마감은 순서대로 해야 합니다. 먼저 {_next_month(last):%Y-%m}월을 마감해 주세요.")
+            raise ValueError(f"마감은 순서대로 해야 합니다. 먼저 {_next_month(last):%Y}년 {_next_month(last).month}월을 마감해 주세요.")
         _ensure_no_pending_requests(cursor, companyid, _month_end(target))
         cursor.execute(
             "INSERT INTO monthclose01t (companyid, companyname, closemonth, closed_by) VALUES (%s, %s, %s, %s)",
@@ -219,9 +219,9 @@ def reopen_month(companyid: str, month: str) -> dict:
         cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (_lock_key(companyid),))
         last = _last_closed_month(cursor, companyid)
         if not last or target > last:
-            raise ValueError(f"{target:%Y-%m}월은 마감되지 않았습니다.")
+            raise ValueError(f"{target:%Y}년 {target.month}월은 마감되지 않았습니다.")
         if target != last:
-            raise ValueError(f"마감 취소는 마지막 마감월부터 해야 합니다. 먼저 {last:%Y-%m}월 마감을 취소해 주세요.")
+            raise ValueError(f"마감 취소는 마지막 마감월부터 해야 합니다. 먼저 {last:%Y}년 {last.month}월 마감을 취소해 주세요.")
         cursor.execute("DELETE FROM monthclose01t WHERE companyid = %s AND closemonth = %s", (companyid, target))
         through = _last_closed_month(cursor, companyid)
     return {"month": target.strftime("%Y-%m"), "closed_through": _month_end(through) if through else None}

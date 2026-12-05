@@ -163,7 +163,7 @@ def ensure_start_date_change_allowed(cursor, companyid: str, current: date | Non
     through = month_close_module.closed_through(cursor, companyid)
     if through and current != start and (current is None or start is None or min(current, start) <= through):
         raise ValueError(
-            f"{through:%Y-%m}월까지 월마감되어 그 기간에 영향을 주는 시스템 시작일 변경은 할 수 없습니다. "
+            f"{through:%Y}년 {through.month}월까지 월마감되어 그 기간에 영향을 주는 시스템 시작일 변경은 할 수 없습니다. "
             "월마감을 취소한 뒤 바꿔 주세요."
         )
 
@@ -222,7 +222,7 @@ def set_image(companyid: str, kind: str, content: bytes, mime: str, actor: str |
     # 브라우저가 보낸 형식(Content-Type)은 바꿔 보낼 수 있으므로 실제 파일 내용으로 다시 확인한다
     actual_mime = _detect_image_mime(content)
     if actual_mime not in IMAGE_TYPES:
-        raise ValueError(f"{label}은(는) JPG · PNG 이미지만 올릴 수 있습니다. (파일 내용이 이미지가 아닙니다)")
+        raise ValueError(f"{label} 파일이 이미지가 아닙니다. JPG · PNG 이미지만 올릴 수 있습니다.")
     mime = actual_mime
     name = (filename or "").rsplit("/", 1)[-1].rsplit("\\", 1)[-1][:255]
     with _db.connect() as connection, connection.cursor() as cursor:

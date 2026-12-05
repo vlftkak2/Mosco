@@ -36,7 +36,7 @@ def export_inbound_details(
     user: dict = Depends(security_module.get_current_user),
 ):
     if date_from and date_to and date_from > date_to:
-        raise HTTPException(status_code=422, detail="입고 시작일은 입고 종료일보다 늦을 수 없습니다.")
+        raise HTTPException(status_code=422, detail="입고 시작일은 종료일보다 늦을 수 없습니다.")
 
     temp_file = tempfile.NamedTemporaryFile(prefix="inbound-search-", suffix=".xlsx", delete=False)
     temp_file.close()
@@ -92,7 +92,7 @@ def get_inbound_details(
     user: dict = Depends(security_module.get_current_user),
 ):
     if date_from and date_to and date_from > date_to:
-        raise HTTPException(status_code=422, detail="시작일은 종료일보다 뒤일 수 없습니다.")
+        raise HTTPException(status_code=422, detail="시작일은 종료일보다 늦을 수 없습니다.")
     try:
         return {
             "success": True,

@@ -36,7 +36,7 @@ const StockRemarkCell = memo(function StockRemarkCell({ item }) {
     data-remark-input
     className={`${classes.remarkInput} ${dirty ? classes.remarkDirty : ''}`}
     aria-label="비고"
-    title={value || '비고 입력 (↑↓ · Enter 로 이동, Ctrl+D 윗행 값, 엑셀 여러 행 붙여넣기, 리본 [저장]으로 저장)'}
+    title={value || '비고 입력 (↑↓ · Enter로 이동, Ctrl+D 윗행 값, 엑셀 여러 행 붙여넣기, 리본 [저장]으로 저장)'}
     value={value}
     maxLength={500}
     onChange={(event) => {

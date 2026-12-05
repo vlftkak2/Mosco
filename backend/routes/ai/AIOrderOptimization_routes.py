@@ -32,13 +32,13 @@ def _check_settings(value: dict) -> dict:
     try:
         text = json.dumps(value, ensure_ascii=False, allow_nan=False)
     except (TypeError, ValueError):
-        raise ValueError("계산 설정에 숫자로 쓸 수 없는 값(무한대 · NaN 등)이 있습니다.")
+        raise ValueError("계산 설정 값이 올바르지 않습니다. 숫자를 확인해 주세요.")
     if len(text.encode("utf-8")) > SETTINGS_MAX_BYTES:
-        raise ValueError("계산 설정이 너무 큽니다.")
+        raise ValueError("계산할 품목이나 설정이 너무 많습니다. 품목 수를 줄여 다시 계산해 주세요.")
     for key, limit in SETTINGS_MAX_ITEMS.items():
         items = value.get(key)
         if items is not None and (not isinstance(items, list) or len(items) > limit):
-            raise ValueError(f"계산 설정 '{key}' 는 {limit}개 이하의 목록이어야 합니다.")
+            raise ValueError(f"계산 설정 항목이 너무 많습니다. {limit}개 이하로 줄여 주세요.")
 
     def walk(node):   # 숫자는 유한하고 상식적인 범위만 (폭 · 중량 · 비중 등 모두 1e9 미만)
         if isinstance(node, dict):
@@ -76,7 +76,7 @@ class SavePlanRequest(AnalyzeRequest):
     @classmethod
     def _expect_size(cls, value):
         if value is not None and len(str(value)) > 5_000:
-            raise ValueError("계산 결과 정보가 너무 큽니다.")
+            raise ValueError("계산 결과가 너무 큽니다. 품목 수를 줄여 다시 계산해 주세요.")
         return value
 
 
@@ -96,7 +96,7 @@ def _keys(keys: list[LineKey]):
     return [(k.orderid, k.lineno) for k in keys]
 
 
-async def _call(fn, *args, fail="처리에 실패했습니다."):
+async def _call(fn, *args, fail="요청을 처리하지 못했습니다. 다시 시도해 주세요."):
     try:
         return await asyncio.to_thread(fn, *args)
     except ValueError as exc:

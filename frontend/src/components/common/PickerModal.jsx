@@ -144,7 +144,7 @@ export default function PickerModal({
   opened, onClose, closeDisabled = false,
   title, description, icon = <IconListCheck size={22} stroke={1.7} />, badge,
   tabs, filters, guide,
-  listTitle, count, listHint = '행 또는 체크박스를 눌러 선택하세요', loading = false,
+  listTitle, count, listHint = '행 또는 체크박스를 눌러 선택해 주세요', loading = false,
   children,
   selectedCount = 0, selectionLabel = '선택', onClearSelection,
   pagination,

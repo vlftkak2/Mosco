@@ -22,6 +22,7 @@ from services.ai.stock_links import ensure_not_linked, link_label, linked_orders
 from services.closing import MonthClose as month_close_module
 from services.control import reservation as reservation_module
 from services.inventory import return_stock as rs
+from services.masterdata import PriceUnit as price_unit_module
 from services.inventory import stock_cost as stock_cost_module
 
 logger = logging.getLogger(__name__)
@@ -101,6 +102,7 @@ def _lines_sql(where_sql: str) -> str:
                d.lineno, d.itemcode, d.itemname, d.productname, d.materialcode, d.materialname, d.surfacecode, d.surfacename,
                d.myrtle, d.thickness, d.width, d.length, d.qty, d.qtyunit, COALESCE(qty_code.code_name, d.qtyunit) AS qtyunit_name,
                d.weight, d.unit, COALESCE(price_code.code_name, d.unit) AS unit_name, d.unitprice, d.supplyamt, d.vat, d.unitamt,
+               {price_unit_module.basis_sql("d.unit", "d.companyid")} AS price_basis,
                d.warehousecode, d.warehousecodename,
                s.sourceno IS NULL AS lot_missing, s.stockkind, s.qty AS lot_qty, s.weight AS lot_weight,
                u.sold, u.processed, u.moved,
@@ -363,7 +365,7 @@ def _edit_state(cursor, companyid: str, receiptno: str, header: dict) -> dict:
     lock = label = None
     through = month_close_module.closed_through(cursor, companyid)
     if through and header.get("receptdate") and header["receptdate"] <= through:
-        lock, label = f"{through:%Y-%m}월까지 마감되어 삭제할 수 없습니다.", "월마감 · 삭제 불가"
+        lock, label = f"{through:%Y}년 {through.month}월까지 마감되어 삭제할 수 없습니다.", "월마감 · 삭제 불가"
     if not lock:
         cursor.execute(
             """SELECT requestno FROM approval_request01t
@@ -445,7 +447,7 @@ def save_return(companyid: str, companyname: str, payload: dict, actor: str | No
                 (companyid, orgreceiptno, linenos),
             )
             prior = {int(r[0]): [rs.dec(v) for v in r[1:]] for r in cursor.fetchall()}
-            units = current_units(cursor, companyid)
+            units = price_unit_module.load(cursor, companyid)
 
             receiptno = rs.next_receiptno(cursor, companyid, "inboundreturn01t", "RI")
             cursor.execute(
@@ -467,7 +469,7 @@ def save_return(companyid: str, companyname: str, payload: dict, actor: str | No
                 rs.ensure_whole_or_part(label, qty, weight, lot["qty"], lot["weight"])
                 rs.ensure_weight_within_share(label, qty, weight, lot["qty"], lot["weight"])
                 done_qty, done_weight, done_supply, done_vat = prior.get(n, [ZERO, ZERO, ZERO, ZERO])
-                basis = rs.price_basis(org["unit"], units.get(str(org["unit"] or "").strip(), ""))
+                basis = price_unit_module.share_basis(price_unit_module.basis_of(units, org["unit"]))
                 left_basis = (rs.dec(org["qty"]) - done_qty) if basis == "QTY" else (rs.dec(org["weight"]) - done_weight)
                 this_basis = qty if basis == "QTY" else weight
                 supply = rs.share(rs.dec(org["supplyamt"]) - done_supply, left_basis, this_basis)
@@ -509,11 +511,6 @@ def save_return(companyid: str, companyname: str, payload: dict, actor: str | No
     except Exception:
         logger.exception("Failed to save inbound return")
         raise
-
-
-def current_units(cursor, companyid: str) -> dict:
-    cursor.execute("SELECT code, code_name FROM CodeMaster01t WHERE companyid = %s AND groupcode = 'PRICE_UNIT'", (companyid,))
-    return {str(code or "").strip(): str(name or "").strip() for code, name in cursor.fetchall()}
 
 
 class ReturnManagerUpdateRequest(BaseModel):

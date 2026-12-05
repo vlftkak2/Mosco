@@ -18,7 +18,7 @@ router = APIRouter(
 def get_license_revenue(date_from: date = Query(...), date_to: date = Query(...),
                         companyid: str | None = Query(default=None, max_length=20)):
     if date_from > date_to:
-        raise HTTPException(status_code=422, detail="시작일은 종료일보다 뒤일 수 없습니다.")
+        raise HTTPException(status_code=422, detail="시작일은 종료일보다 늦을 수 없습니다.")
     try:
         return {"success": True, **license_revenue_module.report(date_from, date_to, (companyid or "").strip() or None)}
     except Exception as error:

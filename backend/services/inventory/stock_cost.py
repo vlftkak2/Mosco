@@ -138,7 +138,7 @@ def rebuild_stock_costs(cursor, companyid: str) -> dict:
     def consume(key, weight, ledger_key):
         lot = lots.get(key)
         if lot is None:
-            raise ValueError(f"원가를 계산할 원천 재고가 없습니다: {key}")
+            raise ValueError(f"원가를 계산할 재고를 찾을 수 없습니다 (전표 {key[1]} {key[2]}행). 관리자에게 문의해 주세요.")
         parts = consume_parts(lot[0], lot[2], lot[3], lot[1], weight)
         lot[0] -= parts[0]
         lot[1] -= _dec(weight)
@@ -210,7 +210,7 @@ def rebuild_stock_costs(cursor, companyid: str) -> dict:
                 sold = ledger.get(("OUT", orgno, int(orgline)))
                 lot = lots.get((stype, sno, int(sline)))
                 if sold is None or lot is None:
-                    raise ValueError(f"매출반품 원가를 계산할 원 매출이 없습니다: {docno}/{lineno}")
+                    raise ValueError(f"매출반품 원가를 계산할 원래 매출을 찾을 수 없습니다 (전표 {docno} {lineno}행).")
                 done = returned.setdefault((orgno, int(orgline)), [ZERO, ZERO, ZERO, ZERO])
                 parts = consume_parts(sold[0] - done[0], sold[1] - done[1], sold[2] - done[2], _dec(sold_weight) - done[3], weight)
                 done[0] += parts[0]
@@ -284,7 +284,7 @@ def recost_opening_lot(cursor, companyid: str, sourceline: int, total_cost) -> N
     )
     row = cursor.fetchone()
     if not row:
-        raise ValueError(f"기초재고 현재고 원천 라인을 찾을 수 없습니다: {sourceline}")
+        raise ValueError(f"기초재고 {sourceline}행을 찾을 수 없습니다. 목록을 새로고침한 뒤 다시 시도해 주세요.")
     sourceno, original_weight = row
     # 매출(빠짐)과 매출반품(되돌림)을 날짜 · 등록 순서대로 다시 계산한다
     cursor.execute(
@@ -307,7 +307,7 @@ def recost_opening_lot(cursor, companyid: str, sourceline: int, total_cost) -> N
         if kind == "RET":
             sale = sales.get((orgno, int(orgline)))
             if sale is None:
-                raise ValueError(f"매출반품 원가를 다시 나눌 원 매출이 없습니다: {receiptno}/{lineno}")
+                raise ValueError(f"매출반품 원가를 계산할 원래 매출을 찾을 수 없습니다 (전표 {receiptno} {lineno}행).")
             amount = consume_cost(sale[0] - sale[2], sale[1] - sale[3], weight)
             sale[2] += amount
             sale[3] += _dec(weight)

@@ -50,7 +50,7 @@ class ItemSaveRequest(BaseModel):
     def require_unique_codes(self):
         codes = [item.itemcode for item in self.items]
         if len(codes) != len(set(codes)):
-            raise ValueError("요청 안에 중복된 품목코드가 있습니다.")
+            raise ValueError("저장할 목록에 같은 품목코드가 두 번 이상 있습니다.")
         return self
 
 
@@ -298,7 +298,7 @@ def save_items(companyid: str, companyname: str, items: list[dict], actor: str |
                     existing_shape_names[code] = values[2] or ""
                 else:
                     if code not in existing_shapes:
-                        raise ValueError(f"품목을 찾을 수 없거나 회사 정보가 변경되었습니다: {code}")
+                        raise ValueError(f"품목을 찾을 수 없습니다: {code}")
                     update_rows.pop(code, None)
                     update_rows[code] = (code, *values)
 

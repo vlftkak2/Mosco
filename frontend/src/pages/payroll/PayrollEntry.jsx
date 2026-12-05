@@ -270,7 +270,7 @@ export default function PayrollEntry() {
             title: '공제 다시 계산',
             message: result.pay_total > 0
               ? `공제 합계 ${won(result.ded_total)}원 · 실지급액 ${won(result.net_pay)}원 (과세 지급액 ${won(result.taxable)}원 기준)`
-              : '지급항목이 없어 공제가 0원입니다. 기본급 등 지급항목을 먼저 입력하세요.',
+              : '지급항목이 없어 공제가 0원입니다. 기본급 등 지급항목을 먼저 입력해 주세요.',
             color: result.pay_total > 0 ? 'teal' : 'yellow',
           });
         }
@@ -349,7 +349,7 @@ export default function PayrollEntry() {
       const { data: result } = await axios.post('/api/payroll/generate', { payym, paydate }, authConfig());
       notifications.show({
         title: '전월 불러오기',
-        message: result.created ? `${result.created}명을 만들었습니다 (지난 급여 복사 ${result.copied}명)` : '새로 만들 재직자가 없습니다.',
+        message: result.created ? `${result.created}명의 급여를 만들었습니다 (지난달에서 복사 ${result.copied}명).` : '새로 만들 재직자가 없습니다.',
         color: 'teal',
       });
       setDirty(false);
@@ -366,7 +366,7 @@ export default function PayrollEntry() {
       setAsk({ title: `${ymLabel(payym)} 급여를 마감할까요?`, target: `${items.length}명 · 실지급액 ${won(totals.net)}원`, message, confirmLabel: '마감', action: () => { void runToggleClose(true); } });
       return;
     }
-    setAsk({ title: '급여 마감을 취소할까요?', target: ymLabel(payym), message: '직원의 내 급여현황에서도 이 달이 숨겨집니다.', confirmLabel: '마감 취소', action: () => { void runToggleClose(false); } });
+    setAsk({ title: '급여 마감을 취소할까요?', target: ymLabel(payym), message: '마감을 취소하면 직원 화면의 [내 급여현황]에서 이 달 급여가 보이지 않습니다.', confirmLabel: '마감 취소', action: () => { void runToggleClose(false); } });
   };
   const runToggleClose = async (close) => {
     setBusy(true);
@@ -524,7 +524,7 @@ export default function PayrollEntry() {
 
       {/* 오른쪽: 상세 */}
       {view === 'detail' && <section className={pc.detailCard} data-entry-scope>
-        {!draft ? <div className={pc.placeholder}>{items.length ? '왼쪽 목록에서 직원을 선택하세요.' : '급여를 만든 뒤 직원별로 입력합니다.'}</div> : <>
+        {!draft ? <div className={pc.placeholder}>{items.length ? '왼쪽 목록에서 직원을 선택해 주세요.' : '급여를 만든 뒤 직원별로 입력합니다.'}</div> : <>
           <div className={pc.personHead}>
             {adding
               ? <select className={`${pc.input} ${pc.personSelect}`} value={newEmail} onChange={(event) => { setNewEmail(event.currentTarget.value); setDirty(true); }} aria-label="추가할 직원">
@@ -540,7 +540,7 @@ export default function PayrollEntry() {
               <button type="button" className={`${pc.btn} ${pc.btnGray} ${pc.btnSmall}`} onClick={() => move(1)} disabled={!neighbor(1)}>다음</button>
             </div>}
           </div>
-          {closed && <div className={pc.lockNote}>마감된 달입니다. 고치려면 위의 <b>마감취소</b>를 누르세요.</div>}
+          {closed && <div className={pc.lockNote}>마감된 달입니다. 고치려면 위의 <b>마감취소</b>를 눌러 주세요.</div>}
 
           <div className={pc.detailScroll}>
             <div className={pc.pair}>

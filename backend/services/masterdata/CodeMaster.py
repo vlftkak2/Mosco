@@ -4,6 +4,7 @@ from psycopg2.extras import execute_values
 
 import db as _shared_db
 from services.masterdata import CodeUsage as code_usage_module
+from services.masterdata import PriceUnit as price_unit_module
 
 
 logger = logging.getLogger(__name__)
@@ -14,7 +15,7 @@ CODE_GROUPS = [
     ("SHAPE", "형태구분", ("속성",)),
     ("PROCESS", "공정구분", ("속성",)),
     ("OTHER_COST", "기타비용코드", ("속성",)),
-    ("PRICE_UNIT", "단가단위", ("속성",)),
+    ("PRICE_UNIT", "단가단위", ("계산 기준",)),
     ("QTY", "수량단위", ("속성",)),
     ("BANK", "은행코드", ("속성",)),
     ("JOB", "직위구분", ("속성",)),
@@ -22,6 +23,27 @@ CODE_GROUPS = [
     ("SURFACE", "표면", ("속성",)),
 ]
 GROUP_NAMES = {code: name for code, name, _ in CODE_GROUPS}
+# 고객사 등록 때 기본으로 넣는 코드 (groupcode, code, code_name).
+#  단가기준의 금액 계산 방식은 계산 기준(property1: 중량 · 톤 · 수량 · 길이 — PriceUnit)으로 정해진다 (DEFAULT_PRICE_BASIS).
+#  없으면 매입 · 매출을 저장할 수 없으므로 처음부터 깔아 둔다. 수량단위는 EA 하나만 (나머지는 회사마다 직접 추가).
+DEFAULT_CODES = (
+    ("PRICE_UNIT", "1", "Kg"),
+    ("PRICE_UNIT", "2", "Ton"),
+    ("PRICE_UNIT", "3", "수량"),
+    ("PRICE_UNIT", "4", "길이"),
+    ("QTY", "1", "EA"),
+)
+# 지울 수도 이름을 바꿀 수도 없는 기본 단가기준 (code → 이름). 쓰지 않으려면 사용중지.
+LOCKED_PRICE_UNITS = {code: name for groupcode, code, name in DEFAULT_CODES if groupcode == "PRICE_UNIT"}
+LOCKED_PRICE_UNIT_MESSAGE = "기본 단가기준(Kg · Ton · 수량 · 길이)은 금액 계산에 쓰여 삭제하거나 이름을 바꿀 수 없습니다. 쓰지 않으려면 사용중지해 주세요."
+# 수량단위 EA: 매입 · 매출 · 기초재고 · 재고가공 화면이 새 줄의 기본값으로 쓴다. 지우거나 이름을 바꾸면 새 줄마다 저장이 막힌다.
+LOCKED_QTY_UNITS = {code: name for groupcode, code, name in DEFAULT_CODES if groupcode == "QTY"}
+LOCKED_QTY_UNIT_MESSAGE = "기본 수량단위(EA)는 새 줄의 기본값으로 쓰여 삭제하거나 이름을 바꿀 수 없습니다. 쓰지 않으려면 사용중지해 주세요."
+LOCKED_CODES = {"PRICE_UNIT": (LOCKED_PRICE_UNITS, LOCKED_PRICE_UNIT_MESSAGE), "QTY": (LOCKED_QTY_UNITS, LOCKED_QTY_UNIT_MESSAGE)}
+# 단가단위 계산 기준 (property1, services/masterdata/PriceUnit.py). 기본 4개는 고정, 새 단가단위는 직접 고른다.
+DEFAULT_PRICE_BASIS = {"1": "중량", "2": "톤", "3": "수량", "4": "길이"}
+PRICE_BASIS_REQUIRED_MESSAGE = f"단가단위의 계산 기준을 선택해 주세요 ({price_unit_module.BASIS_CHOICES_TEXT})."
+LOCKED_PRICE_BASIS_MESSAGE = "기본 단가기준(Kg · Ton · 수량 · 길이)의 계산 기준은 바꿀 수 없습니다."
 GROUP_PROPERTIES = {code: properties for code, _, properties in CODE_GROUPS}
 GROUP_PROPERTY_COLUMNS = {groupcode: 1 for groupcode, _, _ in CODE_GROUPS}
 ACTIVE_VALUE = "Y"
@@ -246,6 +268,64 @@ def _insert_codes(cursor, rows: list[tuple], conflict_message) -> None:
             raise CodeMasterConflictError(conflict_message(row))
 
 
+def insert_default_codes(cursor, companyid: str, companyname: str, actor: str | None = None) -> None:
+    """고객사 등록 때 기본 코드(DEFAULT_CODES)를 넣는다. 이미 있는 코드는 그대로 둔다."""
+    execute_values(
+        cursor,
+        """INSERT INTO CodeMaster01t (companyid, companyname, groupcode, groupname, code, code_name, property1,
+                                      sort_order, use_yn, created_at, created_by)
+           VALUES %s
+           ON CONFLICT (companyid, groupcode, code) DO NOTHING""",
+        [(companyid, companyname, groupcode, GROUP_NAMES[groupcode], code, name,
+          DEFAULT_PRICE_BASIS.get(code) if groupcode == "PRICE_UNIT" else None, int(code), ACTIVE_VALUE, actor or None)
+         for groupcode, code, name in DEFAULT_CODES],
+        template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP, %s)",
+    )
+
+
+def is_only_default_codes(cursor, companyid: str) -> bool:
+    """이 회사의 코드가 기본 코드(이름까지 그대로)뿐인지 — 고객사 삭제 때 업무 자료로 치지 않기 위해."""
+    cursor.execute("SELECT groupcode, code, code_name FROM CodeMaster01t WHERE companyid = %s", (companyid,))
+    defaults = set(DEFAULT_CODES)
+    return all((groupcode, code, code_name) in defaults for groupcode, code, code_name in cursor.fetchall())
+
+
+def _check_price_basis(cursor, companyid: str, items: list[dict]) -> list[dict]:
+    """단가단위 저장 전 계산 기준(property) 확인 · 정리한 items 를 돌려준다.
+    기본 4개(1~4)는 정해진 값으로 고정, 새 코드는 필수, 수정 때 비워 보내면 지금 값을 그대로 두고,
+    전표에 쓰인 코드는 기준을 바꿀 수 없다 (옛 전표를 고칠 때 금액이 다른 기준으로 다시 계산되므로)."""
+    cursor.execute(
+        "SELECT code, code_name, property1 FROM CodeMaster01t WHERE companyid = %s AND groupcode = 'PRICE_UNIT' AND code = ANY(%s)",
+        (companyid, [item["code"] for item in items]),
+    )
+    current = {}
+    for code, name, label in cursor.fetchall():
+        label = str(label or "").strip()
+        if price_unit_module.label_basis(label) is None:   # 계산 기준이 없던 옛 코드: 지금까지 계산되던 기준
+            label = price_unit_module.BASIS_LABELS[price_unit_module.guess_basis(code, name)]
+        current[str(code)] = label
+    result, changes = [], {}
+    for item in items:
+        code = item["code"]
+        value = str(item.get("property") or "").strip()
+        if code in DEFAULT_PRICE_BASIS:
+            if value and value != DEFAULT_PRICE_BASIS[code]:
+                raise CodeMasterConflictError(LOCKED_PRICE_BASIS_MESSAGE)
+            value = DEFAULT_PRICE_BASIS[code]
+        else:
+            if not value and code in current and not item.get("is_new"):
+                value = current[code]
+            if price_unit_module.label_basis(value) is None:
+                raise CodeMasterConflictError(f"코드 {code}: {PRICE_BASIS_REQUIRED_MESSAGE}")
+            if code in current and not item.get("is_new") and value != current[code]:
+                changes[code] = (current[code], value)
+        result.append({**item, "property": value})
+    error = code_usage_module.price_basis_change_error(cursor, companyid, changes)
+    if error:
+        raise CodeMasterConflictError(error)
+    return result
+
+
 def save_group(companyid: str, companyname: str, groupcode: str, items: list[dict], actor: str | None = None) -> bool:
     groupname = GROUP_NAMES.get(groupcode)
     if groupname is None:
@@ -261,6 +341,8 @@ def save_group(companyid: str, companyname: str, groupcode: str, items: list[dic
                 (companyid, groupcode, [item["code"] for item in items]),
             )
             existing_codes = {row[0] for row in cursor.fetchall()}
+            if groupcode == "PRICE_UNIT":
+                items = _check_price_basis(cursor, companyid, items)
             property_column = f"property{_group_property_index(groupcode)}"
             # 검증은 예전처럼 한 줄씩, 쓰기는 모아서 한 번에 (INSERT 전부 → UPDATE 전부: 같은 코드는 INSERT 가 먼저)
             insert_rows: list[tuple] = []
@@ -269,7 +351,7 @@ def save_group(companyid: str, companyname: str, groupcode: str, items: list[dic
                 code = item["code"]
                 if item.get("is_new"):
                     if code in existing_codes:
-                        raise CodeMasterConflictError(f"코드 {code}가 이미 등록되어 있습니다. 다시 조회해 주세요.")
+                        raise CodeMasterConflictError(f"코드 {code}은(는) 이미 등록되어 있습니다. 다시 조회해 주세요.")
                     properties = [None, None, None, None]
                     properties[_group_property_index(groupcode) - 1] = item.get("property") or None
                     insert_rows.append(
@@ -281,7 +363,7 @@ def save_group(companyid: str, companyname: str, groupcode: str, items: list[dic
                     continue
 
                 if code not in existing_codes:
-                    raise CodeMasterConflictError(f"코드 {code}가 변경되었거나 삭제되었습니다. 다시 조회해 주세요.")
+                    raise CodeMasterConflictError(f"코드 {code}이(가) 변경되었거나 삭제되었습니다. 다시 조회해 주세요.")
                 update_rows.pop(code, None)
                 update_rows[code] = (
                     code, item["codename"], item.get("property") or None, item["sortorder"],
@@ -297,11 +379,14 @@ def save_group(companyid: str, companyname: str, groupcode: str, items: list[dic
                 current_names = {row[0]: (row[1] or "").strip() for row in cursor.fetchall()}
                 renames = {code: (row[1] or "").strip() for code, row in update_rows.items()
                            if (row[1] or "").strip() != current_names.get(code, "")}
+                locked, locked_message = LOCKED_CODES.get(groupcode, ({}, ""))
+                if any(code in locked for code in renames):
+                    raise CodeMasterConflictError(locked_message)
                 rename_error = code_usage_module.common_code_rename_error(cursor, companyid, groupcode, renames)
                 if rename_error:
                     raise CodeMasterConflictError(rename_error)
             _insert_codes(cursor, insert_rows,
-                          lambda row: f"코드 {row[4]}가 이미 등록되어 있습니다. 다시 조회해 주세요.")
+                          lambda row: f"코드 {row[4]}은(는) 이미 등록되어 있습니다. 다시 조회해 주세요.")
             if update_rows:
                 rows = list(update_rows.values())
                 cursor.execute(
@@ -331,7 +416,7 @@ def save_bulk_items(companyid: str, companyname: str, items: list[dict], actor: 
 
     groupcodes = sorted({item["groupcode"] for item in items})
     if any(groupcode not in GROUP_NAMES for groupcode in groupcodes):
-        raise CodeMasterConflictError("정의되지 않은 공통코드 그룹이 포함되어 있습니다.")
+        raise CodeMasterConflictError("없는 코드 그룹이 들어 있습니다. 화면을 새로고침한 뒤 다시 시도해 주세요.")
     seen: set[tuple[str, str]] = set()
     for item in items:
         if not item["code"]:
@@ -340,6 +425,17 @@ def save_bulk_items(companyid: str, companyname: str, items: list[dict], actor: 
         if key in seen:
             raise CodeMasterConflictError(f"업로드 파일에 중복 코드가 있습니다: {key[0]} / {key[1]}")
         seen.add(key)
+    # 단가단위는 계산 기준(중량 · 톤 · 수량 · 길이)이 있어야 한다 (save_group 의 _check_price_basis 와 같은 기준)
+    for item in items:
+        if item["groupcode"] != "PRICE_UNIT":
+            continue
+        value = str(item.get("property") or "").strip()
+        fixed = DEFAULT_PRICE_BASIS.get(item["code"] or "")
+        if fixed and value and value != fixed:
+            raise CodeMasterConflictError(LOCKED_PRICE_BASIS_MESSAGE)
+        if not fixed and price_unit_module.label_basis(value) is None:
+            raise CodeMasterConflictError(f"단가단위 {item['codename'] or item['code']}: {PRICE_BASIS_REQUIRED_MESSAGE}")
+        item["property"] = fixed or value
 
     try:
         with _connect() as connection, connection.cursor() as cursor:
@@ -427,6 +523,9 @@ def delete_codes(companyid: str, groupcode: str, codes: list[str]) -> int:
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                 (f"{companyid}:{groupcode}",),
             )
+            locked, locked_message = LOCKED_CODES.get(groupcode, ({}, ""))
+            if any(code in locked for code in codes):
+                raise CodeMasterConflictError(locked_message)
             # Codes still used by stock / documents cannot be deleted (switch them to 사용중지 instead).
             usage_error = code_usage_module.common_code_usage_error(cursor, companyid, groupcode, codes)
             if usage_error:

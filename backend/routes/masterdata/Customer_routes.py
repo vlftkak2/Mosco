@@ -157,9 +157,9 @@ def get_customer_balance(
     customercode: str = Query(..., min_length=1, max_length=100),
     user: dict = Depends(require_customer_master),
 ):
-    """거래처 사용중지 전 경고용: 현재 미수 · 미지급 잔액 (읽기 전용, 로그인 회사 거래처만)."""
+    """거래처 사용중지 전 경고용: 현재 미수 · 미지급 잔액 (부가세 포함 = 실제 받을 · 줄 돈, 읽기 전용, 로그인 회사 거래처만)."""
     try:
-        return {"success": True, **ledger_module.customer_balance(user["companyid"], customercode)}
+        return {"success": True, **ledger_module.customer_balance(user["companyid"], customercode, with_vat=True)}
     except Exception as error:
         raise HTTPException(status_code=500, detail="거래처 잔액을 조회하지 못했습니다.") from error
 

@@ -8,6 +8,7 @@ from config import DB_CONFIG
 from services.inventory.CurrentStock import user_name_sql
 # 법인등록번호 검증 · 표시 형식은 사업장관리와 같은 규칙 (같은 company01t.corporationno 칸을 함께 쓴다)
 from services.masterdata.Workplace import _format as _format_number, valid_corporationno
+from services.masterdata import CodeMaster as code_master
 from services.masterdata import LicenseCharge as license_charge
 from services.masterdata.Workplace import ensure_unique_businessno
 
@@ -55,7 +56,7 @@ class CompanyInput(BaseModel):
     def validate_stock_open(cls, value):
         value = str(value or "N").strip().upper()
         if value not in {"Y", "N"}:
-            raise ValueError("재고 공개는 Y 또는 N 만 사용할 수 있습니다.")
+            raise ValueError("재고 공개 여부를 선택해 주세요.")
         return value
 
     @field_validator("ai_monthly_limit", mode="before")
@@ -73,7 +74,7 @@ class CompanyInput(BaseModel):
     def validate_plan(cls, value: str) -> str:
         value = str(value or "").strip().upper()
         if value not in {"BASIC", "EXTENDED"}:
-            raise ValueError("요금제는 BASIC 또는 EXTENDED만 사용할 수 있습니다.")
+            raise ValueError("서비스 유형은 기본형 또는 확장형만 선택할 수 있습니다.")
         return value
 
     @field_validator("company_status")
@@ -95,7 +96,7 @@ class CompanyInput(BaseModel):
         if self.stock_open_yn == "N":
             self.stock_open_date = None
         if self.companyid == "001" and self.stock_open_yn == "Y":
-            raise ValueError("플랫폼 운영사(001)는 재고 공개 대상이 아닙니다.")
+            raise ValueError("플랫폼 운영사(모스코)는 재고 공개 대상이 아닙니다.")
         return self
 
     @model_validator(mode="after")
@@ -227,6 +228,8 @@ def create_company(data: CompanyInput, actor: str | None = None):
         license_charge.save_setting(cursor, data.companyid, data.license_unit_price, actor)
         license_charge.close_months(cursor, data.companyid, actor)  # 과금 시작이 지난달 이전이면 그 달들을 지금 설정으로 채움
         _save_ai_limit(cursor, data.companyid, data.ai_monthly_limit, actor)
+        # 기본 코드 (단가기준 4개 · 수량단위 EA): 없으면 매입 · 매출을 저장할 수 없다
+        code_master.insert_default_codes(cursor, data.companyid, data.companyname, actor)
         item["ai_monthly_limit"] = data.ai_monthly_limit
         return item
 
@@ -249,7 +252,7 @@ def update_company(companyid: str, data: CompanyInput, actor: str | None = None)
             raise ValueError("등록된 고객사 코드는 변경할 수 없습니다.")
         if companyid == "001" and str(data.company_status or "").upper() != "ACTIVE":
             # 운영사를 정지하면 최종관리자를 포함한 전원이 로그인하지 못한다
-            raise ValueError("모스코(001)의 이용 상태는 ACTIVE 외로 바꿀 수 없습니다.")
+            raise ValueError("플랫폼 운영사(모스코)의 이용 상태는 '이용중'에서 바꿀 수 없습니다.")
         # 고치기 전 라이선스 개수 · 비용으로 지난달까지 먼저 확정 → 고친 값은 이번 달부터만 반영
         license_charge.close_months(cursor, companyid, actor)
         cursor.execute("SELECT license_end FROM company01t WHERE companyid = %s FOR UPDATE", (companyid,))
@@ -296,6 +299,8 @@ def update_company(companyid: str, data: CompanyInput, actor: str | None = None)
 
 # 고객사를 지울 때 함께 지우는 테이블 (계정 · 메뉴권한). 그 밖에 companyid 칸이 있는 테이블에 자료가 있으면 업무 자료로 보고 삭제를 막는다.
 _COMPANY_ACCOUNT_TABLES = {"company01t", "user01t", "usermenupermission01t", "company_license01t", "company_license_charge01t", "company_ai_quota01t"}
+# 시스템이 자동으로 남기는 기록 (고객사 등록 · 로그인 때 생김) — 업무 자료가 아니므로 삭제를 막지 않고, 지운 뒤에도 그대로 남겨 둔다.
+_COMPANY_LOG_TABLES = {"audit_log01t", "access_log01t"}
 
 
 def delete_company(companyid: str) -> bool:
@@ -303,7 +308,7 @@ def delete_company(companyid: str) -> bool:
     업무 자료(전표 · 재고 · 거래처 · 코드 · 게시글 등)나 확정된 라이선스 청구가 하나라도 있으면 막고 이용상태 변경을 안내한다.
     자료가 없으면 메뉴권한 → 계정 → 고객사 순서로 한 번에 지운다."""
     if companyid == "001":
-        raise ValueError("플랫폼 운영사(001)는 삭제할 수 없습니다.")
+        raise ValueError("플랫폼 운영사(모스코)는 삭제할 수 없습니다.")
     with _connect() as connection, connection.cursor() as cursor:
         cursor.execute("SELECT companyname FROM company01t WHERE companyid = %s FOR UPDATE", (companyid,))
         if not cursor.fetchone():
@@ -320,20 +325,19 @@ def delete_company(companyid: str) -> bool:
                ORDER BY c.table_name"""
         )
         tables = [row[0] for row in cursor.fetchall()
-                  if row[0] not in _COMPANY_ACCOUNT_TABLES and not row[0].endswith("_backup")]
-        used = []
+                  if row[0] not in _COMPANY_ACCOUNT_TABLES and row[0] not in _COMPANY_LOG_TABLES
+                  and not row[0].endswith("_backup")]
         for table in tables:
+            # 등록 때 자동으로 넣은 기본 코드만 있으면 업무 자료가 아니다 (이름을 바꾸거나 코드를 더 넣었으면 업무 자료)
+            if table == "codemaster01t" and code_master.is_only_default_codes(cursor, companyid):
+                continue
             cursor.execute(f'SELECT 1 FROM "{table}" WHERE companyid = %s LIMIT 1', (companyid,))
             if cursor.fetchone():
-                used.append(table)
-        if used:
-            raise ValueError(
-                "업무 자료가 있는 고객사는 삭제할 수 없습니다. 이용상태를 종료로 변경해 주세요. "
-                f"(자료가 있는 곳: {', '.join(used[:5])}{' 외' if len(used) > 5 else ''})"
-            )
+                raise ValueError("업무 자료가 있는 고객사는 삭제할 수 없습니다. 이용상태를 종료로 변경해 주세요.")
         cursor.execute("DELETE FROM company_license_charge01t WHERE companyid = %s", (companyid,))
         cursor.execute("DELETE FROM company_license01t WHERE companyid = %s", (companyid,))
         cursor.execute("DELETE FROM company_ai_quota01t WHERE companyid = %s", (companyid,))
+        cursor.execute("DELETE FROM codemaster01t WHERE companyid = %s", (companyid,))   # 기본 코드뿐 (위에서 확인)
         cursor.execute("DELETE FROM usermenupermission01t WHERE companyid = %s", (companyid,))
         cursor.execute("DELETE FROM user01t WHERE companyid = %s", (companyid,))
         cursor.execute("DELETE FROM company01t WHERE companyid = %s", (companyid,))

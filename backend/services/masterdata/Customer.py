@@ -29,7 +29,7 @@ def _ensure_opening_editable(cursor, companyid: str) -> None:
     through = month_close_module.closed_through(cursor, companyid)
     if through:
         raise ValueError(
-            f"{through:%Y-%m}월까지 월마감되어 기초 미수금 · 미지급금을 바꿀 수 없습니다. "
+            f"{through:%Y}년 {through.month}월까지 월마감되어 기초 미수금 · 미지급금을 바꿀 수 없습니다. "
             "차액은 수금/지급 전표로 처리하거나 월마감을 취소한 뒤 바꿔 주세요."
         )
 
@@ -41,7 +41,7 @@ def _safe_message(error: Exception) -> str:
     if getattr(error, "pgcode", None) == "23505":
         return "이미 등록된 값이 있어 저장하지 못했습니다. 거래처 코드 · 사업자번호 중복을 확인해 주세요."
     _logger.exception("customer service error")
-    return "처리 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요."
+    return "거래처 정보를 처리하지 못했습니다. 잠시 후 다시 시도해 주세요."
 
 
 class CustomModifyRequest(BaseModel):
@@ -272,7 +272,7 @@ def _validate_customer_references(cursor, item: CustomModifyRequest, original_ba
             (item.companyid, item.bankcode),
         )
         if not cursor.fetchone():
-            return {"success": False, "message": f"은행코드 '{item.bankcode}'는 사용할 수 없습니다. 기본정보관리에서 은행을 확인해 주세요."}
+            return {"success": False, "message": f"은행코드 '{item.bankcode}'은(는) 사용할 수 없습니다. 기본정보관리에서 은행을 확인해 주세요."}
 
     return {"success": True}
 
@@ -299,7 +299,7 @@ def _validate_customer_batch_references(cursor, items: List[CustomModifyRequest]
         )
         missing_banks = bank_values - {row[0] for row in cursor.fetchall()}
         if missing_banks:
-            return {"success": False, "message": "기본정보관리-은행코드를 입력해주세요"}
+            return {"success": False, "message": "은행을 선택해 주세요."}
 
     return {"success": True}
 
@@ -349,9 +349,9 @@ def CustomerCreate(item: CustomModifyRequest, actor: str | None = None):
         conn.commit()
         
         if cursor.rowcount > 0:
-            return {"success": True, "customercode": customercode, "message": f"거래처 정보 등록 완료! ({customercode})"}
+            return {"success": True, "customercode": customercode, "message": f"거래처를 등록했습니다 ({customercode})."}
         else:
-            return {"success": False, "message": "업데이트 실패"} 
+            return {"success": False, "message": "거래처 정보를 저장하지 못했습니다. 다시 시도해 주세요."} 
 
     except Exception as e: # 이 except 블록이 누락되었는지 확인하세요!
         return {"success": False, "message": _safe_message(e)}
@@ -440,7 +440,7 @@ def CustomerBulkCreate(items: List[CustomModifyRequest], actor: str | None = Non
             execute_values(cursor, query, values, page_size=1000)
         conn.commit()
         message = f"거래처 {len(items)}건을 일괄 등록했습니다."
-        # 경고만 (막지 않음): 사용중지로 올렸는데 기초 미수 · 미지급이 남은 거래처는 수금 · 지급 등록에서 고를 수 없다
+        # 알림만 (막지 않음): 사용중지로 올렸는데 기초 미수 · 미지급이 남은 거래처 (수금 · 지급 등록은 할 수 있음)
         unpaid_inactive = [
             f"{item.customername} ({code})"
             for item, code in zip(items, assigned_codes)
@@ -449,7 +449,7 @@ def CustomerBulkCreate(items: List[CustomModifyRequest], actor: str | None = Non
         if unpaid_inactive:
             message += (f" 사용중지인데 미수 · 미지급 잔액이 있는 거래처 {len(unpaid_inactive)}건: "
                         f"{', '.join(unpaid_inactive[:10])}{' 외' if len(unpaid_inactive) > 10 else ''}"
-                        " — 수금 · 지급 등록에서 고를 수 없습니다.")
+                        " (수금 · 지급 등록은 할 수 있습니다).")
         return {"success": True, "count": len(items), "codes": assigned_codes, "generated_codes": generated_codes,
                 "message": message, "inactive_with_balance": unpaid_inactive}
     except Exception as e:
@@ -515,7 +515,7 @@ def CustomerModify(item: CustomModifyRequest, actor: str | None = None, update_o
         conn.commit()
 
         if updated > 0:
-            return {"success": True, "message": "거래처 정보가 성공적으로 변경되었습니다."}
+            return {"success": True, "message": "거래처 정보를 저장했습니다."}
         return {"success": False, "message": "일치하는 거래처를 찾을 수 없습니다."}
 
     except Exception as e:   # 등록과 같이 실패 사유를 돌려준다 (예전에는 500 '알 수 없는 오류'로 끝났다)

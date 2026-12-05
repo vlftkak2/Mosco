@@ -13,6 +13,7 @@ import {
 import { TableVirtuoso } from 'react-virtuoso';
 import { loadXLSXOrNotify } from '../../utils/excelSafe';
 import { applyExcelHeaderStyle } from '../../utils/excelHeaderStyle';
+import { baseQuantity, basisOfUnit, roundMoney } from '../../utils/priceBasis';
 import sharedClasses from '../../styles/pages/ManagementShared.module.css';
 import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import codeClasses from '../../styles/pages/CodeMasterPage.module.css';
@@ -201,19 +202,16 @@ const amountOf = (row, priceUnits = []) => {
   const qty = Number(row.qty);
   const length = Number(row.length);
   if (!Number.isFinite(weight) || !Number.isFinite(price)) return '';
-  const unitName = priceUnits.find((option) => option.code === row.unit)?.name || '';
-  const unitToken = `${row.unit || ''} ${unitName}`.toLocaleUpperCase();
-  const quantity = /TON|톤/.test(unitToken) ? weight / 1000
-    : /QTY|수량|^EA\b/.test(unitToken) ? qty
-      : /LENGTH|길이|\bM(?:ETER)?\b/.test(unitToken) ? length : weight;
+  // 계산 기준 = 단가단위의 '계산 기준' (utils/priceBasis, 서버 PriceUnit 과 같은 규칙)
+  const quantity = baseQuantity(basisOfUnit(row.unit, priceUnits), { weight, qty, length });
   if (!Number.isFinite(quantity)) return '';
-  return (quantity * price).toFixed(2);
+  return roundMoney(quantity * price).toFixed(2);
 };
 const vatAmountOf = (row, priceUnits = []) => {
   const supplyText = amountOf(row, priceUnits);
   if (supplyText === '') return '';
   const supply = Number(supplyText);
-  return Number.isFinite(supply) ? (Math.round(supply * 0.1 * 100) / 100).toFixed(2) : '';
+  return Number.isFinite(supply) ? roundMoney(supply * 0.1).toFixed(2) : '';
 };
 const totalAmountOf = (row, priceUnits = []) => {
   const supplyText = amountOf(row, priceUnits);
@@ -1213,7 +1211,7 @@ const DetailCells = memo(function DetailCells({ row, index, selected, disabled, 
             }}
             className={`${codeClasses.cellInput} ${RIGHT_ALIGN_FIELDS.has(key) ? inboundClasses.numberInput : ''} ${(key === 'manager' && managerEditable) || (['receptdate', 'adjweight', 'description'].includes(key) && !disabled) ? '' : classes.autoFilledInput} ${key === 'adjweight' ? classes.amountInput : ''} ${key === 'current_qty' || key === 'current_weight' || key === 'unit' ? classes.currentStockInput : ''} ${key === 'unit' ? classes.itemCodePickerInput : ''}`}
             aria-label={label}
-            title={key === 'unit' ? `${label} - 더블클릭하여 마스터에서 선택` : key === 'adjweight' ? '중량에서 더하거나(+) 뺄(-) 중량. 총중량 = 중량 + 조정' : undefined}
+            title={key === 'unit' ? `${label} - 더블클릭하여 목록에서 선택` : key === 'adjweight' ? '중량에서 더하거나(+) 뺄(-) 중량. 총중량 = 중량 + 조정' : undefined}
             data-row-id={row.id}
             data-field={key}
             type={key === 'receptdate' ? 'date' : 'text'}
@@ -1433,7 +1431,7 @@ export default function OutboundRegisterPage() {
       return;
     }
     if (hasPendingChanges) {
-      notifications.show({ title: '저장되지 않은 변경사항', message: '수정한 내용을 먼저 저장한 뒤 출력해 주세요. 출력은 저장된 전표 기준입니다.', color: 'orange' });
+      notifications.show({ title: '저장되지 않은 변경 사항', message: '수정한 내용을 먼저 저장한 뒤 출력해 주세요. 출력은 저장된 전표 기준입니다.', color: 'orange' });
       return;
     }
     setPrintKind(kind);
@@ -1914,7 +1912,7 @@ export default function OutboundRegisterPage() {
 
   const openReceipt = useCallback(async (receiptno, allowDiscard = false) => {
     if (hasPendingChanges && !allowDiscard) {
-      notifications.show({ title: '저장되지 않은 변경사항', message: '현재 매출 내용을 먼저 저장해 주세요.', color: 'orange' });
+      notifications.show({ title: '저장되지 않은 변경 사항', message: '현재 매출 내용을 먼저 저장해 주세요.', color: 'orange' });
       return false;
     }
     openRequestRef.current.controller?.abort();
@@ -2380,7 +2378,7 @@ export default function OutboundRegisterPage() {
   const addDetail = useCallback(() => {
     if (saving) return;
     if (selectedReceiptno && hasPendingChanges) {
-      notifications.show({ title: '저장되지 않은 변경사항', message: '기존 전표의 변경사항을 먼저 저장하거나 취소한 뒤 새 매출를 시작해 주세요.', color: 'orange' });
+      notifications.show({ title: '저장되지 않은 변경 사항', message: '기존 전표의 변경 내용을 저장하거나 취소한 뒤 새 매출을 시작해 주세요.', color: 'orange' });
       return;
     }
     cancelPendingOpen();
@@ -2637,7 +2635,7 @@ export default function OutboundRegisterPage() {
     if (sameCustomerIndex >= 0) {
       notifications.show({
         title: '기타비용 거래처 확인',
-        message: `${sameCustomerIndex + 1}행: 비용여부 '예'의 거래처는 매출처와 다른 거래처를 입력해 주세요. 매출처 부담이면 '아니오'로 선택해 주세요.`,
+        message: `${sameCustomerIndex + 1}행: 비용여부가 '예'이면 매출처가 아닌 다른 거래처를 입력해 주세요. 매출처가 부담하는 비용이면 '아니오'를 선택해 주세요.`,
         color: 'orange',
         position: 'bottom-right',
         autoClose: 8000,
@@ -2754,7 +2752,7 @@ export default function OutboundRegisterPage() {
       return false;
     }
     if (selectedReceiptno && !hasPendingChanges) {
-      notifications.show({ title: '저장할 변경사항이 없습니다', message: '현재고 조회에서 매출할 재고를 추가한 뒤 저장해 주세요.', color: 'orange' });
+      notifications.show({ title: '저장할 내용 없음', message: '현재고 조회에서 매출할 재고를 추가한 뒤 저장해 주세요.', color: 'orange' });
       return false;
     }
     const sourceHeader = header;
@@ -2824,7 +2822,7 @@ export default function OutboundRegisterPage() {
       notifications.show({
         title: '매출 저장 완료',
         message: data.group_count > 1
-          ? `${data.group_count}개 매출전표 등록 완료 (${(data.receipt_numbers || []).join(', ')}) / 상세 ${data.saved_count}건`
+          ? `상세 ${data.saved_count}건을 매출전표 ${data.group_count}개로 나누어 저장했습니다 (${(data.receipt_numbers || []).join(', ')}).`
           : `${data.receiptno} 전표의 상세 ${data.saved_count}건을 저장했습니다.`,
         color: 'teal',
       });
@@ -2934,7 +2932,7 @@ export default function OutboundRegisterPage() {
   const runSearch = useCallback(() => {
     const nextFilters = Object.fromEntries(Object.entries(filterInputs).map(([key, value]) => [key, String(value || '').trim()]));
     if (nextFilters.date_from && nextFilters.date_to && nextFilters.date_from > nextFilters.date_to) {
-      notifications.show({ title: '날짜 범위 확인', message: '시작일이 종료일보다 뒤에 올 수 없습니다.', color: 'orange' });
+      notifications.show({ title: '날짜 범위 확인', message: '시작일은 종료일보다 늦을 수 없습니다.', color: 'orange' });
       return;
     }
     setFilters(nextFilters);
@@ -2986,7 +2984,7 @@ export default function OutboundRegisterPage() {
       return;
     }
     if (hasPendingChanges) {
-      notifications.show({ title: '저장되지 않은 변경사항', message: '삭제 전에 현재 변경사항을 먼저 정리해 주세요.', color: 'orange' });
+      notifications.show({ title: '저장되지 않은 변경 사항', message: '삭제하기 전에 변경 내용을 저장하거나 취소해 주세요.', color: 'orange' });
       return;
     }
     // 매입등록과 같게: 막는 사유(월마감 · 승인 대기 · 반품 · 세금계산서)가 이미 있으면 확인 대신 바로 사유를 보여 준다
@@ -3359,11 +3357,11 @@ export default function OutboundRegisterPage() {
               {/* 선택한 매출전표의 거래명세서 / 납품송장 출력 */}
               <Group gap={6} wrap="nowrap" className={classes.printActions}>
                 <Button size="xs" variant="default" leftSection={<IconFileInvoice size={15} />} onClick={() => openPrint('statement')}
-                  disabled={!selectedReceiptno || detailLoading} title={selectedReceiptno ? '선택한 매출전표의 거래명세서를 출력합니다' : '목록에서 매출전표를 먼저 선택하세요'}>
+                  disabled={!selectedReceiptno || detailLoading} title={selectedReceiptno ? '선택한 매출전표의 거래명세서를 출력합니다' : '목록에서 매출전표를 먼저 선택해 주세요'}>
                   거래명세서 출력
                 </Button>
                 <Button size="xs" variant="default" leftSection={<IconTruckDelivery size={15} />} onClick={() => openPrint('delivery')}
-                  disabled={!selectedReceiptno || detailLoading} title={selectedReceiptno ? '선택한 매출전표의 납품송장을 출력합니다' : '목록에서 매출전표를 먼저 선택하세요'}>
+                  disabled={!selectedReceiptno || detailLoading} title={selectedReceiptno ? '선택한 매출전표의 납품송장을 출력합니다' : '목록에서 매출전표를 먼저 선택해 주세요'}>
                   송장 출력
                 </Button>
               </Group>
@@ -3421,7 +3419,7 @@ export default function OutboundRegisterPage() {
             )}
             {!detailLoading && !rows.length && (
               <Box className={inboundClasses.emptyDetailMessage}>
-                {selectedReceiptno ? '매출 상세가 없습니다.' : '매출일자·매출처·창고를 입력한 뒤 [현재고 조회]로 매출할 재고를 선택하세요.'}
+                {selectedReceiptno ? '매출 상세가 없습니다.' : '매출일자·매출처·창고를 입력한 뒤 [현재고 조회]로 매출할 재고를 선택해 주세요.'}
               </Box>
             )}
           </Box>

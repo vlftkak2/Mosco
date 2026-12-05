@@ -82,7 +82,7 @@ def list_requests(
     user: dict = Depends(security_module.get_current_user),
 ):
     if date_from and date_to and date_from > date_to:
-        raise HTTPException(status_code=422, detail="시작일은 종료일보다 뒤일 수 없습니다.")
+        raise HTTPException(status_code=422, detail="시작일은 종료일보다 늦을 수 없습니다.")
     return _call(approval_module.list_requests, user, scope, status, target, q, page, page_size, date_from, date_to)
 
 

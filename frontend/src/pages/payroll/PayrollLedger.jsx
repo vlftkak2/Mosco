@@ -104,8 +104,8 @@ export default function PayrollLedger() {
 
   const changeYm = (value) => { if (value) { setPayym(value); void load({ mode: 'month', payym: value }); } };
   const searchPeriod = (next = range) => {
-    if (!next.from || !next.to) { notifications.show({ title: '기간 확인', message: '시작월과 끝월을 입력해 주세요.', color: 'red' }); return; }
-    if (next.from > next.to) { notifications.show({ title: '기간 확인', message: '시작월이 끝월보다 늦습니다.', color: 'red' }); return; }
+    if (!next.from || !next.to) { notifications.show({ title: '기간 확인', message: '시작월과 종료월을 입력해 주세요.', color: 'red' }); return; }
+    if (next.from > next.to) { notifications.show({ title: '기간 확인', message: '시작월은 종료월보다 늦을 수 없습니다.', color: 'red' }); return; }
     setRange(next);
     void load({ mode: 'period', ...next });
   };
@@ -253,7 +253,7 @@ export default function PayrollLedger() {
               <input type="month" aria-label="시작월" value={range.from} onChange={(e) => { const from = e.currentTarget.value; setRange((r) => ({ ...r, from })); }}
                 onKeyDown={(e) => { if (e.key === 'Enter') searchPeriod(); }} />
               <span className={dk.rangeDash}>–</span>
-              <input type="month" aria-label="끝월" value={range.to} onChange={(e) => { const to = e.currentTarget.value; setRange((r) => ({ ...r, to })); }}
+              <input type="month" aria-label="종료월" value={range.to} onChange={(e) => { const to = e.currentTarget.value; setRange((r) => ({ ...r, to })); }}
                 onKeyDown={(e) => { if (e.key === 'Enter') searchPeriod(); }} />
             </div>
             <button type="button" className={dk.goButton} onClick={() => searchPeriod()} disabled={loading}>

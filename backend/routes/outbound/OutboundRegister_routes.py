@@ -32,7 +32,7 @@ def get_available_stock(
     user: dict = Depends(security_module.get_current_user),
 ):
     if date_from and date_to and date_from > date_to:
-        raise HTTPException(status_code=422, detail="재고 시작일은 종료일보다 뒤일 수 없습니다.")
+        raise HTTPException(status_code=422, detail="재고 시작일은 종료일보다 늦을 수 없습니다.")
     try:
         return {"success": True, **outbound_module.list_available_stock(
             user["companyid"], page, page_size, item_search, warehouse_search,
@@ -58,7 +58,7 @@ def get_receipts(
     user: dict = Depends(security_module.get_current_user),
 ):
     if date_from and date_to and date_from > date_to:
-        raise HTTPException(status_code=422, detail="시작일은 종료일보다는 뒤에 올 수 없습니다.")
+        raise HTTPException(status_code=422, detail="시작일은 종료일보다 늦을 수 없습니다.")
     try:
         return {"success": True, **outbound_module.list_receipts(
             user["companyid"], page, page_size, q, date_from, date_to,
@@ -123,7 +123,7 @@ def _save_receipt(data: outbound_module.OutboundSaveRequest, user: dict, is_new:
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
-        raise HTTPException(status_code=500, detail="매출 저장 중 오류가 발생했습니다.") from error
+        raise HTTPException(status_code=500, detail="매출전표를 저장하지 못했습니다. 다시 시도해 주세요.") from error
 
 
 @router.post("/receipts")
@@ -163,7 +163,7 @@ def update_receipt_managers(
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
-        raise HTTPException(status_code=500, detail="담당자 수정 중 오류가 발생했습니다.") from error
+        raise HTTPException(status_code=500, detail="담당자를 바꾸지 못했습니다. 다시 시도해 주세요.") from error
 
 
 @router.patch("/receipts/{receiptno}/sales-fields")
@@ -190,7 +190,7 @@ def update_receipt_sales_fields(
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
-        raise HTTPException(status_code=500, detail="매출전표 수정 중 오류가 발생했습니다.") from error
+        raise HTTPException(status_code=500, detail="매출전표를 수정하지 못했습니다. 다시 시도해 주세요.") from error
 
 
 @router.delete("/receipts/{receiptno}")
@@ -208,4 +208,4 @@ def delete_receipt(receiptno: str, user: dict = Depends(security_module.get_curr
     except HTTPException:
         raise
     except Exception as error:
-        raise HTTPException(status_code=500, detail="매출 삭제 중 오류가 발생했습니다.") from error
+        raise HTTPException(status_code=500, detail="매출전표를 삭제하지 못했습니다. 다시 시도해 주세요.") from error

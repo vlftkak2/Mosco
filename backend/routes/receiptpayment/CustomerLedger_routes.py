@@ -16,7 +16,7 @@ router = APIRouter(
 
 def _check_period(date_from: date, date_to: date):
     if date_from > date_to:
-        raise HTTPException(status_code=422, detail="시작일은 종료일보다 뒤일 수 없습니다.")
+        raise HTTPException(status_code=422, detail="시작일은 종료일보다 늦을 수 없습니다.")
 
 
 @router.get("/settings")

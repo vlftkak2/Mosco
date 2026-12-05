@@ -40,9 +40,10 @@ def t05():
                           VALUES (%s, %s, 'ACTIVE', 20, 'pytest')""", (C, NAME))
         cursor.execute("SELECT menuid FROM menucatalog01t WHERE access_scope = 'COMPANY' AND assignable AND useyn = 'Y'")
         all_menus = [r[0] for r in cursor.fetchall()]
-        users = ((ADMIN, "SUBMASTER", all_menus), (W1, "USER", ["HOME", "EAPPROVAL"]), (W2, "USER", ["HOME", "EAPPROVAL"]),
-                 (A1, "USER", ["HOME", "EAPPROVAL"]), (A2, "USER", ["HOME", "EAPPROVAL"]),
-                 (FM, "USER", ["HOME", "EAPPROVAL_FORM"]), (NOE, "USER", ["HOME"]))
+        # 결재 문서 화면 권한 전부 (0028 부터 화면마다) · 결재 관리 화면 권한 전부
+        docs = ["HOME", "EAPPROVAL", "EAPPROVAL_DRAFTS", "EAPPROVAL_MINE", "EAPPROVAL_INBOX", "EAPPROVAL_LEAVE"]
+        users = ((ADMIN, "SUBMASTER", all_menus), (W1, "USER", docs), (W2, "USER", docs), (A1, "USER", docs), (A2, "USER", docs),
+                 (FM, "USER", ["HOME", "EAPPROVAL_FORM", "EAPPROVAL_FORM_MANAGE", "EAPPROVAL_LEAVE_SETTING"]), (NOE, "USER", ["HOME"]))
         for index, (email, authority, menus) in enumerate(users):
             sid = fixtures_data.SESSIONS.get(email) or secrets.token_hex(16)   # 다시 만들 때도 같은 접속 번호 (세션 전체 api 가 토큰을 기억함)
             fixtures_data.SESSIONS[email] = sid
@@ -269,8 +270,8 @@ def test_06_snapshot_and_pending_admin(api):
     no = submit(api, W1)["docno"]
     lines(api, REPORT=[A2])
     assert steps(no) == [(1, A1, "WAIT"), (2, A2, "WAIT")], "결재선을 바꿔도 신청된 문서는 그대로"
-    # 1차 결재자가 전자결재 권한을 잃으면 결재 못 함 → 진행 문서에 '결재 멈춤'
-    set_menu(A1, "EAPPROVAL", False)
+    # 1차 결재자가 결재함 권한을 잃으면 결재 못 함 → 진행 문서에 '결재 멈춤'
+    set_menu(A1, "EAPPROVAL_INBOX", False)
     try:
         act(api, A1, no, "approve", expect=403)
         pending = ok(api.get(f"{BASE}/admin/pending", FM))
@@ -293,7 +294,7 @@ def test_06_snapshot_and_pending_admin(api):
         act(api, W2, no, "approve")
         assert change(FM, 1, A2).status_code == 400        # 이미 결재한 단계
     finally:
-        set_menu(A1, "EAPPROVAL", True)
+        set_menu(A1, "EAPPROVAL_INBOX", True)
     # 관리자 반려: 권한 · 사유 필수 · 처리 뒤 다시 X
     assert api.post(f"{BASE}/admin/docs/{no}/reject", W1, json={"comment": "x"}).status_code == 403
     assert api.post(f"{BASE}/admin/docs/{no}/reject", FM, json={"comment": " "}).status_code == 400

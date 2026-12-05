@@ -40,6 +40,7 @@ from zoneinfo import ZoneInfo
 import db as _db
 from services.closing import MonthClose as month_close_module
 from services.control import reservation as reservation_module
+from services.masterdata import PriceUnit as price_unit_module
 from validation_messages import josa
 
 KST = ZoneInfo("Asia/Seoul")
@@ -165,30 +166,36 @@ def _now_text() -> str:
 
 
 # ── 금액 ─────────────────────────────────────────────────────────
-def _price_units(cursor, companyid: str) -> dict:
-    cursor.execute(
-        "SELECT code, code_name FROM codemaster01t WHERE companyid = %s AND groupcode = 'PRICE_UNIT'",
-        (companyid,),
-    )
-    return {code: name or "" for code, name in cursor.fetchall()}
-
-
 def _line_amount(line: dict, units: dict) -> Decimal:
-    """매입 · 매출 한 줄 공급가: 직접 넣은 공급가가 있으면 그 값, 없으면 저장 때와 같은 단가기준 계산."""
+    """매입 · 매출 한 줄 공급가: 직접 넣은 공급가가 있으면 그 값, 없으면 저장 때와 같은 계산
+    (units = PriceUnit.load — 단가단위의 '계산 기준')."""
     if _num(line.get("supplyamt")) != 0:
         return _num(line.get("supplyamt"))
-    unit = str(line.get("unit") or "").strip()
-    token = f"{unit} {units.get(unit, '')}".upper()
-    weight, qty, length, price = _num(line.get("weight")), _num(line.get("qty")), _num(line.get("length")), _num(line.get("unitprice"))
-    if "TON" in token or "톤" in token:
-        basis = weight / Decimal("1000")
-    elif "QTY" in token or "수량" in token or token.strip() in {"EA", "PCS", "COUNT"}:
-        basis = qty
-    elif "LENGTH" in token or "길이" in token or token.strip() in {"M", "METER"}:
-        basis = length
-    else:
-        basis = weight
-    return (basis * price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    basis = price_unit_module.basis_of(units, line.get("unit"))
+    return price_unit_module.supply_amount(basis, _num(line.get("weight")), _num(line.get("qty")),
+                                           _num(line.get("length")), _num(line.get("unitprice")))
+
+
+def _with_lot_length(cursor, companyid: str, lines: list) -> list:
+    """매출 입력 줄에는 길이가 없다 (매출 저장은 재고 로트의 길이로 계산) → 길이 기준 단가 금액이 0 이 되지 않게
+    로트 길이를 채운다. 지금 재고에 없으면(다 나간 재고) 그 재고를 쓴 매출상세의 길이."""
+    keys = sorted({(str(l.get("stocksourcetype") or "").strip().upper(), str(l.get("stocksourceno") or "").strip(),
+                    int(l.get("stocksourceline") or 0)) for l in lines if l.get("length") in (None, "") and l.get("stocksourceno")})
+    if not keys:
+        return lines
+    cursor.execute(
+        """SELECT k.t, k.n, k.l, COALESCE(s.length, o.length)
+           FROM unnest(%s::varchar[], %s::varchar[], %s::integer[]) AS k(t, n, l)
+           LEFT JOIN currentstock01t s ON s.companyid = %s AND UPPER(s.sourcetype) = k.t AND s.sourceno = k.n AND s.sourceline = k.l
+           LEFT JOIN LATERAL (SELECT length FROM outbound02t d
+                              WHERE d.companyid = %s AND UPPER(d.stocksourcetype) = k.t AND d.stocksourceno = k.n AND d.stocksourceline = k.l
+                              LIMIT 1) o ON TRUE""",
+        ([k[0] for k in keys], [k[1] for k in keys], [k[2] for k in keys], companyid, companyid),
+    )
+    lengths = {(t, n, int(l)): length for t, n, l, length in cursor.fetchall()}
+    return [{**line, "length": lengths.get((str(line.get("stocksourcetype") or "").strip().upper(), str(line.get("stocksourceno") or "").strip(),
+                                            int(line.get("stocksourceline") or 0)))}
+            if line.get("length") in (None, "") and line.get("stocksourceno") else line for line in lines]
 
 
 def _payload_amounts(cursor, companyid: str, target: str, item: dict) -> tuple[Decimal, Decimal]:
@@ -198,8 +205,11 @@ def _payload_amounts(cursor, companyid: str, target: str, item: dict) -> tuple[D
         return sum((sum((_num(row.get(k)) for k in keys), ZERO) for row in item.get("items") or []), ZERO), ZERO
     if target in RETURN_TARGETS:
         return _return_amount(cursor, companyid, target, item), ZERO
-    units = _price_units(cursor, companyid)
-    goods = sum((_line_amount(line, units) for line in item.get("items") or []), ZERO)
+    units = price_unit_module.load(cursor, companyid)
+    lines = item.get("items") or []
+    if target == "OUTBOUND":
+        lines = _with_lot_length(cursor, companyid, lines)
+    goods = sum((_line_amount(line, units) for line in lines), ZERO)
     expenses = sum((_num(row.get("supplyamt")) for row in item.get("expenses") or []), ZERO)
     return goods, expenses
 
@@ -217,17 +227,14 @@ def _return_lines(cursor, companyid: str, target: str, item: dict) -> list[dict]
         (companyid, str(item.get("orgreceiptno") or "").strip(), linenos),
     )
     org = {int(r[0]): r for r in cursor.fetchall()}
-    units = _price_units(cursor, companyid)
-    names = {name: code for code, name in units.items()}
+    units = price_unit_module.load(cursor, companyid)
     result = []
     for line in lines:
         row = org.get(int(line.get("orglineno") or 0))
         if not row:
             continue
         _n, name, th, wd, ln, qty, weight, unit, price, supply, st, sn, sl = row
-        code = names.get(str(unit or "").strip(), str(unit or "").strip())
-        token = f"{code} {units.get(code, unit or '')}".upper()
-        by_qty = any(word in token for word in ("수량", "QTY", "길이", "LENGTH", "COUNT")) or token.strip() in {"EA", "PCS", "M", "METER"}
+        by_qty = price_unit_module.share_basis(price_unit_module.basis_of(units, unit)) == "QTY"
         base, this = (_num(qty), _num(line.get("qty"))) if by_qty else (_num(weight), _num(line.get("weight")))
         amount = (_num(supply) * this / base).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if base > 0 else ZERO
         result.append({"orglineno": int(line.get("orglineno") or 0), "itemname": name, "thickness": th, "width": wd,
@@ -371,24 +378,15 @@ def _sales_credit_amount(cursor, companyid: str, receiptno: str, price_changes: 
         (companyid, receiptno),
     )
     lines = cursor.fetchall()
-    unit_codes = {}
-    if price_changes:
-        cursor.execute("SELECT code, code_name FROM codemaster01t WHERE companyid = %s AND groupcode = 'PRICE_UNIT'", (companyid,))
-        for code, code_name in cursor.fetchall():
-            code, code_name = str(code or "").strip(), str(code_name or "").strip()
-            if code_name:
-                unit_codes.setdefault(code_name, code)
-            if code:
-                unit_codes.setdefault(code, code)
+    bases = price_unit_module.load(cursor, companyid) if price_changes else {}
     goods = ZERO
     for lineno, qty, weight, length, unit, old_price, supply, vat in lines:
         new_price = (price_changes or {}).get(int(lineno))
         if new_price is None or (old_price is not None and _num(old_price) == _num(new_price)):
             goods += _num(supply) + (_num(vat) if with_vat else ZERO)
             continue
-        unit_name = str(unit or "").strip()
         supply = outbound_module._calculate_unit_amount(
-            _num(weight), _num(new_price), unit_codes.get(unit_name, unit_name), unit_name, qty=_num(qty), length=_num(length))
+            _num(weight), _num(new_price), price_unit_module.basis_of(bases, unit), qty=_num(qty), length=_num(length))
         goods += supply + (_line_vat(supply) if with_vat else ZERO)
     cursor.execute(
         f"""SELECT COALESCE(SUM(supplyamt{' + COALESCE(vat, 0)' if with_vat else ''}), 0) FROM outbound03t
@@ -506,8 +504,8 @@ def _credit_check(cursor, companyid: str, op: str, data: dict, ref_no: str | Non
                        (companyid, ref_no))
         this = _num(cursor.fetchone()[0])
     elif op == "save":
-        units = _price_units(cursor, companyid)
-        goods = [_line_amount(line, units) for line in item.get("items") or []]
+        units = price_unit_module.load(cursor, companyid)
+        goods = [_line_amount(line, units) for line in _with_lot_length(cursor, companyid, item.get("items") or [])]
         this = sum((supply + _line_vat(supply) for supply in goods), ZERO) + sum(
             (_num(exp.get("supplyamt")) + _num(exp.get("vat")) for exp in item.get("expenses") or []
              if str(exp.get("purchaseyn") or "N").strip().upper() != "Y"), ZERO)
@@ -1317,6 +1315,9 @@ def change_step_approver(user: dict, requestno: str, step_no: int, approver: str
             raise ValueError("본인을 결재자로 지정할 수 없습니다. 다른 직원을 선택해 주세요.")
         if any(s is not step and s.get("approver") == approver and s.get("status") == "WAIT" for s in steps):
             raise ValueError("이미 이 요청의 다른 단계 결재자입니다.")
+        # 이미 앞 단계를 승인한 사람을 다음 단계에 다시 넣으면 한 사람이 두 번 승인하게 된다 (2026-12-05 C7)
+        if any(s.get("status") == "APPROVED" and approver in (s.get("approver"), s.get("acted_by")) for s in steps):
+            raise ValueError("이미 이 요청을 승인한 직원은 다른 단계 결재자로 지정할 수 없습니다.")
         if step.get("approver") == approver:
             return {"success": True, "requestno": requestno}
         step.update({"approver": approver, "changed_by": email, "changed_at": _now_text()})
@@ -1338,7 +1339,7 @@ def force_reject(user: dict, requestno: str, reason: str) -> dict:
     with _db.connect() as connection, connection.cursor() as cursor:
         *_, status, requester, current_step, steps = _lock_request(cursor, companyid, requestno)
         if requester == email:   # 본인 요청은 회수(아무도 결재 전) 또는 결재자 반려로 — 관리자 반려로 결재 진행 중인 건을 끝내지 못하게
-            raise PermissionError("본인이 요청한 건은 관리자 반려할 수 없습니다. 회수하거나 다른 승인 통제 권한자에게 요청해 주세요.")
+            raise PermissionError("본인이 요청한 건은 관리자 권한으로 반려할 수 없습니다. 회수하거나 다른 승인 통제 권한자에게 요청해 주세요.")
         if status != "PENDING":
             raise ValueError("진행 중인 요청만 반려할 수 있습니다.")
         cursor.execute("SELECT COALESCE(username, email) FROM user01t WHERE companyid = %s AND email = %s", (companyid, email))
@@ -1764,7 +1765,7 @@ def _detail_lines(cursor, companyid: str, item: dict) -> list[dict]:
     if item.get("op") != "save":   # 삭제 · 담당자 변경 · 단가 수정: 요청 때 보관한 품목 (없으면 지금 전표)
         return item.get("doc_lines") or _stored_lines(cursor, companyid, item["target"], item.get("ref_no") or "")
     lines = ((item.get("data") or {}).get("item") or {}).get("items") or []
-    units = _price_units(cursor, companyid)
+    units = price_unit_module.load(cursor, companyid)
     names = {}
     if item["target"] == "OUTBOUND" and lines:
         keys = sorted({(str(l.get("stocksourcetype") or "").strip().upper(), str(l.get("stocksourceno") or "").strip(),
@@ -1857,7 +1858,7 @@ def _save_lines(cursor, companyid: str, lines: dict, actor: str | None):
     for target, emails in (lines or {}).items():
         target = str(target or "").upper()
         if target not in TARGET_LABEL:
-            raise ValueError(f"알 수 없는 통제 대상입니다: {target}")
+            raise ValueError("통제 대상을 다시 선택해 주세요.")
         emails = [str(e or "").strip() for e in (emails or []) if str(e or "").strip()]
         label = TARGET_LABEL[target]
         if len(emails) > MAX_STEPS:

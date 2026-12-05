@@ -69,7 +69,7 @@ class UserCreateInput(BaseModel):
     def validate_authority(cls, value: str) -> str:
         value = str(value or "USER").strip().upper()
         if value not in AUTHORITY_VALUES:
-            raise ValueError("\uad8c\ud55c\uc740 USER, SUBMASTER \ub610\ub294 MASTER\ub85c \uc124\uc815\ud574 \uc8fc\uc138\uc694.")
+            raise ValueError("권한을 다시 선택해 주세요.")
         return value
 
 
@@ -109,7 +109,7 @@ class UserUpdateInput(BaseModel):
     def validate_authority(cls, value: str) -> str:
         value = str(value or "USER").strip().upper()
         if value not in AUTHORITY_VALUES:
-            raise ValueError("\uad8c\ud55c\uc740 USER, SUBMASTER \ub610\ub294 MASTER\ub85c \uc124\uc815\ud574 \uc8fc\uc138\uc694.")
+            raise ValueError("권한을 다시 선택해 주세요.")
         return value
 
     @field_validator("useyn")
@@ -117,7 +117,7 @@ class UserUpdateInput(BaseModel):
     def validate_useyn(cls, value: str) -> str:
         value = str(value or "").strip().upper()
         if value not in {"Y", "N"}:
-            raise ValueError("사용 여부는 Y 또는 N이어야 합니다.")
+            raise ValueError("사용 여부를 선택해 주세요.")
         return value
 
     @field_validator("password")
@@ -135,9 +135,9 @@ def _connect():
 
 def _validate_authority_company(companyid: str, authority: str):
     if authority == "MASTER" and companyid != "001":
-        raise ValueError("\ud50c\ub7ab\ud3fc MASTER \uad8c\ud55c\uc740 \uace0\uac1d\uc0ac\ucf54\ub4dc 001\uc5d0\ub9cc \uc9c0\uc815\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4.")
+        raise ValueError("최종관리자 권한은 모스코 계정에만 줄 수 있습니다.")
     if authority == "SUBMASTER" and companyid == "001":
-        raise ValueError("SUBMASTER \uad8c\ud55c\uc740 \uace0\uac1d\uc0ac \uacc4\uc815\uc5d0\ub9cc \uc9c0\uc815\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4.")
+        raise ValueError("고객사 관리자 권한은 고객사 계정에만 줄 수 있습니다.")
 
 
 def hash_password(password: str) -> str:
@@ -221,7 +221,7 @@ def _lock_active_company(cursor, companyid: str):
     company_status = company["company_status"]
     licensed_seats = company["licensed_seats"]
     if str(company_status or "").upper() != "ACTIVE":
-        raise ValueError("이용 상태가 ACTIVE인 고객사에만 계정을 등록하거나 활성화할 수 있습니다.")
+        raise ValueError("이용 중인 고객사에서만 계정을 등록하거나 사용 상태로 바꿀 수 있습니다.")
     return companyname, int(licensed_seats or 0)
 
 
@@ -276,7 +276,8 @@ def create_user(
         return created_user
 
 
-# 고객사 관리자(SUBMASTER)로 만들거나 올릴 때 자동으로 켜는 기본 관리 메뉴. 나머지 메뉴는 그 관리자가 메뉴권한관리에서 직접 켠다.
+# 고객사 관리자(SUBMASTER)로 만들거나 올릴 때 켜 두는 기본 관리 메뉴. 실제 접근은 권한으로 정해지지만(security.company_menuids)
+# '메뉴권한관리를 가진 사람에게 새 메뉴를 켜 주는' 마이그레이션들이 관리자를 찾을 수 있게 행도 맞춰 둔다.
 SUBMASTER_DEFAULT_MENUS = ("USER_MENU_PERMISSION", "COMPANY_USER_MANAGEMENT")
 
 
@@ -291,20 +292,6 @@ def _grant_admin_menus(cursor, companyid: str, email: str, actor: str | None) ->
                WHERE UPPER(COALESCE(usermenupermission01t.useyn, 'N')) <> 'Y'""",
             (companyid, email, menuid, actor or None),
         )
-
-
-def _active_menuids(cursor, companyid: str, email: str) -> set:
-    """로그인했을 때 실제로 쓸 수 있는 메뉴 (security._load_auth_snapshot 과 같은 조건)."""
-    cursor.execute(
-        """SELECT DISTINCT m.menuid
-             FROM usermenupermission01t p
-             JOIN menucatalog01t m ON m.menuid = p.menuid
-                  AND m.assignable = TRUE AND UPPER(COALESCE(m.useyn, 'N')) = 'Y'
-                  AND (m.access_scope = 'COMPANY' OR (m.access_scope = 'PLATFORM' AND p.companyid = '001'))
-            WHERE p.companyid = %s AND LOWER(p.useremail) = LOWER(%s) AND UPPER(COALESCE(p.useyn, 'N')) = 'Y'""",
-        (companyid, email),
-    )
-    return {row["menuid"] if isinstance(row, dict) else row[0] for row in cursor.fetchall()}
 
 
 class ApproverDeactivationWarning(Exception):
@@ -353,17 +340,17 @@ def deactivation_impacts(cursor, companyid: str, email: str) -> dict:
     refs = cursor.fetchone()
     items = []
     if blocking:
-        items.append(f"통제 결재선({' · '.join(blocking)})에 있어, 사용중지하면 그 대상 저장이 막힙니다 (결재선을 고칠 때까지).")
+        items.append(f"통제 결재선({' · '.join(blocking)})에 있어, 사용중지하면 그 대상의 저장이 막힙니다.")
     if idle:
-        items.append(f"통제 결재선({' · '.join(idle)})에도 있습니다 (지금은 통제가 꺼져 있음 — 켜면 저장이 막힙니다).")
+        items.append(f"꺼져 있는 통제 결재선({' · '.join(idle)})에도 있습니다. 통제를 켜면 저장이 막힙니다.")
     if refs["eappr_forms"]:
         blocking.append(f"전자결재({refs['eappr_forms']})")
-        items.append(f"전자결재 양식 결재선({refs['eappr_forms']})에 있어, 사용중지하면 그 양식 신청이 막힙니다 (결재선을 고칠 때까지).")
+        items.append(f"전자결재 양식 결재선({refs['eappr_forms']})에 있어, 사용중지하면 그 양식의 신청이 막힙니다.")
     if refs["control_wait"]:
-        items.append(f"승인 대기 중인 통제 요청 {refs['control_wait']}건이 이 직원 차례에서 멈춥니다 (관리자가 결재자를 바꿔야 진행).")
+        items.append(f"승인 대기 중인 통제 요청 {refs['control_wait']}건이 이 직원 차례에서 멈춥니다 결재자를 바꿔야 진행됩니다.")
     if refs["eappr_wait"]:
-        items.append(f"결재 대기 중인 전자결재 문서 {refs['eappr_wait']}건이 이 직원 차례에서 멈춥니다 (관리자가 결재자를 바꿔야 진행).")
-    message = "이 직원은 결재자로 지정되어 있습니다. 사용중지하기 전에 결재·통제 설정에서 결재선을 바꾸는 것을 권장합니다."
+        items.append(f"결재 대기 중인 전자결재 문서 {refs['eappr_wait']}건이 이 직원 차례에서 멈춥니다 결재자를 바꿔야 진행됩니다.")
+    message = "이 직원은 결재자로 지정되어 있습니다. 사용중지하기 전에 결재·통제 설정에서 결재선을 바꿔 주세요."
     # 퇴직 확인창용 한 줄 요약 (예: "통제 매입등록 · 대기 통제 1건 · 대기 결재 1건")
     brief = [f"통제 {' · '.join(TARGET_NAMES.get(r['target'], r['target']) for r in lines)}" if lines else "",
              f"전자결재 {refs['eappr_forms']}" if refs["eappr_forms"] else "",
@@ -371,7 +358,7 @@ def deactivation_impacts(cursor, companyid: str, email: str) -> dict:
              f"대기 결재 {refs['eappr_wait']}건" if refs["eappr_wait"] else ""]
     waits = " · ".join(x for x in (f"대기 통제 {refs['control_wait']}건" if refs["control_wait"] else "",
                                   f"대기 결재 {refs['eappr_wait']}건" if refs["eappr_wait"] else "") if x)
-    short = [line for line in (f"저장 · 신청 막힘: {' · '.join(blocking)}" if blocking else "",
+    short = [line for line in (f"저장 · 신청이 막힘: {' · '.join(blocking)}" if blocking else "",
                                f"통제 켜면 막힘: {' · '.join(idle)}" if idle else "",
                                f"결재 멈춤: {waits}" if waits else "") if line]
     return {"code": "APPROVER_DEACTIVATE", "message": message, "items": items, "blocking": blocking,
@@ -413,21 +400,10 @@ def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email
             # 권한 상승 방지: 자기 권한은 스스로 바꾸지 못한다
             if is_self and data.authority != current_authority:
                 raise PermissionError("자기 계정의 권한은 직접 바꿀 수 없습니다.")
-            # 고객사 관리자(SUBMASTER) 계정을 만들거나 고치는 것은 SUBMASTER 만 한다.
-            # (계정관리 메뉴만 받은 일반 사용자가 관리자 계정을 만들거나 빼앗지 못하게)
-            actor_authority = str(actor.get("authority") or "USER").upper()
-            if not is_self and actor_authority != "SUBMASTER" and "SUBMASTER" in {current_authority, data.authority}:
-                raise PermissionError("고객사 관리자(SUBMASTER) 계정은 고객사 관리자만 만들거나 수정할 수 있습니다.")
             # 계정 탈취 방지: 남의 비밀번호는 같은 고객사(모스코 제외)의 관리자만 바꿀 수 있다.
             # 다른 회사 계정 · 모스코(001) 직원 계정의 비밀번호는 모스코 최종관리자(MASTER)만 바꾼다.
             if data.password and not is_self and (data.companyid != actor_companyid or actor_companyid == "001"):
                 raise PermissionError("이 계정의 비밀번호는 모스코 최종관리자만 바꿀 수 있습니다.")
-            # 나보다 메뉴 권한이 많은 계정의 비밀번호는 바꾸지 못한다 (바꾼 뒤 그 계정으로 로그인하면 권한이 늘어나므로)
-            if data.password and not is_self:
-                extra = _active_menuids(cursor, data.companyid, data.original_email) - set(actor.get("menuids") or ())
-                if extra:
-                    raise PermissionError("이 계정은 내가 갖지 않은 메뉴 권한이 있어 비밀번호를 바꿀 수 없습니다. "
-                                          "그 메뉴 권한을 가진 관리자에게 요청해 주세요.")
         _validate_authority_company(data.companyid, data.authority)
         next_useyn = data.useyn
         # 고객사 관리자(SUBMASTER)가 마지막 남은 활성 관리자를 일반 사용자로 내리거나 중지하면 그 회사를 관리할 사람이 없어진다
@@ -441,7 +417,7 @@ def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email
                 (data.companyid, data.original_email),
             )
             if cursor.fetchone()["admin_count"] == 0:
-                raise ValueError("고객사 관리자 계정은 최소 한 개 이상 사용 상태로 남아 있어야 합니다.")
+                raise ValueError("고객사 관리자 계정은 한 개 이상 사용 상태로 남아 있어야 합니다.")
         if data.companyid == "001" and current_authority == "MASTER" and (data.authority != "MASTER" or next_useyn != "Y"):
             cursor.execute(
                 """SELECT COUNT(*)::integer AS master_count FROM user01t
@@ -451,16 +427,16 @@ def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email
                 (data.original_email,),
             )
             if cursor.fetchone()["master_count"] == 0:
-                raise ValueError("최종관리자 계정은 최소 한 개 이상 활성 상태로 유지해야 합니다.")
+                raise ValueError("최종관리자 계정은 한 개 이상 사용 상태로 남아 있어야 합니다.")
         if next_useyn == "Y" and current_useyn != "Y":
             cursor.execute("SELECT retiredate FROM user01t WHERE companyid = %s AND LOWER(email) = LOWER(%s)",
                            (data.companyid, data.original_email))
             retired = cursor.fetchone()["retiredate"]
             if retired:
-                raise ValueError(f"활성화 불가: 퇴사일({retired.isoformat()})이 등록된 퇴직 계정입니다. "
-                                 "인사 › 인사기록부 등록에서 퇴사일을 삭제한 뒤 사용으로 바꾸세요.")
+                raise ValueError(f"퇴사일({retired.isoformat()})이 등록된 계정이라 사용으로 바꿀 수 없습니다. "
+                                 "인사기록부 등록에서 퇴사일을 지운 뒤 다시 시도해 주세요.")
             if str(company["company_status"] or "").upper() != "ACTIVE":
-                raise ValueError("이용 상태가 ACTIVE인 고객사에서만 계정을 활성화할 수 있습니다.")
+                raise ValueError("이용 중인 고객사에서만 계정을 사용 상태로 바꿀 수 있습니다.")
             cursor.execute(
                 """SELECT COUNT(*)::integer AS active_users FROM user01t
                    WHERE companyid = %s AND UPPER(COALESCE(useyn, 'N')) = 'Y'""",
@@ -545,8 +521,8 @@ def _carry_user_email(cursor, companyid: str, old: str, new: str) -> None:
         if label:
             cursor.execute(f"SELECT COUNT(*) AS n FROM {table} WHERE companyid = %s AND LOWER({column}) = LOWER(%s)", (companyid, new))
             if cursor.fetchone()["n"]:
-                raise ValueError(f"{new} 로 남아 있는 {label} 기록이 있어(이전에 삭제된 계정의 기록) 이 이메일로 바꿀 수 없습니다. "
-                                 "다른 이메일을 쓰거나 관리자에게 기록 정리를 요청해 주세요.")
+                raise ValueError(f"{new}에는 이전 계정의 {label} 기록이 남아 있어 이 이메일로 바꿀 수 없습니다. "
+                                 "다른 이메일을 입력해 주세요.")
     for table, column, _label in _OWNED_BY_EMAIL:
         cursor.execute(f"UPDATE {table} SET {column} = %s WHERE companyid = %s AND LOWER({column}) = LOWER(%s)", (new, companyid, old))
     # 통제 요청 결재 이력(steps jsonb)의 결재자 이메일 (진행 중인 결재자는 이메일 변경 자체가 막혀 있음 — 끝난 이력만)
@@ -620,8 +596,8 @@ def delete_user(companyid: str, email: str, *, actor: dict | None = None):
                 raise PermissionError("자기 회사 계정만 삭제할 수 있습니다.")
             if email.strip().lower() == actor_email:
                 raise PermissionError("자기 계정은 삭제할 수 없습니다.")
-            if str(target["authority"] or "USER").upper() != "USER":
-                raise PermissionError("고객사 관리자는 일반 사용자 계정만 삭제할 수 있습니다.")
+            if str(target["authority"] or "USER").upper() not in {"USER", "SUBMASTER"}:
+                raise PermissionError("플랫폼 관리자 계정은 삭제할 수 없습니다.")
 
         if (
             companyid == "001"
@@ -636,7 +612,7 @@ def delete_user(companyid: str, email: str, *, actor: dict | None = None):
                 (email,),
             )
             if cursor.fetchone()["master_count"] == 0:
-                raise ValueError("최종관리자 계정은 최소 한 개 이상 활성 상태로 유지해야 합니다.")
+                raise ValueError("최종관리자 계정은 한 개 이상 사용 상태로 남아 있어야 합니다.")
 
         if (
             companyid != "001"
@@ -651,7 +627,7 @@ def delete_user(companyid: str, email: str, *, actor: dict | None = None):
                 (companyid, email),
             )
             if cursor.fetchone()["admin_count"] == 0:
-                raise ValueError("고객사 관리자 계정은 최소 한 개 이상 사용 상태로 남아 있어야 합니다.")
+                raise ValueError("고객사 관리자 계정은 한 개 이상 사용 상태로 남아 있어야 합니다.")
 
         # 결재자로 걸려 있는 계정은 지우지 않는다: 지우면 결재 중인 문서 · 요청이 멈추고(처리할 사람이 없음),
         # 결재선에 지운 계정이 남아 그 양식 · 대상의 새 신청이 실패한다. 결재자를 먼저 바꾸거나 결재선에서 빼야 한다.
@@ -659,13 +635,13 @@ def delete_user(companyid: str, email: str, *, actor: dict | None = None):
         reasons = _approver_references(cursor, companyid, email)
         if reasons:
             raise ValueError(f"{target['username'] or email} 계정은 {' · '.join(reasons)}의 결재자로 지정되어 있어 삭제할 수 없습니다. "
-                             "결재자를 먼저 바꾸거나 결재선에서 뺀 뒤 삭제해 주세요. (퇴사 처리는 사용중지로 할 수 있습니다)")
+                             "결재선에서 먼저 뺀 뒤 삭제해 주세요.")
         # 업무 기록(급여 · 연차 · 결재 문서)이 있는 계정은 지우지 않는다: 기록은 이메일로 연결돼 있어,
         # 같은 이메일로 새 계정을 만들면 지운 직원의 급여 · 연차가 새 사람에게 보인다 → 사용중지로 처리
         records = _work_records(cursor, companyid, email)
         if records:
-            raise ValueError(f"삭제 불가: {target['username'] or email} 계정에 업무 기록({', '.join(records)})이 연결되어 있습니다. "
-                             "기록 보존을 위해 계정은 사용중지(퇴사자는 인사 › 인사기록부 등록에서 퇴사일 저장)로 처리하세요.")
+            raise ValueError(f"{target['username'] or email} 계정은 업무 기록({', '.join(records)})이 있어 삭제할 수 없습니다. "
+                             "사용중지로 바꿔 주세요.")
 
         cursor.execute(
             "DELETE FROM user01t WHERE companyid = %s AND LOWER(email) = LOWER(%s)",

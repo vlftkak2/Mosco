@@ -28,7 +28,7 @@ def test_rename_blocked_only_while_in_use(api):
     receiptno, _lots = create_inbound(api, "2026-12-04", lines=[inbound_line(qtyunit="BOX")])
     try:
         r = api.put(f"{BASE}/QTY", json={"items": [_item("Q9", "BOX2")]})
-        assert r.status_code == 409 and "이름 변경 불가" in r.text and "BOX → BOX2" in r.text and "입고" in r.text, r.text
+        assert r.status_code == 409 and "이름을 바꿀 수 없습니다" in r.text and "BOX → BOX2" in r.text and "입고" in r.text, r.text
         assert _name("QTY", "Q9") == ("BOX", "Y")
         # 이름은 그대로 두고 순서 · 사용여부 · 설명만 바꾸는 저장은 된다
         ok(api.put(f"{BASE}/QTY", json={"items": [_item("Q9", "BOX", sortorder=5, use=False, description="쓰지 않음")]}))
@@ -39,7 +39,7 @@ def test_rename_blocked_only_while_in_use(api):
         assert api.delete(f"{BASE}/QTY/items/Q9").status_code == 409
         # 단가단위: 코드('1')로 쓰는 중이어도 이름 변경 불가 (계산 기준이 이름 글자로 정해짐)
         r = api.put(f"{BASE}/PRICE_UNIT", json={"items": [_item("1", "킬로그램", sortorder=1)]})
-        assert r.status_code == 409 and "이름 변경 불가" in r.text
+        assert r.status_code == 409 and "이름을 바꿀 수 없습니다" in r.text
         assert _name("PRICE_UNIT", "1")[0] == "Kg"
         # 한 번에 여러 줄: 하나라도 막히면 아무것도 바뀌지 않는다
         r = api.put(f"{BASE}/QTY", json={"items": [_item("4", "SHEET", sortorder=2), _item("Q9", "BOX3")]})

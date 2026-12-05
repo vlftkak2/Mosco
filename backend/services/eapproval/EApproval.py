@@ -19,8 +19,16 @@ from services.eapproval import CustomForm as custom_form
 from validation_messages import josa
 
 KST = ZoneInfo("Asia/Seoul")
-MENU_DOC = "EAPPROVAL"
-MENU_FORM = "EAPPROVAL_FORM"
+# 메뉴별 권한 = 화면 하나에 하나 (0028). 결재·통제 설정은 구역이 둘이라 전자결재(MENU_FORM) · 승인 통제(통제 모듈)로 나뉜다.
+MENU_DOC = "EAPPROVAL"                       # 새 문서 작성
+MENU_DRAFTS = "EAPPROVAL_DRAFTS"             # 임시저장함
+MENU_MINE = "EAPPROVAL_MINE"                 # 내 결재현황 (내가 신청한 문서 · 회수)
+MENU_INBOX = "EAPPROVAL_INBOX"               # 결재함 (결재 · 반려) — 결재선에 넣을 수 있는 직원도 이 권한으로 정한다
+MENU_LEAVE = "EAPPROVAL_LEAVE"               # 내 휴가현황
+MENU_FORM = "EAPPROVAL_FORM"                 # 결재·통제 설정(전자결재): 양식 사용 · 결재선 · 진행 문서
+MENU_FORM_MANAGE = "EAPPROVAL_FORM_MANAGE"   # 양식관리 (양식 추가 · 수정 · 분류)
+MENU_LEAVE_SETTING = "EAPPROVAL_LEAVE_SETTING"   # 휴가설정 (휴가 시간 · 연차 발생 일수)
+DOC_MENUS = (MENU_DOC, MENU_DRAFTS, MENU_MINE, MENU_INBOX)
 
 FORMS = [("LEAVE", "휴가신청서", 1), ("TRIP", "출장신청서", 2), ("REPORT", "업무보고서", 3)]
 FORM_NAME = {code: name for code, name, _ in FORMS}   # 기본 양식 (입력칸 · 검사를 코드가 정함). 그 밖의 formcode(C001 …)는 추가 양식
@@ -75,7 +83,7 @@ def _clean_category(cursor, companyid: str, value) -> str:
 
 def save_categories(user: dict, items: list[dict]) -> dict:
     """분류 저장: 목록 순서가 표시 순서. key(code) 가 없으면 새 분류 (C01, C02 …). 빠진 분류는 지운다 — 쓰는 양식이 있으면 막는다."""
-    _require(user, MENU_FORM, "결재·통제 설정(양식·결재선)")
+    _require(user, MENU_FORM_MANAGE, "양식관리")
     companyid, actor = user["companyid"], user.get("email")
     clean, names = [], set()
     for raw in items or []:
@@ -157,6 +165,11 @@ def _has(user: dict, menuid: str) -> bool:
 
 def _require(user: dict, menuid: str, what: str):
     if not _has(user, menuid):
+        raise PermissionError(f"{what} 권한이 없습니다.")
+
+
+def _require_any(user: dict, menuids: tuple, what: str):
+    if not any(_has(user, menuid) for menuid in menuids):
         raise PermissionError(f"{what} 권한이 없습니다.")
 
 
@@ -280,7 +293,7 @@ def leave_status(user: dict, year: int | None = None, email: str | None = None) 
 def my_leave(user: dict, year: int | None = None) -> dict:
     """내 휴가현황: 결재가 끝난(승인) 휴가만. 연도별 발생 · 사용 · 잔여 + 선택한 해의 승인된 휴가 내역.
     연차 차감은 연차 · 반차 · 반반차만, 휴가가 속한 해는 시작일 기준 (연차 현황과 같은 규칙)."""
-    _require(user, MENU_DOC, "전자결재")
+    _require(user, MENU_LEAVE, "내 휴가현황")
     companyid, email = user["companyid"], user.get("email")
     today = _today()
     year = int(year or today.year)
@@ -420,8 +433,16 @@ def _lock_own_draft(cursor, companyid: str, docno: str, email: str) -> dict:
     return {"formcode": row[0]}
 
 
+def _require_write(user: dict, docno: str | None):
+    """새 문서는 '새 문서 작성', 임시저장 문서를 이어 쓰거나 신청 · 삭제하는 것은 '새 문서 작성' 또는 '임시저장함'."""
+    if docno:
+        _require_any(user, (MENU_DOC, MENU_DRAFTS), "임시저장함")
+    else:
+        _require(user, MENU_DOC, "새 문서 작성")
+
+
 def save_draft(user: dict, formcode: str, content: dict, docno: str | None = None) -> dict:
-    _require(user, MENU_DOC, "전자결재")
+    _require_write(user, docno)
     companyid, email = user["companyid"], user.get("email")
     formcode = str(formcode or "").upper()
     with _db.connect() as connection, connection.cursor() as cursor:
@@ -445,7 +466,7 @@ def save_draft(user: dict, formcode: str, content: dict, docno: str | None = Non
 
 def submit(user: dict, formcode: str, content: dict, docno: str | None = None) -> dict:
     """신청: 내용 검사 → 양식의 기본 결재선(고정)을 문서에 복사 (신청자 본인 단계는 빼고) → 1차 결재 대기."""
-    _require(user, MENU_DOC, "전자결재")
+    _require_write(user, docno)
     companyid, email = user["companyid"], user.get("email")
     formcode = str(formcode or "").upper()
     content = dict(content or {})
@@ -526,7 +547,7 @@ def submit(user: dict, formcode: str, content: dict, docno: str | None = None) -
 
 
 def delete_draft(user: dict, docno: str) -> dict:
-    _require(user, MENU_DOC, "전자결재")
+    _require_write(user, docno or "-")
     with _db.connect() as connection, connection.cursor() as cursor:
         _lock_own_draft(cursor, user["companyid"], docno, user.get("email"))
         cursor.execute("DELETE FROM eappr_step01t WHERE companyid = %s AND docno = %s", (user["companyid"], docno))
@@ -544,7 +565,7 @@ def _lock_doc(cursor, companyid: str, docno: str):
 
 
 def approve(user: dict, docno: str, comment: str = "") -> dict:
-    _require(user, MENU_DOC, "전자결재")   # 권한을 회수한 결재자는 결재할 수 없다 (결재·통제 설정 › 진행 문서에서 '결재 멈춤'으로 보이는 것과 같게)
+    _require(user, MENU_INBOX, "결재함")   # 권한을 회수한 결재자는 결재할 수 없다 (결재·통제 설정 › 진행 문서에서 '결재 멈춤'으로 보이는 것과 같게)
     companyid, email = user["companyid"], user.get("email")
     with _db.connect() as connection, connection.cursor() as cursor:
         status, step, _writer = _lock_doc(cursor, companyid, docno)
@@ -571,7 +592,7 @@ def approve(user: dict, docno: str, comment: str = "") -> dict:
 
 
 def reject(user: dict, docno: str, comment: str) -> dict:
-    _require(user, MENU_DOC, "전자결재")
+    _require(user, MENU_INBOX, "결재함")
     companyid, email = user["companyid"], user.get("email")
     comment = (comment or "").strip()
     if not comment:
@@ -600,7 +621,7 @@ def reject(user: dict, docno: str, comment: str) -> dict:
 
 def withdraw(user: dict, docno: str) -> dict:
     """회수: 아직 아무도(신청자 본인 단계 제외) 결재하지 않았을 때만, 임시저장으로 되돌린다."""
-    _require(user, MENU_DOC, "전자결재")
+    _require(user, MENU_MINE, "내 결재현황")
     companyid, email = user["companyid"], user.get("email")
     with _db.connect() as connection, connection.cursor() as cursor:
         status, _step, writer = _lock_doc(cursor, companyid, docno)
@@ -644,7 +665,8 @@ def _decorate(row: dict, names: dict) -> dict:
 def list_docs(user: dict, box: str = "mine", status: str = "", formcode: str = "", q: str = "",
               date_from=None, date_to=None, page: int = 1, page_size: int = 30) -> dict:
     """box: drafts 임시저장함 · mine 신청내역 · todo 결재할 문서(내 차례 + 아직 차례가 오지 않은 대기) · done 내가 결재한 문서."""
-    _require(user, MENU_DOC, "전자결재")
+    box_menu = {"drafts": (MENU_DRAFTS, "임시저장함"), "mine": (MENU_MINE, "내 결재현황")}.get(box, (MENU_INBOX, "결재함"))
+    _require(user, *box_menu)
     companyid, email = user["companyid"], user.get("email")
     where, params = ["d.companyid = %s"], [companyid]
     if box == "drafts":
@@ -707,8 +729,8 @@ def list_docs(user: dict, box: str = "mine", status: str = "", formcode: str = "
 
 
 def get_doc(user: dict, docno: str) -> dict:
-    if not _has(user, MENU_DOC):   # 문서 내용은 작성자 · 결재선만 (진행 문서 관리 화면은 내용을 열지 않는다)
-        raise PermissionError("전자결재 권한이 없습니다.")
+    # 문서 내용은 작성자 · 결재선만 (진행 문서 관리 화면은 내용을 열지 않는다). 아래에서 작성자 · 결재자인지 다시 본다.
+    _require_any(user, DOC_MENUS, "전자결재")
     companyid, email = user["companyid"], user.get("email")
     with _db.connect() as connection, connection.cursor() as cursor:
         names = _user_names(cursor, companyid)
@@ -722,8 +744,8 @@ def get_doc(user: dict, docno: str) -> dict:
             (companyid, docno),
         )
         steps = _rows(cursor)
-        is_writer = doc["writer"] == email
-        in_line = any(s["approver"] == email for s in steps)
+        is_writer = doc["writer"] == email and any(_has(user, m) for m in (MENU_DOC, MENU_DRAFTS, MENU_MINE))
+        in_line = any(s["approver"] == email for s in steps) and _has(user, MENU_INBOX)
         if not (is_writer or in_line):
             raise PermissionError("이 문서를 볼 권한이 없습니다.")
         if doc["status"] == "DRAFT" and not is_writer:
@@ -740,20 +762,21 @@ def get_doc(user: dict, docno: str) -> dict:
     doc["steps"] = steps
     doc["writer_position"] = names.get(doc["writer"], {}).get("position", "")
     current = next((s for s in steps if s.get("step") == doc.get("current_step")), None)
-    doc["can_approve"] = doc["status"] == "PENDING" and bool(current) and current["approver"] == email
+    doc["can_approve"] = doc["status"] == "PENDING" and bool(current) and current["approver"] == email and _has(user, MENU_INBOX)
     # 아직 차례가 오지 않은 내 단계 (결재할 문서에 '대기'로 보임 · 결재는 차례가 와야 가능)
     mine_wait = next((s for s in steps if s["approver"] == email and s["status"] == "WAIT"), None) if doc["status"] == "PENDING" else None
     doc["my_wait_step"] = mine_wait["step"] if mine_wait and not doc["can_approve"] else None
-    doc["can_withdraw"] = doc["status"] == "PENDING" and is_writer and not any(
+    doc["can_withdraw"] = doc["status"] == "PENDING" and is_writer and _has(user, MENU_MINE) and not any(
         s["status"] != "WAIT" and s["approver"] != email for s in steps)
-    doc["can_edit"] = doc["status"] == "DRAFT" and is_writer
+    doc["can_edit"] = doc["status"] == "DRAFT" and is_writer and any(_has(user, m) for m in (MENU_DOC, MENU_DRAFTS))
     return doc
 
 
 def summary(user: dict) -> dict:
     """헤더 알림: 내가 결재할 문서 (최근 8건) + 내 문서의 결과 — 반려(최근 2주, 숫자에 포함) · 최종 승인(최근 7일, 알림만)."""
     companyid, email = user["companyid"], user.get("email")
-    if not _has(user, MENU_DOC):
+    can_inbox, can_mine = _has(user, MENU_INBOX), _has(user, MENU_MINE)   # 결재할 문서 = 결재함, 내 문서 결과 = 내 결재현황
+    if not (can_inbox or can_mine):
         return {"enabled": False, "todo": 0, "items": [], "my_rejected": 0, "rejected_items": [], "approved_items": []}
     with _db.connect() as connection, connection.cursor() as cursor:
         names = _user_names(cursor, companyid)
@@ -764,7 +787,7 @@ def summary(user: dict) -> dict:
                 ORDER BY d.submitted_at DESC""",
             (companyid, email),
         )
-        todo = [_decorate(r, names) for r in _rows(cursor)]
+        todo = [_decorate(r, names) for r in _rows(cursor)] if can_inbox else []
         # 내 문서의 결과: 반려 (최근 2주 — 다시 작성할 일) · 최종 승인 (최근 7일 — 알림만, 숫자에는 넣지 않음)
         cursor.execute(
             f"""SELECT {_DOC_COLUMNS} FROM {_DOC_FROM}
@@ -775,8 +798,8 @@ def summary(user: dict) -> dict:
                 ORDER BY d.completed_at DESC""",
             (companyid, email),
         )
-        results = [_decorate(r, names) for r in _rows(cursor)]
-        rejected = [r for r in results if r["status"] == "REJECTED"]
+        results = [_decorate(r, names) for r in _rows(cursor)] if can_mine else []
+        rejected =[r for r in results if r["status"] == "REJECTED"]
         approved = [r for r in results if r["status"] == "APPROVED"]
     return {"enabled": True, "todo": len(todo), "items": todo[:8], "my_rejected": len(rejected), "rejected_items": rejected[:5],
             "approved_items": approved[:5]}
@@ -797,8 +820,8 @@ def notify_stamp(user: dict) -> dict:
 
 
 def forms_for_writer(user: dict) -> dict:
-    """작성 화면: 사용 중인 양식 + 양식별 결재선(이름) + 내 연차 현황."""
-    _require(user, MENU_DOC, "전자결재")
+    """작성 화면: 사용 중인 양식 + 양식별 결재선(이름) + 내 연차 현황. 결재함 · 내 결재현황도 양식 목록(구분 필터)으로 쓴다."""
+    _require_any(user, DOC_MENUS, "전자결재")
     companyid = user["companyid"]
     with _db.connect() as connection, connection.cursor() as cursor:
         _ensure_forms(cursor, companyid)
@@ -820,7 +843,8 @@ def forms_for_writer(user: dict) -> dict:
 
 # ── 결재양식관리 (관리자) ───────────────────────────────────────────
 def admin_settings(user: dict, year: int | None = None) -> dict:
-    _require(user, MENU_FORM, "결재·통제 설정(양식·결재선)")
+    """결재·통제 설정(전자결재) · 양식관리 · 휴가설정이 같이 읽는다. 직원별 연차는 휴가설정 권한이 있을 때만 싣는다."""
+    _require_any(user, (MENU_FORM, MENU_FORM_MANAGE, MENU_LEAVE_SETTING), "결재 관리")
     companyid = user["companyid"]
     year = year or _today().year
     with _db.connect() as connection, connection.cursor() as cursor:
@@ -845,8 +869,13 @@ def admin_settings(user: dict, year: int | None = None) -> dict:
                ORDER BY u.username, u.email""",
             (year, companyid),
         )
-        users = _rows(cursor)
+        users = _rows(cursor)   # 결재선 고를 직원 목록 (결재·통제 설정) · 연차 표 (휴가설정)
+        with_leave = _has(user, MENU_LEAVE_SETTING)   # 직원별 연차 · 입사일은 휴가설정 권한이 있을 때만
         for row in users:
+            if not with_leave:
+                row.pop("granted_days", None)
+                row.pop("hiredate", None)
+                continue
             used, pending = _leave_usage(cursor, companyid, row["email"], year)
             granted = Decimal(row["granted_days"]) if row["granted_days"] is not None else None
             row.update({"granted": float(granted) if granted is not None else None, "used": float(used), "pending": float(pending),
@@ -884,7 +913,13 @@ def _clean_times(times: dict) -> dict:
 
 def save_admin(user: dict, forms: list[dict] | None = None, year: int | None = None, leaves: list[dict] | None = None,
                times: dict | None = None) -> dict:
-    _require(user, MENU_FORM, "결재·통제 설정(양식·결재선)")
+    # 저장하는 구역별 권한: 양식 사용 · 결재선 = 결재·통제 설정(전자결재), 휴가 시간 · 연차 = 휴가설정
+    if forms:
+        _require(user, MENU_FORM, "결재·통제 설정(전자결재)")
+    if times is not None or leaves is not None:
+        _require(user, MENU_LEAVE_SETTING, "휴가설정")
+    if not forms and times is None and leaves is None:
+        _require_any(user, (MENU_FORM, MENU_LEAVE_SETTING), "결재 관리")
     companyid, actor = user["companyid"], user.get("email")
     with _db.connect() as connection, connection.cursor() as cursor:
         _ensure_forms(cursor, companyid)
@@ -977,7 +1012,7 @@ def _clean_form_input(user: dict, name: str, fields: list, template: str, existi
 
 def create_form(user: dict, name: str, fields: list, template: str = "", category: str = "") -> dict:
     """양식 추가: C001, C002 … (회사별). 처음에는 사용 안 함 — 결재선을 정하고 켠다."""
-    _require(user, MENU_FORM, "결재·통제 설정(양식·결재선)")
+    _require(user, MENU_FORM_MANAGE, "양식관리")
     companyid, actor = user["companyid"], user.get("email")
     name, clean, template, problems = _clean_form_input(user, name, fields, template)
     with _db.connect() as connection, connection.cursor() as cursor:
@@ -1004,7 +1039,7 @@ def create_form(user: dict, name: str, fields: list, template: str = "", categor
 
 def update_form(user: dict, formcode: str, name: str, fields: list, template: str = "", category: str = "") -> dict:
     """추가 양식 고치기. 이미 신청한 문서는 신청 때 저장한 양식 그대로 보인다."""
-    _require(user, MENU_FORM, "결재·통제 설정(양식·결재선)")
+    _require(user, MENU_FORM_MANAGE, "양식관리")
     companyid, actor = user["companyid"], user.get("email")
     formcode = str(formcode or "").upper()
     if formcode in FORM_NAME:
@@ -1030,7 +1065,7 @@ def update_form(user: dict, formcode: str, name: str, fields: list, template: st
 
 def set_form_category(user: dict, formcode: str, category: str) -> dict:
     """양식 분류만 바꾸기 (기본 양식도 된다 — 입력칸은 그대로)."""
-    _require(user, MENU_FORM, "결재·통제 설정(양식·결재선)")
+    _require(user, MENU_FORM_MANAGE, "양식관리")
     companyid, actor = user["companyid"], user.get("email")
     formcode = str(formcode or "").upper()
     with _db.connect() as connection, connection.cursor() as cursor:
@@ -1049,7 +1084,7 @@ def set_form_category(user: dict, formcode: str, category: str) -> dict:
 
 def delete_form(user: dict, formcode: str) -> dict:
     """추가 양식 지우기: 문서가 하나도 없을 때만 (있으면 '사용 안 함'으로 끈다)."""
-    _require(user, MENU_FORM, "결재·통제 설정(양식·결재선)")
+    _require(user, MENU_FORM_MANAGE, "양식관리")
     companyid = user["companyid"]
     formcode = str(formcode or "").upper()
     if formcode in FORM_NAME:
@@ -1067,7 +1102,7 @@ def delete_form(user: dict, formcode: str) -> dict:
 
 def preview_template(user: dict, template: str) -> dict:
     """HTML 서식 미리보기용 정리 결과 (모스코만) — 저장 전 화면이 서버와 같은 결과를 보여 준다."""
-    _require(user, MENU_FORM, "결재·통제 설정(양식·결재선)")
+    _require(user, MENU_FORM_MANAGE, "양식관리")
     if user["companyid"] != PLATFORM_COMPANY:
         raise PermissionError("HTML 서식은 쓸 수 없습니다.")
     return {"template": custom_form.sanitize_template(template)}
@@ -1075,31 +1110,31 @@ def preview_template(user: dict, template: str) -> dict:
 
 # ── 결재양식관리 · 진행 문서 (멈춘 문서 풀기) ───────────────────────
 def _approver_state(cursor, companyid: str) -> dict:
-    """직원별 결재 가능 여부: 사용 중인 계정 + 전자결재 메뉴 권한 (모스코 MASTER 는 항상)."""
+    """직원별 결재 가능 여부: 사용 중인 계정 + 결재함 권한 (모스코 MASTER 는 항상)."""
     cursor.execute(
         """SELECT u.email, u.username, u.team, u.position, UPPER(COALESCE(u.useyn, 'N')) = 'Y' AS active,
                   (u.companyid = '001' AND UPPER(COALESCE(u.authority, '')) = 'MASTER')
                   OR EXISTS (SELECT 1 FROM usermenupermission01t p WHERE p.companyid = u.companyid AND LOWER(p.useremail) = LOWER(u.email)
                                 AND p.menuid = %s AND UPPER(COALESCE(p.useyn, 'N')) = 'Y') AS has_menu
            FROM user01t u WHERE u.companyid = %s""",
-        (MENU_DOC, companyid),
+        (MENU_INBOX, companyid),
     )
     out = {}
     for email, name, team, position, active, has_menu in cursor.fetchall():
-        problem = "" if active and has_menu else ("사용 중지 계정" if not active else "전자결재 권한 없음")
+        problem = "" if active and has_menu else ("사용 중지 계정" if not active else "결재함 권한 없음")
         out[email] = {"name": name or email, "team": team or "", "position": position or "", "problem": problem}
     return out
 
 
-# 결재할 수 있는 직원 (사용 중 계정 + 전자결재 권한 · 모스코 MASTER 는 항상) — u = user01t 별칭
+# 결재할 수 있는 직원 (사용 중 계정 + 결재함 권한 · 모스코 MASTER 는 항상) — u = user01t 별칭
 _USABLE_SQL = """UPPER(COALESCE(u.useyn, 'N')) = 'Y' AND ((u.companyid = '001' AND UPPER(COALESCE(u.authority, '')) = 'MASTER')
     OR EXISTS (SELECT 1 FROM usermenupermission01t p WHERE p.companyid = u.companyid AND LOWER(p.useremail) = LOWER(u.email)
-                  AND p.menuid = 'EAPPROVAL' AND UPPER(COALESCE(p.useyn, 'N')) = 'Y'))"""
+                  AND p.menuid = 'EAPPROVAL_INBOX' AND UPPER(COALESCE(p.useyn, 'N')) = 'Y'))"""
 
 
 def admin_pending(user: dict, q: str = "", formcode: str = "", date_from=None, date_to=None, page: int = 1, page_size: int = 30) -> dict:
     """결재중인 문서 (결재가 멈춘 문서가 위로) — 조회 조건 · 페이징. 30건만 결재선 · 이름을 붙인다."""
-    _require(user, MENU_FORM, "결재·통제 설정(양식·결재선)")
+    _require(user, MENU_FORM, "결재·통제 설정(전자결재)")
     companyid = user["companyid"]
     where, params = ["d.companyid = %s", "d.status = 'PENDING'"], [companyid]
     if formcode:
@@ -1167,7 +1202,7 @@ def admin_pending(user: dict, q: str = "", formcode: str = "", date_from=None, d
 
 def admin_change_approver(user: dict, docno: str, step: int, approver: str) -> dict:
     """아직 결재하지 않은 단계의 결재자를 바꾼다 (퇴사 · 권한 회수 · 장기 부재). 신청자 본인 · 같은 문서에 이미 남은 결재자는 안 됨."""
-    _require(user, MENU_FORM, "결재·통제 설정(양식·결재선)")
+    _require(user, MENU_FORM, "결재·통제 설정(전자결재)")
     companyid, actor = user["companyid"], user.get("email")
     approver = str(approver or "").strip()
     with _db.connect() as connection, connection.cursor() as cursor:
@@ -1209,7 +1244,7 @@ def admin_change_approver(user: dict, docno: str, step: int, approver: str) -> d
 
 def admin_force_reject(user: dict, docno: str, reason: str) -> dict:
     """관리자 반려: 결재를 이어갈 수 없는 문서를 끝낸다. 지금 단계에 '관리자 반려'로 사유를 남기고, 신청자는 다시 작성할 수 있다."""
-    _require(user, MENU_FORM, "결재·통제 설정(양식·결재선)")
+    _require(user, MENU_FORM, "결재·통제 설정(전자결재)")
     companyid, actor = user["companyid"], user.get("email")
     reason = (reason or "").strip()
     if not reason:
@@ -1217,7 +1252,7 @@ def admin_force_reject(user: dict, docno: str, reason: str) -> dict:
     with _db.connect() as connection, connection.cursor() as cursor:
         status, step, writer = _lock_doc(cursor, companyid, docno)
         if writer == actor:   # 본인 문서는 회수(아무도 결재 전) 또는 결재자 반려로
-            raise PermissionError("본인이 신청한 문서는 관리자 반려할 수 없습니다. 회수하거나 다른 관리자에게 요청해 주세요.")
+            raise PermissionError("본인이 신청한 문서는 관리자 권한으로 반려할 수 없습니다. 회수하거나 다른 관리자에게 요청해 주세요.")
         if status != "PENDING":
             raise ValueError(f"이미 {STATUS_LABEL.get(status, status)} 처리된 문서입니다.")
         name = _user_names(cursor, companyid).get(actor, {}).get("name", actor)

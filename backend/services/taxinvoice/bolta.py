@@ -27,7 +27,7 @@ class BoltaError(Exception):
     """볼타가 오류로 답했다 (4xx · 5xx). status 0 = 연결 실패 · 시간 초과 (접수됐는지 알 수 없음)."""
 
     def __init__(self, status: int, code: str, message: str, trace_id: str = ""):
-        super().__init__(message or code or f"볼타 오류 ({status})")
+        super().__init__(message or code or "세금계산서 연동 중 오류가 발생했습니다. 잠시 뒤 다시 시도해 주세요.")
         self.status = status
         self.code = code or ""
         self.message = message or ""
@@ -60,7 +60,7 @@ def _request(method: str, path: str, body: dict | None = None, params: dict | No
              client_reference: str | None = None, timeout: float = TIMEOUT_SECONDS) -> dict | list:
     key = api_key()
     if not key:
-        raise BoltaError(0, "NOT_CONFIGURED", "세금계산서 연동 키(BOLTA_API_KEY)가 서버에 설정되지 않았습니다.")
+        raise BoltaError(0, "NOT_CONFIGURED", "세금계산서 연동이 설정되지 않았습니다. 관리자에게 문의해 주세요.")
     url = _base() + path
     if params:
         url += "?" + urllib.parse.urlencode(params)

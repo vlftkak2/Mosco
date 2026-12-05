@@ -40,7 +40,7 @@ class ProcessRuleInput(BaseModel):
     def validate_yes_no(cls, value: str) -> str:
         normalized = value.strip().upper()
         if normalized not in {"Y", "N"}:
-            raise ValueError("적용 여부는 Y 또는 N이어야 합니다.")
+            raise ValueError("적용 여부를 선택해 주세요.")
         return normalized
 
 

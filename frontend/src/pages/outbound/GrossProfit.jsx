@@ -237,7 +237,7 @@ export default function GrossProfit() {
 
   const search = useCallback(() => {
     if (!inputs.date_from || !inputs.date_to) { notifications.show({ title: '조회 조건 확인', message: '매출 기간을 입력해 주세요.', color: 'orange' }); return; }
-    if (inputs.date_from > inputs.date_to) { notifications.show({ title: '조회 조건 확인', message: '시작일은 종료일보다 뒤일 수 없습니다.', color: 'orange' }); return; }
+    if (inputs.date_from > inputs.date_to) { notifications.show({ title: '조회 조건 확인', message: '시작일은 종료일보다 늦을 수 없습니다.', color: 'orange' }); return; }
     setFilters({ ...inputs });
   }, [inputs]);
   const toggleGroup = useCallback((key) => setCollapsed((current) => {
