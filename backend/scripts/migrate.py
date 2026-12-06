@@ -28,6 +28,8 @@ File rules
   instead of blocking the whole ERP behind it.
 - The SHA-256 checksum of each applied file is stored. If an applied file is
   edited later, the runner stops with an error: add a new file instead.
+  Line endings do not count as an edit: the checksum is taken with LF line
+  endings, and older CRLF / raw-byte checksums are still accepted.
 """
 import argparse
 import hashlib
@@ -68,7 +70,16 @@ class Migration:
         self.path = path
         self.version = path.stem
         raw = path.read_bytes()
-        self.checksum = hashlib.sha256(raw).hexdigest()
+        # 줄 끝(Windows CRLF / 리눅스 LF)은 내용 변경으로 보지 않는다 (12/06).
+        # git 은 리눅스 형식으로 보관하고 Windows 에서 받으면 CRLF 로 바뀌므로, 같은 파일이 PC 마다 다른 값이 되면 안 된다.
+        # 새로 기록하는 값은 리눅스 형식 기준. 예전에 Windows 형식 · 원본 그대로 기록된 값도 같은 파일로 인정한다.
+        lf = raw.replace(b"\r\n", b"\n")
+        self.checksum = hashlib.sha256(lf).hexdigest()
+        self.accepted_checksums = {
+            self.checksum,
+            hashlib.sha256(lf.replace(b"\n", b"\r\n")).hexdigest(),
+            hashlib.sha256(raw).hexdigest(),
+        }
         self.text = raw.decode("utf-8-sig")
         first_line = self.text.splitlines()[0] if self.text else ""
         self.no_transaction = NO_TRANSACTION_MARK in first_line
@@ -222,7 +233,7 @@ def main(argv=None) -> int:
         applied = applied_versions(connection)
         by_version = {m.version: m for m in migrations}
 
-        changed = [m for m in migrations if m.version in applied and applied[m.version][0] != m.checksum]
+        changed = [m for m in migrations if m.version in applied and applied[m.version][0] not in m.accepted_checksums]
         if changed:
             for m in changed:
                 print(f"ERROR: {m.path.name} was changed after it was applied (checksum mismatch). "
