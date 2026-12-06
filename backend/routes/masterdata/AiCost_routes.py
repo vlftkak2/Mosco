@@ -7,8 +7,8 @@ from services.masterdata import AiCost as ai_cost_module
 
 
 def _platform_only(user: dict = Depends(security_module.get_current_user)) -> dict:
-    """모스코(001) 직원만 (메뉴 권한이 어떻게 들어가 있든 다른 회사는 막는다)."""
-    if not security_module.is_platform_company(user):
+    """모스코 · 모스코 사업장 직원만 (메뉴 권한이 어떻게 들어가 있든 고객사는 막는다)."""
+    if not security_module.is_platform_side(user):
         raise HTTPException(status_code=403, detail="이 메뉴를 사용할 권한이 없습니다.")
     return user
 

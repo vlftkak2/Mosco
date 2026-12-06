@@ -3,7 +3,10 @@ from psycopg2.extras import RealDictCursor, execute_values
 from pydantic import BaseModel, Field, field_validator
 
 from config import DB_CONFIG
-from security import COMPANY_ADMIN_MENUS
+from security import COMPANY_ADMIN_MENUS, PLATFORM_SIDE_SQL
+
+# 모스코 전용(PLATFORM) 메뉴를 받을 수 있는 회사인지 (%s = 회사 코드)
+_PLATFORM_TARGET_SQL = "%s IN (SELECT c.companyid FROM company01t c WHERE " + PLATFORM_SIDE_SQL + ")"
 
 
 conn_str = (
@@ -126,11 +129,17 @@ def get_user_menu_permissions(companyid: str, useremail: str, is_master: bool):
                 AND LOWER(p.useremail) = LOWER(%s)
                 AND p.menuid = m.menuid
                WHERE m.assignable = TRUE
-                 AND (m.access_scope = 'COMPANY' OR (m.access_scope = 'PLATFORM' AND %s = '001'))
+                 AND (m.access_scope = 'COMPANY' OR (m.access_scope = 'PLATFORM' AND """ + _PLATFORM_TARGET_SQL + """))
                ORDER BY m.sort_order, m.menuname, m.menuid""",
             (companyid, target["email"], companyid),
         )
         items = [dict(row) for row in cursor.fetchall()]
+        if companyid != "001" and not is_master:
+            # 모스코 사업장 계정의 모스코 전용 메뉴는 모스코(001) 직원만 주고 뺀다 — 사업장 관리자는 보기만
+            for item in items:
+                if item["access_scope"] == "PLATFORM":
+                    item["locked"] = True
+                    item["locked_reason"] = "모스코 전용 메뉴는 모스코 본사에서만 줄 수 있습니다."
         if companyid != "001":
             # 고객사의 관리 메뉴(계정관리 · 메뉴권한관리)는 권한으로 정해진다: 고객사 관리자는 항상 체크, 일반 사용자는 항상 해제.
             #   화면에는 보이되 체크를 바꿀 수 없다 (locked). 저장 때는 무시한다.
@@ -156,19 +165,23 @@ def save_user_menu_permissions(data: UserMenuPermissionInput, manager_email: str
     with _connect() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
         target = _get_target_user(cursor, data.companyid, data.useremail, is_master)
 
-        # 모스코(001) 직원에게만 모스코 전용(PLATFORM) 메뉴를 줄 수 있다.
+        # 모스코 · 모스코 사업장 계정에만 모스코 전용(PLATFORM) 메뉴를 줄 수 있고, 주는 사람은 모스코(001) 직원뿐이다.
         # 고객사의 관리 메뉴(계정관리 · 메뉴권한관리)는 권한으로 정해지므로 여기서 주고받지 않는다 (저장된 값도 건드리지 않음).
         cursor.execute(
             """SELECT menuid
                FROM menucatalog01t
                WHERE assignable = TRUE
-                 AND (access_scope = 'COMPANY' OR (access_scope = 'PLATFORM' AND %s = '001'))""",
-            (data.companyid,),
+                 AND (access_scope = 'COMPANY' OR (access_scope = 'PLATFORM' AND %s AND """ + _PLATFORM_TARGET_SQL + """))""",
+            (bool(is_master), data.companyid),
         )
         assignable_menuids = {row["menuid"] for row in cursor.fetchall()}
         if data.companyid != "001":
             assignable_menuids -= COMPANY_ADMIN_MENUS
         requested_menuids = set(data.menuids)
+        if not is_master:   # 모스코 사업장 화면에 잠겨 보이는 모스코 전용 메뉴는 저장에서 뺀다 (이미 받은 것은 그대로 둔다)
+            cursor.execute("SELECT menuid FROM menucatalog01t WHERE access_scope = 'PLATFORM' AND " + _PLATFORM_TARGET_SQL,
+                           (data.companyid,))
+            requested_menuids -= {row["menuid"] for row in cursor.fetchall()}
         if data.companyid != "001":
             requested_menuids -= COMPANY_ADMIN_MENUS   # 화면에 잠겨 보이는 관리 메뉴는 권한으로 정해지므로 저장에서 뺀다
         invalid_menuids = sorted(requested_menuids - assignable_menuids)

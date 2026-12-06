@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { apiErrorMessage } from '../../utils/apiError';
 import { loadMaster, peekMaster } from '../../utils/masterCache';
@@ -68,7 +68,7 @@ const MENU_SECTIONS = [
   { label: '소통', menuids: ['CUSTOMER_SUPPORT'] },
   { label: '설정', menuids: ['DATA_CODE', 'DATA_ITEM', 'DATA_CUSTOMER', 'WORKPLACE_MANAGEMENT', 'MONTH_CLOSING'] },
   { label: '관리', menuids: ['COMPANY_USER_MANAGEMENT', 'USER_MENU_PERMISSION'] },
-  // 모스코 운영 메뉴 (모스코 전용 · 모스코(001) 직원을 고를 때만 보임). 홈의 AI 업무비서처럼 다른 묶음의 모스코 전용 메뉴는 제자리에 두고 '모스코 전용' 표시만
+  // 모스코 운영 메뉴 (모스코 전용 · 모스코와 모스코 사업장 계정을 고를 때만 보임). 홈의 AI 업무비서처럼 다른 묶음의 모스코 전용 메뉴는 제자리에 두고 '모스코 전용' 표시만
   { label: '모스코 관리', menuids: ['COMPANY_REGISTRATION', 'LICENSE_REVENUE', 'SHARED_STOCK', 'AI_COST'], platform: true },
 ];
 const PLATFORM_SECTION = MENU_SECTIONS.findIndex((section) => section.platform);
@@ -102,6 +102,38 @@ const dateTimeText = (value) => {
   return date && !Number.isNaN(date.getTime())
     ? `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}` : '';
 };
+
+// 메뉴 한 줄: 값(글자 · 숫자)만 받아 같은 값이면 다시 그리지 않는다 → 사용자를 바꿀 때 체크가 바뀐 줄만 그린다
+const MenuPermissionRow = memo(function MenuPermissionRow({
+  menuid, menuname, useyn, locked, lockedReason, lockTag, platformTag, checked, disabled,
+  createdAt, createdBy, updatedAt, updatedBy, onToggle,
+}) {
+  const active = useyn === 'Y';
+  return (
+    <Table.Tr
+      className={active ? '' : classes.inactiveMenuRow}
+      title={active ? undefined : '이 메뉴는 지금 사용중지 상태라 권한을 주어도 화면에 보이지 않습니다.'}
+    >
+      <Table.Td className={classes.nameCell} title={menuname}><span className={classes.treeMark}>└</span>{menuname}
+        {platformTag && <span className={classes.platformTag}>모스코 전용</span>}
+        {lockTag && <span className={classes.platformTag} title={lockedReason}>{lockTag}</span>}</Table.Td>
+      <Table.Td className={classes.checkColumn}>
+        <Checkbox size="xs" color="red" radius={3}
+          checked={checked}
+          disabled={disabled}
+          title={locked ? lockedReason : undefined}
+          onChange={(event) => onToggle(menuid, event.currentTarget.checked)}
+          onClick={(event) => event.stopPropagation()}
+          aria-label={`${menuname} 접근 허용`} />
+      </Table.Td>
+      <Table.Td className={`${classes.statusColumn} ${active ? classes.statusOn : classes.statusOff}`}>{active ? '사용중' : '사용중지'}</Table.Td>
+      <Table.Td className={classes.auditCell}>{dateTimeText(createdAt)}</Table.Td>
+      <Table.Td className={classes.auditCell} title={createdBy || ''}>{createdBy || ''}</Table.Td>
+      <Table.Td className={classes.auditCell}>{dateTimeText(updatedAt)}</Table.Td>
+      <Table.Td className={classes.auditCell} title={updatedBy || ''}>{updatedBy || ''}</Table.Td>
+    </Table.Tr>
+  );
+});
 
 export default function UserMenu() {
   // 표 열: 머리글 오른쪽 끝을 끌어 너비 조절 (두 번 누르면 기본 너비)
@@ -210,6 +242,7 @@ export default function UserMenu() {
     setSelectedMenuids([]);
     setMenusKey('');
     latestPermKeyRef.current = '';
+    shownKeyRef.current = '';
     try {
       const { data } = await axios.get('/api/user-menu/users', {
         ...authConfig(),
@@ -240,6 +273,13 @@ export default function UserMenu() {
   const permInflightRef = useRef(new Map());
   const permCacheGenRef = useRef(0);
   const latestPermKeyRef = useRef('');
+  const shownKeyRef = useRef('');   // 지금 표에 그려진 권한이 누구 것인지 (같은 값을 다시 넣어 표를 또 그리지 않게)
+  const showPermissionRows = useCallback((key, rows) => {
+    shownKeyRef.current = key;
+    setMenus(rows);
+    setSelectedMenuids(rows.filter((menu) => menu.granted).map((menu) => menu.menuid));
+    setMenusKey(key);
+  }, []);
   const clearPermCache = useCallback(() => {
     permCacheGenRef.current += 1;
     permCacheRef.current.clear();
@@ -271,22 +311,23 @@ export default function UserMenu() {
     const key = permKey(targetCompanyid, useremail);
     latestPermKeyRef.current = key;
     if (!targetCompanyid || !useremail) {
+      shownKeyRef.current = '';
       setMenus([]);
       setSelectedMenuids([]);
       setMenusKey('');
       return;
     }
     if (force) permCacheRef.current.delete(key);
+    else if (shownKeyRef.current === key) return;   // 목록을 누를 때 기억해 둔 권한으로 이미 그렸다
     setLoadingMenus(true);
     try {
       const rows = await fetchPermissionRows(targetCompanyid, useremail);
       // 빠르게 다른 사용자를 누른 경우: 늦게 온 응답은 버린다
       if (latestPermKeyRef.current !== key) return;
-      setMenus(rows);
-      setSelectedMenuids(rows.filter((menu) => menu.granted).map((menu) => menu.menuid));
-      setMenusKey(key);
+      showPermissionRows(key, rows);
     } catch (error) {
       if (latestPermKeyRef.current !== key) return;
+      shownKeyRef.current = '';
       setMenus([]);
       setSelectedMenuids([]);
       setMenusKey('');
@@ -298,7 +339,20 @@ export default function UserMenu() {
     } finally {
       if (latestPermKeyRef.current === key) setLoadingMenus(false);
     }
-  }, [fetchPermissionRows]);
+  }, [fetchPermissionRows, showPermissionRows]);
+
+  // 목록에서 사용자 선택: 기억해 둔 권한이 있으면 같은 순간에 표까지 바꾼다
+  //  (표를 비웠다가 다시 그리지 않고 체크만 바뀐다 → 누르자마자 보인다)
+  const selectUser = useCallback((email) => {
+    const key = permKey(companyid, email);
+    const cached = permCacheRef.current.get(key);
+    latestPermKeyRef.current = key;
+    setSelectedEmail(email);
+    if (cached) {
+      setLoadingMenus(false);
+      showPermissionRows(key, cached);
+    }
+  }, [companyid, showPermissionRows]);
 
   // 탭에 돌아오면 지금 조건 그대로 다시 불러온다 (다른 탭에서 데이터가 바뀌었을 수 있음)
   usePageReactivated(() => { clearPermCache(); void loadCompanies(); });
@@ -367,7 +421,8 @@ export default function UserMenu() {
 
   useErpPageRibbon({
     onSearch: handleSearch,
-    onSave: permsReady && !saving ? handleSave : undefined,
+    // 사용자를 바꾸는 동안 저장 버튼을 껐다 켜면 화면 틀 전체가 다시 그려져 느려진다 → 사용자가 선택돼 있으면 켜 두고 handleSave 가 준비 여부를 본다
+    onSave: selectedUser && !saving ? handleSave : undefined,
     showExcel: false,
     useSaveColor: false,
   });
@@ -444,7 +499,7 @@ export default function UserMenu() {
                   <Table.Tr
                     key={`${user.companyid}:${user.email}`}
                     className={selectedEmail === user.email ? classes.selectedRow : ''}
-                    onClick={() => setSelectedEmail(user.email)}
+                    onClick={() => selectUser(user.email)}
                     onMouseEnter={() => prefetchPermissions(user.email)}
                   >
                     <Table.Td title={user.usercode || ''}>{user.usercode || ''}</Table.Td>
@@ -569,29 +624,14 @@ export default function UserMenu() {
                       {PERM_COLUMNS.slice(1).map((column) => <Table.Td key={column.key} />)}
                     </Table.Tr>,
                     ...group.items.map((menu) => (
-                      <Table.Tr
-                        key={menu.menuid}
-                        className={`${menu.useyn === 'Y' ? '' : classes.inactiveMenuRow}`}
-                        title={menu.useyn === 'Y' ? undefined : '이 메뉴는 지금 사용중지 상태라 권한을 주어도 화면에 보이지 않습니다.'}
-                      >
-                        <Table.Td className={classes.nameCell} title={menu.menuname}><span className={classes.treeMark}>└</span>{menu.menuname}
-                          {menu.access_scope === 'PLATFORM' && group.key !== PLATFORM_SECTION && <span className={classes.platformTag}>모스코 전용</span>}
-                          {menu.locked && <span className={classes.platformTag} title={menu.locked_reason}>{menu.granted ? '고객사 관리자 기본' : '고객사 관리자만'}</span>}</Table.Td>
-                        <Table.Td className={classes.checkColumn}>
-                          <Checkbox size="xs" color="red" radius={3}
-                            checked={selectedMenuSet.has(menu.menuid)}
-                            disabled={!permsReady || menu.locked}
-                            title={menu.locked ? menu.locked_reason : undefined}
-                            onChange={(event) => toggleMenu(menu.menuid, event.currentTarget.checked)}
-                            onClick={(event) => event.stopPropagation()}
-                            aria-label={`${menu.menuname} 접근 허용`} />
-                        </Table.Td>
-                        <Table.Td className={`${classes.statusColumn} ${menu.useyn === 'Y' ? classes.statusOn : classes.statusOff}`}>{menu.useyn === 'Y' ? '사용중' : '사용중지'}</Table.Td>
-                        <Table.Td className={classes.auditCell}>{dateTimeText(menu.created_at)}</Table.Td>
-                        <Table.Td className={classes.auditCell} title={menu.created_by || ''}>{menu.created_by || ''}</Table.Td>
-                        <Table.Td className={classes.auditCell}>{dateTimeText(menu.updated_at)}</Table.Td>
-                        <Table.Td className={classes.auditCell} title={menu.updated_by || ''}>{menu.updated_by || ''}</Table.Td>
-                      </Table.Tr>
+                      <MenuPermissionRow key={menu.menuid}
+                        menuid={menu.menuid} menuname={menu.menuname} useyn={menu.useyn} locked={Boolean(menu.locked)}
+                        lockedReason={menu.locked_reason} lockTag={menu.locked
+                          ? (menu.access_scope === 'PLATFORM' ? '본사에서 지정' : menu.granted ? '고객사 관리자 기본' : '고객사 관리자만') : ''}
+                        platformTag={menu.access_scope === 'PLATFORM' && group.key !== PLATFORM_SECTION}
+                        checked={selectedMenuSet.has(menu.menuid)} disabled={!permsReady || Boolean(menu.locked)}
+                        createdAt={menu.created_at} createdBy={menu.created_by} updatedAt={menu.updated_at} updatedBy={menu.updated_by}
+                        onToggle={toggleMenu} />
                     )),
                   ];
                 }) : (

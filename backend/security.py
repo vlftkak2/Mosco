@@ -105,7 +105,7 @@ def _load_auth_snapshot(companyid: str, email: str) -> dict | None:
                 AND UPPER(COALESCE(p.useyn, 'N')) = 'Y'
                LEFT JOIN menucatalog01t m
                  ON m.menuid = p.menuid
-                AND (m.access_scope = 'COMPANY' OR (m.access_scope = 'PLATFORM' AND u.companyid = '001'))
+                AND (m.access_scope = 'COMPANY' OR (m.access_scope = 'PLATFORM' AND """ + PLATFORM_SIDE_SQL + """))
                 AND m.assignable = TRUE
                 AND UPPER(COALESCE(m.useyn, 'N')) = 'Y'
                WHERE u.companyid = %s
@@ -179,6 +179,7 @@ def invalidate_user_access_cache(companyid: str, email: str | None = None) -> No
 def invalidate_all_access_cache() -> None:
     with _auth_cache_lock:
         _auth_cache.clear()
+    _platform_cache["until"] = 0.0   # 법인 그룹이 바뀌면 모스코 쪽 회사 목록도 다시 읽는다
 
 
 def create_access_token(user: dict) -> str:
@@ -292,26 +293,53 @@ def with_site(snapshot: dict, active: str) -> dict:
     if site is None or site["home_companyid"] != snapshot["home_companyid"]:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=SITE_DENIED_MESSAGE, headers={"WWW-Authenticate": "Bearer"})
     authority = site["authority"]   # 권한 등급 · 메뉴는 그 사업장 계정 것
-    menuids = _company_scope_menus() if authority == "MASTER" else site["menuids"]
+    menuids = _company_scope_menus(site["companyid"] in platform_companies()) if authority == "MASTER" else site["menuids"]
     return {**snapshot, "companyid": site["companyid"], "companyname": site["companyname"],
             "authority": authority, "menuids": menuids}
 
 
-_company_menu_cache: tuple[float, frozenset] = (0.0, frozenset())
+_company_menu_cache: tuple[float, frozenset, frozenset] = (0.0, frozenset(), frozenset())
 
 
-def _company_scope_menus() -> frozenset:
-    """업무(COMPANY) 메뉴 전체 — 모스코 MASTER 가 다른 사업장에 들어갔을 때 여는 메뉴 (60초 캐시)."""
+def _company_scope_menus(platform: bool = False) -> frozenset:
+    """사업장 MASTER(모스코 MASTER 를 추가한 경우)가 여는 메뉴: 업무(COMPANY) 메뉴 전체,
+    모스코 사업장이면 모스코 전용(PLATFORM) 메뉴까지 (60초 캐시)."""
     global _company_menu_cache
     now = monotonic()
-    if _company_menu_cache[0] > now:
-        return _company_menu_cache[1]
-    with _connect() as connection, connection.cursor() as cursor:
-        cursor.execute("""SELECT menuid FROM menucatalog01t
-                          WHERE access_scope = 'COMPANY' AND assignable = TRUE AND UPPER(COALESCE(useyn, 'N')) = 'Y'""")
-        menus = frozenset(row[0] for row in cursor.fetchall())
-    _company_menu_cache = (now + 60, menus)
-    return menus
+    if _company_menu_cache[0] <= now:
+        with _connect() as connection, connection.cursor() as cursor:
+            cursor.execute("""SELECT menuid, access_scope FROM menucatalog01t
+                              WHERE access_scope IN ('COMPANY', 'PLATFORM') AND assignable = TRUE AND UPPER(COALESCE(useyn, 'N')) = 'Y'""")
+            rows = cursor.fetchall()
+        _company_menu_cache = (now + 60, frozenset(r[0] for r in rows if r[1] == "COMPANY"),
+                               frozenset(r[0] for r in rows if r[1] == "PLATFORM"))
+    return _company_menu_cache[1] | (_company_menu_cache[2] if platform else frozenset())
+
+
+# 플랫폼(모스코) 쪽 회사 = 모스코(001) + 모스코와 같은 법인 그룹의 사업장.
+#   모스코 전용(PLATFORM) 메뉴는 이 회사들의 계정만 받을 수 있다 (고객사는 받을 수 없음). SQL 에서는 c = company01t.
+PLATFORM_SIDE_SQL = """(c.companyid = '001' OR (c.company_group IS NOT NULL
+        AND c.company_group = (SELECT pg.company_group FROM company01t pg WHERE pg.companyid = '001')))"""
+# 고객사 쪽 회사 = 위가 아닌 회사 (라이선스 현황 · 타사재고 현황의 대상). 001 에 법인 그룹이 없으면 위 식의 그룹 비교가
+#   NULL 이 되어 NOT 만 붙이면 그룹이 있는 고객사가 모두 빠진다 → COALESCE 로 '모스코 쪽 아님'으로 본다.
+CUSTOMER_SIDE_SQL = "NOT COALESCE(" + PLATFORM_SIDE_SQL + ", FALSE)"
+_platform_cache: dict = {"until": 0.0, "ids": frozenset({"001"})}
+
+
+def platform_companies() -> frozenset:
+    """플랫폼 쪽 회사 코드 (10초 기억 — 고객사등록에서 법인 그룹을 바꾸면 곧 반영)."""
+    now = monotonic()
+    if _platform_cache["until"] <= now:
+        with _connect() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT c.companyid FROM company01t c WHERE " + PLATFORM_SIDE_SQL)
+            _platform_cache["ids"] = frozenset(row[0] for row in cursor.fetchall()) | {"001"}
+        _platform_cache["until"] = now + 10
+    return _platform_cache["ids"]
+
+
+def is_platform_side(user: dict) -> bool:
+    """지금 회사가 모스코 또는 모스코 사업장인지 — 모스코 전용 메뉴 화면을 열 수 있는 회사."""
+    return user.get("companyid") in platform_companies()
 
 
 def has_platform_admin_role(user: dict) -> bool:
@@ -346,8 +374,8 @@ def user_has_menu_access(companyid: str, email: str, menuid: str) -> bool:
 
 
 def require_platform_company(user: dict = Depends(get_current_user)) -> dict:
-    """플랫폼 운영사(001 · 모스코) 계정이면 권한과 상관없이 통과 (예: 타사 재고현황). 다른 고객사 계정은 403."""
-    if user.get("companyid") != "001":
+    """모스코 전용 메뉴 화면: 모스코 · 모스코 사업장 계정만 통과 (메뉴 권한은 따로 본다). 고객사 계정은 403."""
+    if not is_platform_side(user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="이 기능을 사용할 권한이 없습니다.")
     return user
 
@@ -380,14 +408,14 @@ def require_any_menu_access(*menuids: str):
 
 
 def audit_platform_access(request: Request, user: dict = Depends(get_current_user)) -> dict:
-    """운영사(001) 직원이 고객사 관리 · 타사 데이터 화면을 쓴 기록 (access_log01t). 고객사 계정은 남기지 않는다."""
+    """모스코 · 모스코 사업장 직원이 고객사 관리 · 타사 데이터 화면을 쓴 기록 (access_log01t). 고객사 계정은 남기지 않는다."""
     path = request.url.path
-    if user.get("companyid") == "001" and not path.endswith(("/mine", "/favorites")):
+    if is_platform_side(user) and not path.endswith(("/mine", "/favorites")):
         import access_log
 
         target = request.query_params.get("companyid") or request.path_params.get("companyid")
         access_log.record(
-            "PLATFORM_ACCESS", companyid="001", email=user.get("email"),
+            "PLATFORM_ACCESS", companyid=user.get("companyid"), email=user.get("email"),
             client_ip=request.client.host if request.client else None,
             target_companyid=target, method=request.method, path=path,
             detail=(request.url.query or "")[:500] or None,

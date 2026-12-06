@@ -5,12 +5,13 @@
   - 지난달까지: 확정된 월별 청구(company_license_charge01t) 그대로 (매달 1일 00:01 KST 확정: LicenseCharge.py).
   - 이번 달(과 그 뒤): 아직 확정 전 → 지금 라이선스 개수(company01t.licensed_seats) × 라이선스 비용(company_license01t)로 계산 (estimated).
   - 과금 기간: 과금 시작일이 속한 달 ~ 과금 종료일이 속한 달 (종료일이 비면 계속). 일할 계산 없음.
-  - 달 경계는 한국 시간(KST). 플랫폼 운영사(001)는 제외. 금액은 부가세 별도.
+  - 달 경계는 한국 시간(KST). 모스코(001)와 모스코 사업장(001과 같은 법인 그룹)은 제외 (security.CUSTOMER_SIDE_SQL). 금액은 부가세 별도.
 """
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import db as _shared_db
+from security import CUSTOMER_SIDE_SQL
 
 MAX_MONTHS = 36
 KST = ZoneInfo("Asia/Seoul")
@@ -38,13 +39,15 @@ def _load(cursor):
         """SELECT c.companyid, c.companyname, c.plan_code, c.company_status, c.licensed_seats, c.license_start, c.license_end,
                   COALESCE(c.licensed_seats, 0), COALESCE(l.unit_price, 0)
            FROM company01t c LEFT JOIN company_license01t l ON l.companyid = c.companyid
-           WHERE c.companyid <> '001' ORDER BY c.companyid"""
+           WHERE """ + CUSTOMER_SIDE_SQL + """ ORDER BY c.companyid"""
     )
     companies = [{"companyid": r[0], "companyname": r[1] or "", "plan_code": r[2], "company_status": r[3],
                   "licensed_seats": r[4] or 0, "start": r[5], "end": r[6],
                   "quantity": int(r[7] or 0), "unit_price": float(r[8] or 0), "charges": {}} for r in cursor.fetchall()]
     by_id = {c["companyid"]: c for c in companies}
-    cursor.execute("SELECT companyid, charge_month, quantity, unit_price, amount FROM company_license_charge01t WHERE companyid <> '001'")
+    cursor.execute("""SELECT ch.companyid, ch.charge_month, ch.quantity, ch.unit_price, ch.amount
+                      FROM company_license_charge01t ch JOIN company01t c ON c.companyid = ch.companyid
+                      WHERE """ + CUSTOMER_SIDE_SQL)
     for companyid, month, quantity, unit_price, amount in cursor.fetchall():
         if companyid in by_id:
             by_id[companyid]["charges"][month] = (int(quantity or 0), float(unit_price or 0), float(amount or 0))
@@ -165,9 +168,9 @@ def search_companies(keyword: str, limit: int = 10) -> list[dict]:
     escaped = text.replace("\\", "\\\\").replace("%", "\%").replace("_", "\_")
     with _shared_db.connect() as connection, connection.cursor() as cursor:
         cursor.execute(
-            """SELECT companyid, companyname FROM company01t
-               WHERE companyid <> '001' AND (companyname ILIKE %(like)s OR companyid ILIKE %(like)s)
-               ORDER BY (companyname = %(text)s) DESC, (companyname ILIKE %(prefix)s) DESC, companyname, companyid
+            """SELECT c.companyid, c.companyname FROM company01t c
+               WHERE """ + CUSTOMER_SIDE_SQL + """ AND (c.companyname ILIKE %(like)s OR c.companyid ILIKE %(like)s)
+               ORDER BY (c.companyname = %(text)s) DESC, (c.companyname ILIKE %(prefix)s) DESC, c.companyname, c.companyid
                LIMIT %(limit)s""",
             {"like": f"%{escaped}%", "prefix": f"{escaped}%", "text": text, "limit": limit},
         )

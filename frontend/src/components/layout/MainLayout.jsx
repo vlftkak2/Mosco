@@ -819,15 +819,15 @@ const handlePasswordChange = async (e) => {
 
 
 const isPlatformMaster = currentCompanyId === '001' && currentAuthority === 'MASTER';
-// AI 업무비서: 지금은 모스코(001) 직원 중 메뉴권한(AI_ASSISTANT)이 있는 사람만 (서버도 같은 조건으로 막는다)
-const canUseAssistant = currentCompanyId === '001' && (isPlatformMaster || (myPermissionsLoaded && myPermissions.includes('AI_ASSISTANT')));
+// AI 업무비서: 메뉴권한(AI_ASSISTANT)이 있는 사람만 — 모스코 전용 메뉴라 모스코 · 모스코 사업장 계정만 받을 수 있다 (서버가 막음)
+const canUseAssistant = isPlatformMaster || (myPermissionsLoaded && myPermissions.includes('AI_ASSISTANT'));
 // 대기결재함 · 완료결재함 · 보낸문서함: 전자결재 권한이 없어도 통제 승인(승인자 · 통제관리 권한자) / 통제 요청(통제를 쓰는 회사 직원)이 있으면 열린다
 const controlBoxes = { inbox: Boolean(controlSummary?.is_approver), mine: Boolean(controlSummary?.active) };   // 결재함 = 결재선에 있는 직원, 보낸문서함 = 통제를 쓰는 회사 직원 (회사 전체 관리는 결재설정 › 진행 문서)
 const canSeeMenu = (link) => {
-  // 모든 메뉴는 메뉴권한으로 (모스코 전용 메뉴는 모스코 직원만 받을 수 있다 — 서버가 막음). 모스코 MASTER 는 전체.
+  // 모든 메뉴는 메뉴권한으로 (모스코 전용 메뉴는 모스코 · 모스코 사업장 계정만 받을 수 있다 — 서버가 막음). 모스코 MASTER 는 전체.
   if ((link.link === '/EApprovalInbox' || link.link === '/EApprovalDone') && controlBoxes.inbox) return true;
   if (link.link === '/EApprovalMine' && controlBoxes.mine) return true;
-  // AI 업무비서: 지금은 모스코(001) 직원 중 권한이 있는 사람만 (대화창과 같은 조건)
+  // AI 업무비서: 대화창과 같은 조건
   if (link.MenuID === 'AI_ASSISTANT') return canUseAssistant;
   if (isPlatformMaster) return true;
   if (link.anyOf) return link.anyOf.some((id) => myPermissions.includes(id));

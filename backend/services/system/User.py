@@ -171,13 +171,17 @@ def _check_retire(cursor, user: dict, target: dict, data: "UserInfoInput") -> No
     if target_authority == "SUBMASTER" and not (platform_admin or actor_authority == "SUBMASTER"):
         raise PermissionError("고객사 관리자 계정은 고객사 관리자만 퇴사 처리할 수 있습니다.")
     if target_authority in ("SUBMASTER", "MASTER"):
-        cursor.execute(
-            """SELECT COUNT(*) AS n FROM user01t WHERE companyid = %s AND UPPER(COALESCE(authority, '')) = %s
-                 AND UPPER(COALESCE(useyn, 'N')) = 'Y' AND LOWER(email) <> LOWER(%s)""",
-            (user["companyid"], target_authority, target["email"]),
-        )
-        if cursor.fetchone()["n"] == 0:
-            raise ValueError(f"마지막 {'고객사 관리자' if target_authority == 'SUBMASTER' else '최종관리자'} 계정이라 퇴사 처리할 수 없습니다. "
+        if user["companyid"] == PLATFORM_COMPANY:   # 모스코: 최종관리자끼리 센다
+            cursor.execute(
+                """SELECT COUNT(*) AS n FROM user01t WHERE companyid = %s AND UPPER(COALESCE(authority, '')) = 'MASTER'
+                     AND UPPER(COALESCE(useyn, 'N')) = 'Y' AND LOWER(email) <> LOWER(%s)""",
+                (user["companyid"], target["email"]),
+            )
+            others = cursor.fetchone()["n"]
+        else:   # 고객사: 고객사 관리자 + 사업장 플랫폼 관리자를 합쳐 센다 (계정관리와 같은 규칙)
+            others = account_module._other_active_company_admins(cursor, user["companyid"], target["email"])
+        if others == 0:
+            raise ValueError(f"마지막 {'최종관리자' if user['companyid'] == PLATFORM_COMPANY else '관리자'} 계정이라 퇴사 처리할 수 없으니, "
                              "다른 관리자 계정을 먼저 사용 상태로 바꿔 주세요.")
     if data.confirm_retire:
         return

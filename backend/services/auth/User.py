@@ -142,6 +142,25 @@ def _validate_authority_company(companyid: str, authority: str):
         raise ValueError("고객사 관리자 권한은 고객사 계정에만 줄 수 있습니다.")
 
 
+# 고객사(001 제외)를 관리하는 등급: 고객사 관리자 + 모스코 계정을 사업장 계정으로 추가한 플랫폼 관리자.
+# '마지막 관리자' 규칙은 둘을 합쳐 센다 (둘 다 그 사업장의 계정관리 · 메뉴권한관리를 가진다)
+COMPANY_ADMIN_AUTHORITIES = ("SUBMASTER", "MASTER")
+LAST_COMPANY_ADMIN_MESSAGE = "사용 중인 관리자 계정이 최소 한 개는 있어야 합니다."
+LAST_PLATFORM_ADMIN_MESSAGE = "사용 중인 플랫폼 관리자 계정이 최소 한 개는 있어야 합니다."
+
+
+def _other_active_company_admins(cursor, companyid: str, email: str) -> int:
+    """이 계정을 빼고 남는 사용 중 관리자 수 (고객사 관리자 + 사업장 플랫폼 관리자)."""
+    cursor.execute(
+        """SELECT COUNT(*) FROM user01t
+           WHERE companyid = %s AND UPPER(COALESCE(authority, '')) IN ('SUBMASTER', 'MASTER')
+             AND UPPER(COALESCE(useyn, 'N')) = 'Y' AND LOWER(email) <> LOWER(%s)""",
+        (companyid, email),
+    )
+    row = cursor.fetchone()
+    return int(row[0] if isinstance(row, tuple) else next(iter(row.values())))
+
+
 def hash_password(password: str) -> str:
     encode = lambda value: base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
     salt = encode(secrets.token_bytes(16))
@@ -490,18 +509,12 @@ def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email
         if not current["home_companyid"]:
             _validate_authority_company(data.companyid, data.authority)
         next_useyn = data.useyn
-        # 고객사 관리자(SUBMASTER)가 마지막 남은 활성 관리자를 일반 사용자로 내리거나 중지하면 그 회사를 관리할 사람이 없어진다
-        if (data.companyid != "001" and current_authority == "SUBMASTER" and current_useyn == "Y"
-                and (data.authority != "SUBMASTER" or next_useyn != "Y")):
-            cursor.execute(
-                """SELECT COUNT(*)::integer AS admin_count FROM user01t
-                   WHERE companyid = %s AND UPPER(COALESCE(authority, '')) = 'SUBMASTER'
-                     AND UPPER(COALESCE(useyn, 'N')) = 'Y'
-                     AND LOWER(email) <> LOWER(%s)""",
-                (data.companyid, data.original_email),
-            )
-            if cursor.fetchone()["admin_count"] == 0:
-                raise ValueError("고객사 관리자 계정은 한 개 이상 사용 상태로 남아 있어야 합니다.")
+        # 고객사의 마지막 남은 활성 관리자를 일반 사용자로 내리거나 중지하면 그 회사를 관리할 사람이 없어진다.
+        # 관리자 = 고객사 관리자 또는 (모스코 계정을 추가한) 사업장 플랫폼 관리자 → 둘 사이 승격 · 강등은 막지 않는다
+        if (data.companyid != "001" and current_authority in COMPANY_ADMIN_AUTHORITIES and current_useyn == "Y"
+                and (data.authority not in COMPANY_ADMIN_AUTHORITIES or next_useyn != "Y")
+                and _other_active_company_admins(cursor, data.companyid, data.original_email) == 0):
+            raise ValueError(LAST_COMPANY_ADMIN_MESSAGE)
         if data.companyid == "001" and current_authority == "MASTER" and (data.authority != "MASTER" or next_useyn != "Y"):
             cursor.execute(
                 """SELECT COUNT(*)::integer AS master_count FROM user01t
@@ -511,7 +524,7 @@ def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email
                 (data.original_email,),
             )
             if cursor.fetchone()["master_count"] == 0:
-                raise ValueError("플랫폼 관리자 계정은 한 개 이상 사용 상태로 남아 있어야 합니다.")
+                raise ValueError(LAST_PLATFORM_ADMIN_MESSAGE)
         if next_useyn == "Y" and current_useyn != "Y":
             cursor.execute("SELECT retiredate FROM user01t WHERE companyid = %s AND LOWER(email) = LOWER(%s)",
                            (data.companyid, data.original_email))
@@ -696,22 +709,15 @@ def delete_user(companyid: str, email: str, *, actor: dict | None = None):
                 (email,),
             )
             if cursor.fetchone()["master_count"] == 0:
-                raise ValueError("플랫폼 관리자 계정은 한 개 이상 사용 상태로 남아 있어야 합니다.")
+                raise ValueError(LAST_PLATFORM_ADMIN_MESSAGE)
 
         if (
             companyid != "001"
-            and str(target["authority"] or "").upper() == "SUBMASTER"
+            and str(target["authority"] or "").upper() in COMPANY_ADMIN_AUTHORITIES
             and str(target["useyn"] or "N").upper() == "Y"
+            and _other_active_company_admins(cursor, companyid, email) == 0
         ):
-            cursor.execute(
-                """SELECT COUNT(*)::integer AS admin_count FROM user01t
-                   WHERE companyid = %s AND UPPER(COALESCE(authority, '')) = 'SUBMASTER'
-                     AND UPPER(COALESCE(useyn, 'N')) = 'Y'
-                     AND LOWER(email) <> LOWER(%s)""",
-                (companyid, email),
-            )
-            if cursor.fetchone()["admin_count"] == 0:
-                raise ValueError("고객사 관리자 계정은 한 개 이상 사용 상태로 남아 있어야 합니다.")
+            raise ValueError(LAST_COMPANY_ADMIN_MESSAGE)
 
         # 결재자로 걸려 있는 계정은 지우지 않는다: 지우면 결재 중인 문서 · 요청이 멈추고(처리할 사람이 없음),
         # 결재선에 지운 계정이 남아 그 양식 · 대상의 새 신청이 실패한다. 결재자를 먼저 바꾸거나 결재선에서 빼야 한다.

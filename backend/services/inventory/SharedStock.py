@@ -1,7 +1,7 @@
 """타사 재고현황 (재고 > 재고관리 · 플랫폼 운영사 001 · 모스코 계정 전용)
 
 재고 공개에 동의한(서면 계약) 고객사의 재고를 모스코가 본다: 지금 재고 + 월말 재고 추이 · 월별 입고 / 판매 출고.
-  - 대상: company01t.stock_open_yn = 'Y' 이고 이용 상태가 ACTIVE 인 고객사 (001 제외)
+  - 대상: company01t.stock_open_yn = 'Y' 이고 이용 상태가 ACTIVE 인 고객사 (모스코 001 · 모스코 사업장 제외: security.CUSTOMER_SIDE_SQL)
   - 보여 주는 것: 회사명(company01t) · 품목 · 재질 · 표면 · 규격 · 수량 · 중량 · 입고일 · 재고 일수
   - 빼는 것: 창고 · 단가 · 원가 · 매입처 · 전표번호 (서버가 아예 내려보내지 않는다)
   - 월말 재고 = 그 달까지의 수불(기초 ST + 입고 IN − 출고 OUT) 누계 → 현재고 합계와 같다 (재고이동 · 가공 포함)
@@ -12,12 +12,13 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import db as _shared_db
+from security import CUSTOMER_SIDE_SQL
 
 KST = ZoneInfo("Asia/Seoul")
 TREND_MONTHS = 12
 EXPORT_LIMIT = 20000
 
-_OPEN_COMPANY_SQL = """c.companyid <> '001' AND c.stock_open_yn = 'Y' AND UPPER(COALESCE(c.company_status, '')) = 'ACTIVE'"""
+_OPEN_COMPANY_SQL = CUSTOMER_SIDE_SQL + """ AND c.stock_open_yn = 'Y' AND UPPER(COALESCE(c.company_status, '')) = 'ACTIVE'"""
 
 
 def _add_months(value: date, months: int) -> date:

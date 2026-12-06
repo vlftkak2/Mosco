@@ -11,7 +11,7 @@ import pytest
 
 import db
 import security
-from helpers import T01_MASTER, T02_MASTER, execute, one, scalar
+from helpers import T01_MASTER, T02_MASTER, execute, one, rows, scalar
 from services.auth.User import hash_password
 from services.masterdata import Company as company_module
 
@@ -205,12 +205,37 @@ def test_8_adding_site_accounts(ss):
     # 다른 회사 직원의 사업장 계정을 플랫폼 관리자로 올릴 수는 없다
     r = ss.put("/api/company-users", T02_MASTER, json={**base, "authority": "MASTER"})
     assert r.status_code in (400, 403, 409), r.text
-    # (픽스처 관리자들이 예전 MASTER 라 '마지막 고객사 관리자' 규칙을 피하려고 아래 정리는 SQL 로 등급을 내림)
-    execute("UPDATE user01t SET authority = 'USER' WHERE LOWER(email) = LOWER(%s)", (NEW,))
-    # 사업장 계정을 지우면 로그인 계정도 지울 수 있다 (T02 픽스처 관리자는 예전 MASTER 라 마지막 SUBMASTER 규칙을 피하려고 USER 로 내림)
-    execute("UPDATE user01t SET authority = 'USER' WHERE companyid = 'T02' AND email = %s", (NEW,))
+    # 사업장 계정을 지우면 로그인 계정도 지울 수 있다 (T02 픽스처 관리자도 관리자로 세므로 마지막 관리자 규칙에 걸리지 않음)
     assert ss.delete("/api/company-users", T02_MASTER, params={"companyid": "T02", "email": NEW}).status_code == 200
     assert ss.delete("/api/company-users", T01_MASTER, params={"companyid": "T01", "email": NEW}).status_code == 200
+
+
+def test_8a_site_master_counts_as_company_admin(ss):
+    """사업장의 플랫폼 관리자(모스코 계정을 추가한 경우)도 '마지막 관리자' 규칙에서 관리자로 센다.
+    그 사업장의 유일한 고객사 관리자를 플랫폼 관리자로 올릴 수 있고, 관리자가 0명이 되는 강등 · 중지 · 삭제만 막는다."""
+    from services.auth import User as account
+    _account("001", BOSS, authority="MASTER", code="SS09")
+    _account("T02", BOSS, authority="SUBMASTER", home="001", code="SS09")
+    admins = [(r["email"], r["authority"]) for r in rows("""SELECT email, authority FROM user01t WHERE companyid = 'T02' AND LOWER(email) <> LOWER(%s)
+                                             AND authority IN ('MASTER', 'SUBMASTER')""", (BOSS,))]
+    execute("UPDATE user01t SET authority = 'USER' WHERE companyid = 'T02' AND email = ANY(%s)", ([e for e, _ in admins],))
+    try:
+        def change(authority, useyn="Y"):
+            account.update_user(account.UserUpdateInput(companyid="T02", original_email=BOSS, email=BOSS,
+                                                        username="사업장사용자", authority=authority, useyn=useyn))
+        change("MASTER")                                   # 유일한 고객사 관리자 → 플랫폼 관리자: 관리자는 그대로 1명
+        assert one("SELECT authority FROM user01t WHERE companyid = 'T02' AND email = %s", (BOSS,))["authority"] == "MASTER"
+        change("SUBMASTER")                                # 되돌리기도 된다
+        change("MASTER")
+        for authority, useyn in (("USER", "Y"), ("MASTER", "N")):   # 관리자가 0명이 되면 막는다
+            with pytest.raises(ValueError, match=account.LAST_COMPANY_ADMIN_MESSAGE):
+                change(authority, useyn)
+        with pytest.raises(ValueError, match=account.LAST_COMPANY_ADMIN_MESSAGE):
+            account.delete_user("T02", BOSS)
+    finally:
+        for email, authority in admins:
+            execute("UPDATE user01t SET authority = %s WHERE companyid = 'T02' AND email = %s", (authority, email))
+    change("USER")                                         # 다른 관리자가 있으면 내릴 수 있다
 
 
 def test_8b_email_check_before_adding(ss):
@@ -268,10 +293,11 @@ def test_10_mosco_staff_go_to_sites_but_not_back(ss):
     assert body["user_authority"] == "MASTER"                                            # 플랫폼 관리자 그대로
     mine = _get(ss, body["access_token"], "/api/user-menu/mine").json()
     assert mine["authority"] == "MASTER" and {"INBOUND_SEARCH", "OUTBOUND_SEARCH", "COMPANY_USER_MANAGEMENT"} <= set(mine["menuids"])
-    assert "SHARED_STOCK" not in mine["menuids"]                                         # 모스코 전용 메뉴는 모스코에서
+    # 12/06 결정: 모스코와 같은 그룹의 사업장(모스코 사업장)도 모스코 전용 메뉴를 쓴다 — 사업장 MASTER 는 그 메뉴까지 열림
+    assert {"SHARED_STOCK", "COMPANY_REGISTRATION"} <= set(mine["menuids"])
     assert _get(ss, body["access_token"], "/api/inbound-search/details?date_from=2026-01-01&date_to=2026-01-31").status_code == 200
-    assert _get(ss, body["access_token"], "/api/companies").status_code == 403           # 고객사등록은 모스코로 전환해서
-    assert _get(ss, body["access_token"], "/api/shared-stock/summary").status_code == 403
+    assert _get(ss, body["access_token"], "/api/companies").status_code == 200
+    assert _get(ss, body["access_token"], "/api/shared-stock/summary").status_code == 200
     # T01 관리자는 이 MASTER 사업장 계정을 고치거나 지울 수 없다
     r = ss.put("/api/company-users", T01_MASTER, json={"companyid": "T01", "original_email": BOSS, "email": BOSS, "username": "x", "authority": "MASTER", "useyn": "N"})
     assert r.status_code == 403, r.text
