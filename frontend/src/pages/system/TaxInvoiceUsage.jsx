@@ -1,4 +1,4 @@
-// 세금계산서 이용현황 (관리 › 서비스 모니터링 · 모스코 전용 메뉴) - 라이선스 현황과 같은 모양 · 표 중심 한 화면
+// 세금계산서 이용현황 (어드민 › 모니터링 · 모스코 전용 메뉴) - 라이선스현황과 같은 모양 · 표 중심 한 화면
 // 고객사별 월 발행 건수 · 이용료 (발행 내역 기준: 발행완료 + 발행 실패(우리 쪽 문제 제외), 작성일자의 달, 부가세 별도). 이번 달은 진행 중 (서버: services/masterdata/TaxInvoiceUsage.py).
 //  ① 요약 카드: 이용 고객사 · 발행 건수 · 이번 달 이용료 · 누적 이용료
 //  ② 월별 요약: 이용료 · 지난달 대비 · 이용 고객사 · 정발행 · 수정발행 · 발행 실패 · 합계 건수
@@ -15,7 +15,7 @@ import usePageReactivated from '../../components/common/usePageReactivated';
 import sharedClasses from '../../styles/pages/ManagementShared.module.css';
 import searchClasses from '../../styles/pages/InboundSearch.module.css';
 import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
-import classes from '../../styles/pages/LicenseRevenue.module.css';   // 라이선스 현황과 같은 모양
+import classes from '../../styles/pages/LicenseRevenue.module.css';   // 라이선스현황과 같은 모양
 import { applyExcelHeaderStyle } from '../../utils/excelHeaderStyle';
 import { ColumnResizeHandle, pickerClasses, useResizableColumns } from '../../components/common/PickerModal';
 import { apiErrorMessage } from '../../utils/apiError';
@@ -101,7 +101,7 @@ function SummaryTable({ data }) {
   </div>;
 }
 
-// 분기 묶음 / 월 열 (라이선스 현황과 같은 규칙) · 이번 달이 들어 있으면 (진행 중)
+// 분기 묶음 / 월 열 (라이선스현황과 같은 규칙) · 이번 달이 들어 있으면 (진행 중)
 const buildQuarters = (months, current) => {
   const multiYear = new Set(months.map((month) => month.slice(0, 4))).size > 1;
   const quarters = [];
@@ -286,7 +286,7 @@ export default function TaxInvoiceUsage() {
 
   return (
     <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${searchClasses.page} ${classes.page}`}>
-      <DashboardHeader parent="관리" title="세금계산서 이용현황">
+      <DashboardHeader parent="어드민" title="세금계산서 이용현황">
         <PeriodFilter value={inputs} onChange={setInputs} onSearch={() => { void search(); }} loading={loading}>
           <CustomerPicker label="고객사" picker={picker} onPick={pickCustomer} onClear={clearCustomer} onEnter={() => { void search(); }} />
         </PeriodFilter>

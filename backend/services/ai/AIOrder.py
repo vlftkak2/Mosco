@@ -39,13 +39,13 @@ DAILY_LIMIT = max(1, int(os.getenv("AI_ORDER_DAILY_LIMIT", "100")))
 COMPANY_DAILY_LIMIT = max(1, int(os.getenv("AI_ORDER_COMPANY_DAILY_LIMIT", "100")))
 MONTHLY_BUDGET_USD = max(0.01, float(os.getenv("AI_ORDER_MONTHLY_BUDGET_USD", "20")))
 COMPANY_MONTHLY_BUDGET_USD = max(0.0, float(os.getenv("AI_ORDER_COMPANY_MONTHLY_BUDGET_USD", "0")))
-# 고객사등록에 AI 월 한도가 없는 고객사의 기본 월 호출 한도 (한 회사가 전체 예산을 다 써서 다른 회사가 막히지 않게).
+# 고객사관리에 AI 월 한도가 없는 고객사의 기본 월 호출 한도 (한 회사가 전체 예산을 다 써서 다른 회사가 막히지 않게).
 # 0 이면 기본 한도 없음. 운영사(001)는 적용하지 않는다.
 COMPANY_DEFAULT_MONTHLY_LIMIT = max(0, int(os.getenv("AI_ORDER_COMPANY_DEFAULT_MONTHLY_LIMIT", "300")))
 
 
 def _company_monthly_limit(cursor, companyid: str):
-    """고객사 월 호출 한도: 고객사등록 값 → 없으면 기본 한도 (001 은 없음 = 제한 없음)."""
+    """고객사 월 호출 한도: 고객사관리 값 → 없으면 기본 한도 (001 은 없음 = 제한 없음)."""
     cursor.execute("SELECT monthly_limit FROM company_ai_quota01t WHERE companyid = %s", (companyid,))
     row = cursor.fetchone()
     if row:
@@ -339,7 +339,7 @@ def _reserve_request(
                         "이번 달 AI 분석 예산 한도에 도달했습니다.",
                     )
 
-                # 고객사등록의 AI 월 호출 한도: 이번 달 성공한 분석 + 지금 대기 · 분석 중인 요청 (실패는 비용 0이라 빼고 센다)
+                # 고객사관리의 AI 월 호출 한도: 이번 달 성공한 분석 + 지금 대기 · 분석 중인 요청 (실패는 비용 0이라 빼고 센다)
                 # [새 주문으로 저장] 복사본(error_type 'reorder_copy')은 AI 를 다시 부르지 않아 비용 0 → 횟수에서 뺀다
                 monthly_limit = _company_monthly_limit(cursor, companyid)
                 if monthly_limit is not None:
@@ -395,7 +395,7 @@ def _reserve_request(
 
 
 def month_quota(companyid: str) -> dict[str, Any]:
-    """AI 주문서인식 화면용 이번 달 사용 현황: 성공한 분석 건수 · 지금 분석 중 · 고객사등록의 월 한도 (없으면 제한 없음)."""
+    """AI 주문서인식 화면용 이번 달 사용 현황: 성공한 분석 건수 · 지금 분석 중 · 고객사관리의 월 한도 (없으면 제한 없음)."""
     now = datetime.now(SEOUL)
     month = date(now.year, now.month, 1)
     month_start = datetime(now.year, now.month, 1, tzinfo=SEOUL)

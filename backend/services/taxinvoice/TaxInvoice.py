@@ -82,7 +82,7 @@ def _today() -> date:
 
 def _require(user: dict) -> None:
     if not ((user.get("companyid") == "001" and user.get("authority") == "MASTER") or MENU in (user.get("menuids") or ())):
-        raise PermissionError("세금계산서 발행 권한이 없습니다.")
+        raise PermissionError("전자세금계산서 권한이 없습니다.")
 
 
 def _digits(value) -> str:
@@ -209,7 +209,7 @@ def certificate_url(user: dict) -> dict:
             company = _company(cursor, companyid)   # 잠금 뒤에 읽는다 → 먼저 누른 쪽이 저장한 발급자를 그대로 쓴다
             missing = _supplier_missing(company)
             if missing:
-                raise ValueError("회사 정보에 " + josa(" · ".join(missing), "이가") + " 없습니다. 사업장관리에서 먼저 입력해 주세요.")
+                raise ValueError("회사 정보에 " + josa(" · ".join(missing), "이가") + " 없습니다. 회사정보에서 먼저 입력해 주세요.")
             issuer_id = company["issuerid"] if company["issuerenv"] == bolta.env() else None
             if not issuer_id:
                 bizno = _digits(company["businessno"])
@@ -695,7 +695,7 @@ def _ready_company(user: dict, cursor) -> dict:
     company = _company(cursor, user["companyid"])
     missing = _supplier_missing(company)
     if missing:
-        raise ValueError("회사 정보에 " + josa(" · ".join(missing), "이가") + " 없습니다. 사업장관리에서 먼저 입력해 주세요.")
+        raise ValueError("회사 정보에 " + josa(" · ".join(missing), "이가") + " 없습니다. 회사정보에서 먼저 입력해 주세요.")
     state = _issuer_state(company)
     if not state["registered"] or not state["cert_ok"]:
         raise ValueError("공동인증서가 등록되지 않았거나 만료되었습니다. 위의 [인증서 등록]을 먼저 해 주세요.")

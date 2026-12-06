@@ -7,7 +7,7 @@ from services.outbound import GrossProfitDashboard as dashboard_module
 from services.receiptpayment import CustomerLedger as ledger_module
 
 
-# 매출이익 현황판 (메뉴: GROSS_PROFIT_DASHBOARD)
+# 이익현황 (메뉴: GROSS_PROFIT_DASHBOARD)
 router = APIRouter(
     prefix="/api/gross-profit-dashboard",
     tags=["gross-profit-dashboard"],
@@ -30,7 +30,7 @@ def get_summary(
     try:
         return {"success": True, **dashboard_module.dashboard(user["companyid"], date_from, date_to, (customcode or "").strip() or None)}
     except Exception as error:
-        raise HTTPException(status_code=500, detail="매출이익 현황판을 조회하지 못했습니다.") from error
+        raise HTTPException(status_code=500, detail="이익현황을 조회하지 못했습니다.") from error
 
 
 @router.get("/customers")

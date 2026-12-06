@@ -299,7 +299,7 @@ export default function ReceiptPaymentSearch() {
         <Group className={classes.breadcrumbTrail} gap={7}>
           <Text component="span" className={classes.breadcrumbParent}>자금</Text>
           <Text component="span" className={classes.breadcrumbChevron}>›</Text>
-          <Text component="span" className={classes.breadcrumbCurrent}>수금지급 현황</Text>
+          <Text component="span" className={classes.breadcrumbCurrent}>수금지급현황</Text>
         </Group>
         {!filterOpen && <Button className={classes.filterToggle} variant="subtle" size="xs" leftSection={<IconFilter size={15} />} onClick={() => setFilterOpen(true)}>조회조건</Button>}
       </Box>

@@ -570,7 +570,7 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                     unit_errors.append(f"{index}행 수량단위({quantity_unit})가 없거나 사용중지 상태입니다")
                 warehouse_code = (item.get("warehousecode") or "").strip()
                 if warehouse_code and warehouse_code not in active_units["WAREHOUSE"]:
-                    unit_errors.append(f"{index}행 창고({warehouse_code})를 사용할 수 없습니다. 기초코드 관리에서 등록 · 사용 여부를 확인해 주세요.")
+                    unit_errors.append(f"{index}행 창고({warehouse_code})를 사용할 수 없습니다. 공통코드에서 등록 · 사용 여부를 확인해 주세요.")
                 elif warehouse_code and len(warehouse_names.get(warehouse_code, "")) > 50:
                     unit_errors.append(f"{index}행 창고명이 저장 가능 길이(50자)를 초과합니다. ({warehouse_code})")
                 for groupcode, code_field, name_field, label in (
@@ -591,7 +591,7 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                     name_match = find_option(submitted_name)
                     match = code_match or name_match
                     if not match or (code_match and name_match and code_match[0] != name_match[0]):
-                        unit_errors.append(f"{index}행 {label}({submitted_name or submitted_code}){josa(label, '을를')[-1]} 사용할 수 없습니다. 기초코드 관리에 등록된 사용 중인 항목을 선택해 주세요.")
+                        unit_errors.append(f"{index}행 {label}({submitted_name or submitted_code}){josa(label, '을를')[-1]} 사용할 수 없습니다. 공통코드에 등록된 사용 중인 항목을 선택해 주세요.")
                     else:
                         item[code_field], item[name_field] = match
             if unit_errors:

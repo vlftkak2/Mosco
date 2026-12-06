@@ -1,5 +1,5 @@
 // 타사 재고현황 (어드민 › 고객사관리 맨 아래 · 플랫폼 운영사 001 · 모스코 계정 전용)
-// 서면 계약으로 재고 공개에 동의한 고객사(고객사등록 › 재고 공개)의 재고를 본다. 서버: services/inventory/SharedStock.py
+// 서면 계약으로 재고 공개에 동의한 고객사(고객사관리 › 재고 공개)의 재고를 본다. 서버: services/inventory/SharedStock.py
 //  [재고 현황] 조회조건 + 재고 표 · 규격별 합계(기본: 같은 고객사·품명·강종·표면·두께·폭·길이는 한 줄) / 상세(현재고현황과 같은 칸)
 //  [재고 추이] 조회조건(재고 현황과 같은 항목) + 고객사별 / 품명별 월말 재고 · 입고 · 판매 출고 중량(kg) (줄을 누르면 펼침)
 //  창고 · 매입처 · 단가 · 원가 · 전표번호는 서버가 아예 보내지 않는다
@@ -336,7 +336,7 @@ export default function SharedStock() {
   };
 
   return <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${searchClasses.page} ${classes.page}`}>
-    <ErpBreadcrumb parent="관리" current="타사재고 현황" filterOpen={filterOpen} onOpenFilters={() => setFilterOpen(true)} />
+    <ErpBreadcrumb parent="어드민" current="타사재고현황" filterOpen={filterOpen} onOpenFilters={() => setFilterOpen(true)} />
 
     {/* 탭: 매출등록 상세 탭(매출 상세 · 기타비용)과 같은 모양 */}
     <div className={`${outboundClasses.detailTabsBar} ${classes.tabBar}`} role="tablist" aria-label="보기">
@@ -393,7 +393,7 @@ export default function SharedStock() {
             {loading && <Box className={searchClasses.loadingOverlay}><Loader color="red" size="sm" /></Box>}
             <div className={classes.stockScroll}>
               <StockTable key={stockView} rows={list.items} columns={columns} rowOffset={(page - 1) * pageSize}
-                emptyText={loading ? '불러오는 중…' : noOpenCompany ? "재고를 공개한 고객사가 없습니다. 고객사등록에서 '재고 공개'를 공개로 바꾸면 여기에 보입니다." : '조회된 재고가 없습니다. 기간이나 조회조건을 바꿔 다시 조회해 보세요.'} />
+                emptyText={loading ? '불러오는 중…' : noOpenCompany ? "재고를 공개한 고객사가 없습니다. 고객사관리에서 '재고 공개'를 공개로 바꾸면 여기에 보입니다." : '조회된 재고가 없습니다. 기간이나 조회조건을 바꿔 다시 조회해 보세요.'} />
             </div>
           </Box>
           <Group className={searchClasses.paginationBar} justify="space-between" wrap="wrap">

@@ -47,7 +47,7 @@ const DEFAULT_PAGE_SIZE = 15;
 // 화면 표시용 묶음: 사이드 메뉴의 대메뉴 구성과 같은 순서 (권한 저장 값과는 무관)
 const MENU_SECTIONS = [
   // 네비게이션과 같은 묶음 · 순서 (모스코 전용 메뉴는 서버가 모스코(001) 직원을 고를 때만 내려준다)
-  { label: '홈', menuids: ['HOME', 'AI_ASSISTANT'] },
+  { label: '메인', menuids: ['HOME', 'AI_ASSISTANT'] },
   { label: '매입', menuids: ['INBOUND_REGISTER', 'INBOUND_RETURN', 'INBOUND_SEARCH'] },
   { label: '매출', menuids: ['OUTBOUND_REGISTER', 'OUTBOUND_RETURN', 'OUTBOUND_SEARCH', 'GROSS_PROFIT', 'GROSS_PROFIT_DASHBOARD'] },
   {
@@ -65,9 +65,9 @@ const MENU_SECTIONS = [
     label: '결재',
     menuids: ['EAPPROVAL', 'EAPPROVAL_DRAFTS', 'EAPPROVAL_MINE', 'EAPPROVAL_INBOX', 'EAPPROVAL_DONE', 'EAPPROVAL_FORM_MANAGE', 'EAPPROVAL_FORM', 'CONTROL_MANAGEMENT'],
   },
-  { label: '소통', menuids: ['CUSTOMER_SUPPORT'] },
+  { label: '게시판', menuids: ['CUSTOMER_SUPPORT'] },
   { label: '설정', menuids: ['DATA_CODE', 'DATA_ITEM', 'DATA_CUSTOMER', 'WORKPLACE_MANAGEMENT', 'MONTH_CLOSING'] },
-  { label: '관리', menuids: ['COMPANY_USER_MANAGEMENT', 'USER_MENU_PERMISSION'] },
+  { label: '어드민', menuids: ['COMPANY_USER_MANAGEMENT', 'USER_MENU_PERMISSION'] },
   // 모스코 운영 메뉴 (모스코 전용 · 모스코와 모스코 사업장 계정을 고를 때만 보임). 홈의 AI 업무비서처럼 다른 묶음의 모스코 전용 메뉴는 제자리에 두고 '모스코 전용' 표시만
   { label: '모스코 관리', menuids: ['COMPANY_REGISTRATION', 'LICENSE_REVENUE', 'SHARED_STOCK', 'AI_COST', 'TAX_INVOICE_USAGE'], platform: true },
 ];
@@ -430,9 +430,9 @@ export default function UserMenu() {
   return (
     <Box className={`${simpleTheme.simple} ${simpleTheme.noIcons} ${sharedClasses.pageShell} ${classes.page}`}>
       <Box component="nav" className={classes.breadcrumb}>
-        <Text component="span" className={classes.breadcrumbParent}>관리</Text>
+        <Text component="span" className={classes.breadcrumbParent}>어드민</Text>
         <Text component="span" className={classes.breadcrumbChevron}>›</Text>
-        <Text component="span" className={classes.breadcrumbCurrent}>메뉴별 권한</Text>
+        <Text component="span" className={classes.breadcrumbCurrent}>권한관리</Text>
       </Box>
 
       <div className={classes.workspace}>

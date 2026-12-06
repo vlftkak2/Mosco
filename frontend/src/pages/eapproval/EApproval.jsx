@@ -508,12 +508,12 @@ export const EAPPROVAL_BOXES = {
   write: { path: '/EApproval', label: '문서작성' },
   drafts: { path: '/EApprovalDrafts', label: '임시저장함' },
   mine: { path: '/EApprovalMine', label: '보낸문서함' },
-  inbox: { path: '/EApprovalInbox', label: '대기결재함' },
-  done: { path: '/EApprovalDone', label: '완료결재함' },
+  inbox: { path: '/EApprovalInbox', label: '결재대기함' },
+  done: { path: '/EApprovalDone', label: '결재완료함' },
 };
 
 // ── 결재함 · 보낸문서함: 결재 문서 + 통제 승인요청 한 목록 (서버: services/eapproval/ApprovalBox.py) ──
-//  대기결재함(todo) · 완료결재함(done): 메뉴 · 권한이 따로 (0036) — 내가 결재선에 있는 것만 (회사 전체 통제 관리는 결재설정 › 진행 문서)
+//  결재대기함(todo) · 결재완료함(done): 메뉴 · 권한이 따로 (0036) — 내가 결재선에 있는 것만 (회사 전체 통제 관리는 결재설정 › 진행 문서)
 //  보낸문서함: 내가 신청한 문서 · 내가 요청한 통제 건
 //  오른쪽 상세는 고른 줄의 종류대로 기존 상세(문서 상세 · 통제 상세)를 그대로 쓴다. 권한은 목록 · 상세 · 결재 API 가 다시 확인한다.
 const BOX_STATUS = [{ value: '', label: '전체 상태' }, { value: 'PENDING', label: '진행중' }, { value: 'APPROVED', label: '완료' },
@@ -670,7 +670,7 @@ export default function EApproval({ box = 'write' }) {
   const navigate = useNavigate();
   const tab = EAPPROVAL_BOXES[box] ? box : 'write';
   const access = useContext(MenuAccessContext);
-  // 메뉴권한은 화면마다 (0028 · 0036): 문서작성 · 임시저장함 · 보낸문서함 · 대기결재함 · 완료결재함. 다른 화면으로 넘어가는 흐름은 그 화면 권한이 있을 때만.
+  // 메뉴권한은 화면마다 (0028 · 0036): 문서작성 · 임시저장함 · 보낸문서함 · 결재대기함 · 결재완료함. 다른 화면으로 넘어가는 흐름은 그 화면 권한이 있을 때만.
   const master = access.companyid === '001' && access.authority === 'MASTER';
   const can = {
     write: master || (access.menuids || []).includes('EAPPROVAL'),
@@ -679,7 +679,7 @@ export default function EApproval({ box = 'write' }) {
     inbox: master || (access.menuids || []).includes('EAPPROVAL_INBOX'),
     done: master || (access.menuids || []).includes('EAPPROVAL_DONE'),
   };
-  const hasDoc = can[tab];   // 이 화면에서 결재 문서를 다루는지 (대기 · 완료결재함 · 보낸문서함은 권한이 없으면 통제 건만)
+  const hasDoc = can[tab];   // 이 화면에서 결재 문서를 다루는지 (결재대기함 · 결재완료함 · 보낸문서함은 권한이 없으면 통제 건만)
   const canOpen = (key) => can[key] || ((key === 'inbox' || key === 'done') && access.control?.inbox) || (key === 'mine' && access.control?.mine);
   const withBox = tab === 'inbox' || tab === 'done' || tab === 'mine';   // 결재 문서 + 통제 한 목록
   // 다른 화면(알림 · 승인요청 안내)에서 골라 온 것: 문서 { doc } · 통제 요청 { request }

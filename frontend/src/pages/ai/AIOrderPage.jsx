@@ -32,7 +32,7 @@ const MAX_FILE_BYTES = 30 * 1024 * 1024;
 const MAX_PDF_PAGES = 10;
 const authConfig = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } });
 
-// 이번 달 AI 분석 횟수 (고객사등록의 AI 월 호출 한도 · 성공한 분석만 셈 · 같은 파일을 다시 올려 저장된 결과를 쓰면 안 셈) — 버튼 옆 작은 글자
+// 이번 달 AI 분석 횟수 (고객사관리의 AI 월 호출 한도 · 성공한 분석만 셈 · 같은 파일을 다시 올려 저장된 결과를 쓰면 안 셈) — 버튼 옆 작은 글자
 function AIQuotaText({ quota }) {
   if (!quota) return null;
   const month = Number(String(quota.month).slice(5, 7));
@@ -1013,7 +1013,7 @@ export default function AIOrderPage() {
     setSavedOrders({ docId: doc.id, loading: true, orders: [] });
     void axios.get(`/api/ai-order/confirmed/by-analysis/${encodeURIComponent(doc.analysisRequestId)}`, authConfig())
       .then(({ data }) => setSavedOrders((current) => (current?.docId === doc.id ? { docId: doc.id, loading: false, orders: data.orders || [] } : current)))
-      // 403 = '주문서 통합관리' 메뉴 권한 없음 → 넘겨도 저장할 수 없으므로 창에서 알리고 [넘기기]를 끈다
+      // 403 = '주문서관리' 메뉴 권한 없음 → 넘겨도 저장할 수 없으므로 창에서 알리고 [넘기기]를 끈다
       .catch((error) => setSavedOrders((current) => (current?.docId === doc.id
         ? { docId: doc.id, loading: false, orders: [], forbidden: error?.response?.status === 403 } : current)));
   };
@@ -1276,7 +1276,7 @@ export default function AIOrderPage() {
   });
 
   return <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${classes.page} ${classes.aiLook} ${classes.batchPage} ${documents.length ? classes.batchPageWithDocuments : ''}`}>
-    <ErpBreadcrumb parent="가공" current="주문서 자동인식">
+    <ErpBreadcrumb parent="가공" current="주문서인식">
       {/* 화면 안내: 메뉴 이름 바로 옆 (가공주문관리와 같은 자리 · 모양) */}
       <button type="button" className={`${manageClasses.guideLink} ${manageClasses.guideLinkCrumb}`} onClick={() => setGuideOpen(true)}><IconHelpCircle size={14} stroke={2} />진행 상태 안내</button>
     </ErpBreadcrumb>
@@ -1416,7 +1416,7 @@ export default function AIOrderPage() {
           ['수신처', orderConfirmTarget?.extraction?.header?.recipient || '미입력'],
           ['상세 품목', `${(orderConfirmTarget?.extraction?.items || []).length.toLocaleString()}행`],
         ]} />
-        {forbidden && <ConfirmNotice title="'주문서 통합관리' 메뉴 권한이 필요합니다">인식한 주문은 주문서 통합관리에서 저장합니다. 관리자에게 '주문서 통합관리' 메뉴 권한을 요청해 주세요.</ConfirmNotice>}
+        {forbidden && <ConfirmNotice title="'주문서관리' 메뉴 권한이 필요합니다">인식한 주문은 주문서관리에서 저장합니다. 관리자에게 '주문서관리' 메뉴 권한을 요청해 주세요.</ConfirmNotice>}
         {duplicate && <ConfirmNotice title={`이미 저장된 발주서 · ${savedOrders.orders.map((order) => order.orderid).join(', ')}`} />}
         {pendingDraft && <ConfirmNotice title="주문서 관리에 저장하지 않은 주문이 있습니다">
           {pendingDraft.manual ? '수기 주문' : (pendingDraft.sourcefilename || 'AI 인식 주문')} · 상세 {pendingDraft.items.length.toLocaleString()}행 — 넘기면 이 주문을 덮어씁니다.

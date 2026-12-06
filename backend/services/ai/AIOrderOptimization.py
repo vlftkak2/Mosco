@@ -1706,7 +1706,7 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
             other = cur.fetchone()
             if other and other["plans"] and (material == "COIL" or plan.get("coil")):
                 # 시트 계획이 잡은 원자재는 줄(로트 · 코일) 단위로 잠긴다 → 같은 줄로 다른 계획 확정 불가
-                raise ValueError(f"선택한 원자재가 다른 계획({other['plans']})에 배정되어 있습니다. 해당 계획을 재고가공 등록하거나 취소한 후 다시 계산해 주세요.")
+                raise ValueError(f"선택한 원자재가 다른 계획({other['plans']})에 배정되어 있습니다. 해당 계획을 재고가공등록하거나 취소한 후 다시 계산해 주세요.")
             if material == "SHEET" and other and other["plans"]:
                 # 공유 재고(여러 주문 품목에 연결)는 배분량만큼 여러 계획이 나눠 쓸 수 있다 · 그 밖에는 한 계획만
                 cur.execute("SELECT weight, qty FROM currentstock01t WHERE companyid = %s AND sourcetype = %s AND sourceno = %s AND sourceline = %s",

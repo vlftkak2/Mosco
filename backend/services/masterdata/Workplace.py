@@ -1,9 +1,9 @@
-"""사업장관리 (메뉴: WORKPLACE_MANAGEMENT).
+"""회사정보 (메뉴: WORKPLACE_MANAGEMENT).
 
 회사(법인) 1개 = 사업장 1개 → company01t 의 자기 회사 한 줄을 읽고 고친다.
 요금제(plan_code) · 이용상태(company_status) · 허용계정(licensed_seats)은 플랫폼 관리자 전용이라 여기서 다루지 않는다.
 시스템 시작일 = ledgerstartdate (거래처원장 시작일과 같은 칸): 이 날짜 이전은 전기이월(거래처 기초잔액)로 본다.
-회사명(companyname)은 고객사등록에서 정한 값을 그대로 보여주기만 하고 여기서는 고치지 않는다.
+회사명(companyname)은 고객사관리에서 정한 값을 그대로 보여주기만 하고 여기서는 고치지 않는다.
 증명서 도장 · 회사로고 · 사업자등록증은 company01t 의 BYTEA 칸에 저장하고 화면에는 data URL 과 파일 이름으로 내려준다.
 (증명서 도장 · 회사로고 500KB, 사업자등록증 2MB 이하 · JPG · PNG)
 """
@@ -185,7 +185,7 @@ def update_workplace(companyid: str, data: WorkplaceInput, actor: str | None) ->
         new_digits = "".join(ch for ch in str(values.get("businessno") or "") if ch.isdigit())
         if current and current[1] and current[0] != new_digits:
             raise ValueError("세금계산서 발급자(공동인증서)가 등록되어 있어 사업자번호를 바꿀 수 없습니다. 관리자에게 문의해 주세요.")
-        # 시스템 시작일: 사업장관리 메뉴권한이 있으면 바꿀 수 있다. 월마감된 기간에 영향을 주면 막는다 (바꾸지 않으면 검사하지 않음)
+        # 시스템 시작일: 회사정보 메뉴권한이 있으면 바꿀 수 있다. 월마감된 기간에 영향을 주면 막는다 (바꾸지 않으면 검사하지 않음)
         if current and current[2] != values["ledgerstartdate"]:
             ensure_start_date_change_allowed(cursor, companyid, current[2], values["ledgerstartdate"])
         cursor.execute(

@@ -358,7 +358,7 @@ def get_print_document(companyid: str, receiptno: str):
         )
         supplier_row = cursor.fetchone()
         supplier = _row_dict(cursor, supplier_row) if supplier_row else {}
-        # 업태 · 종목은 사업장관리에서 입력한다.
+        # 업태 · 종목은 회사정보에서 입력한다.
 
         cursor.execute(
             """SELECT customername, businessno, ceoname, businesstype, industry,

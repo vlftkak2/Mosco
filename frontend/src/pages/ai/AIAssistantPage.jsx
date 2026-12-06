@@ -1,4 +1,4 @@
-// 홈 › AI 업무비서 (메뉴권한 AI_ASSISTANT · 모스코 전용)
+// 메인 › AI 업무비서 (메뉴권한 AI_ASSISTANT · 모스코 전용)
 //  - 왼쪽: 대화 목록 (+ 새 대화) · 오른쪽: 대화. 질문을 입력하면 답(글 · 차트 · 표)을 보여준다.
 //  - 답은 서버가 메뉴권한 안의 자료로만 만든다. 질문 원문은 서버에 기록되고, 답변 · 대화는 저장하지 않는다
 //    → 대화 목록은 이 탭이 열려 있는 동안만 남는다 (탭을 닫거나 로그아웃하면 지워진다).
@@ -101,7 +101,7 @@ export default function AIAssistantPage() {
   return <Box className={`${sharedClasses.pageShell} ${pageClasses.page} ${simpleTheme.simple} ${classes.page}`}>
     <Box component="nav" aria-label="현재 위치" className={pageClasses.pageBreadcrumb}>
       <Group className={pageClasses.breadcrumbTrail} gap={7}>
-        <Text component="span" className={pageClasses.breadcrumbParent}>홈</Text>
+        <Text component="span" className={pageClasses.breadcrumbParent}>메인</Text>
         <Text component="span" className={pageClasses.breadcrumbChevron}>›</Text>
         <Text component="span" className={pageClasses.breadcrumbCurrent}>AI 업무비서</Text>
       </Group>

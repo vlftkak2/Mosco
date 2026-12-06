@@ -1,4 +1,4 @@
-"""사업장관리 API (메뉴: WORKPLACE_MANAGEMENT) — 메뉴 권한이 있는 사람만 자기 회사 사업장 정보를 보고 고친다."""
+"""회사정보 API (메뉴: WORKPLACE_MANAGEMENT) — 메뉴 권한이 있는 사람만 자기 회사 사업장 정보를 보고 고친다."""
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 
 from services.masterdata import Workplace as workplace_module

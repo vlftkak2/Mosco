@@ -1,8 +1,8 @@
-// 사업장관리 (메뉴: WORKPLACE_MANAGEMENT) — 회사(법인) 1개 = 사업장 1개.
+// 회사정보 (메뉴: WORKPLACE_MANAGEMENT) — 회사(법인) 1개 = 사업장 1개.
 // 메뉴 권한이 있는 사람이 자기 회사 기본 정보를 고친다 (backend/services/masterdata/Workplace.py · company01t).
 // 시스템 시작일 = 거래처원장 시작일(ledgerstartdate): 이 날짜 이전 거래는 전기이월(거래처 기초잔액)로 본다.
 // 배치: 구역 제목 + 짧은 설명, 왼쪽 라벨 · 오른쪽 입력칸 2열, 맨 아래 추가정보(이미지 카드). 저장은 위쪽 공통 [저장].
-// 회사명은 고객사등록(company01t.companyname) 값을 보여주기만 한다.
+// 회사명은 고객사관리(company01t.companyname) 값을 보여주기만 한다.
 // 회사 로고 · 증명서 도장 · 사업자등록증은 [첨부파일 업로드] 즉시 저장된다 (JPG · PNG, 로고 · 도장 500KB, 사업자등록증 2MB).
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
@@ -232,7 +232,7 @@ export default function Workplace() {
   };
 
   // 주소 검색: 카카오 우편번호 서비스로 우편번호 · 도로명주소를 채우고, 상세주소만 직접 입력.
-  // 창이 다 열린 뒤(onEnterTransitionEnd)에 붙여야 안쪽 영역이 있다 (거래처관리 · 고객사등록과 같은 방식).
+  // 창이 다 열린 뒤(onEnterTransitionEnd)에 붙여야 안쪽 영역이 있다 (거래처관리 · 고객사관리와 같은 방식).
   const embedPostcode = useCallback(() => {
     loadPostcodeService().then(() => {
       const container = postcodeRef.current;
@@ -252,7 +252,7 @@ export default function Workplace() {
   }, []);
 
   return <Box className={`${sharedClasses.pageShell} ${classes.page}`}>
-    <ErpBreadcrumb parent="설정" current="사업장관리" />
+    <ErpBreadcrumb parent="설정" current="회사정보" />
 
     <Paper className={`${classes.panel} ${own.panel}`} withBorder>
       <div className={own.body}>
@@ -270,7 +270,7 @@ export default function Workplace() {
             </div>
           </Field>
           <Field label="회사명">
-            <TextInput aria-label="회사명" value={companyname} readOnly className={own.lockedInput} title="고객사등록에서 정한 회사명입니다. 여기서는 바꿀 수 없습니다." />
+            <TextInput aria-label="회사명" value={companyname} readOnly className={own.lockedInput} title="고객사관리에서 정한 회사명입니다. 여기서는 바꿀 수 없습니다." />
           </Field>
           <Field label="대표자명" required>
             <TextInput aria-label="대표자명" value={form.ceoname} onChange={set('ceoname')} onBlur={touch('ceoname')} error={shown('ceoname')} />
@@ -308,7 +308,7 @@ export default function Workplace() {
           </Field>
         </WpSection>
 
-        <WpSection title="운영 기준" hint="이 날짜 이전 거래는 전기이월(거래처 기초잔액)로 보며, 채권채무 현황의 기준일로 쓰입니다. 월마감된 기간은 변경할 수 없습니다.">
+        <WpSection title="운영 기준" hint="이 날짜 이전 거래는 전기이월(거래처 기초잔액)로 보며, 거래처원장의 기준일로 쓰입니다. 월마감된 기간은 변경할 수 없습니다.">
           <Field label="시스템 시작일" required>
             <ErpDateInput aria-label="시스템 시작일" value={form.ledgerstartdate}
               onChange={(event) => { const { value } = event.currentTarget; setForm((current) => ({ ...current, ledgerstartdate: value })); setTouched((current) => ({ ...current, ledgerstartdate: true })); }}

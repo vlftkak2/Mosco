@@ -1,7 +1,7 @@
 """대시보드 (메뉴: HOME) - 실제 전표로 계산.
 
 숫자는 각 전용 화면과 같은 계산을 그대로 가져다 쓴다 → 화면끼리 숫자가 항상 같다.
-  매출 · 비용 · 매출이익 · 월별 추이 : 매출이익 현황 (GrossProfitDashboard.dashboard)
+  매출 · 비용 · 매출이익 · 월별 추이 : 이익현황 (GrossProfitDashboard.dashboard)
   미수금 · 오래된 미수금 · 선급금     : 거래처 잔액 현황 (CustomerLedger.dashboard)
   매입                               : 매입 전표 공급가액 합계 (Inbound02t.supplyamt) − 매입반품 공급가 (매입반품한 날 기준)
   최근 전표                          : 매입 · 매출 전표 + 매입반품 · 매출반품 전표 (반품은 is_return, 금액 · 중량 마이너스)
@@ -111,7 +111,7 @@ def _stock_aging(cursor, companyid: str, today: date, customcode: str | None = N
 
 
 def _purchase_trend(cursor, companyid: str, months: list[str], customcode: str | None = None) -> list[dict]:
-    """매출이익 현황 추이와 같은 12개월(YYYY-MM)의 월별 매입 공급가액 · 중량."""
+    """이익현황 추이와 같은 12개월(YYYY-MM)의 월별 매입 공급가액 · 중량."""
     if not months:
         return []
     first = date(int(months[0][:4]), int(months[0][5:7]), 1)
@@ -222,7 +222,7 @@ def overview(user: dict, date_from: date, date_to: date, today: date, is_admin: 
 def _overview(companyid: str, date_from: date, date_to: date, today: date, cust: str | None,
               can_profit: bool, can_balance: bool, can_sales: bool = True, can_purchase: bool = True,
               can_stock: bool = True) -> dict:
-    # 가장 무거운 두 집계(매출이익 현황 · 미수 잔액)는 각자 연결로 동시에 계산하고, 그동안 나머지 집계를 한다.
+    # 가장 무거운 두 집계(이익현황 · 미수 잔액)는 각자 연결로 동시에 계산하고, 그동안 나머지 집계를 한다.
     # (읽기만 하므로 순서와 상관없이 같은 숫자; 풀 연결을 최대 3개 쓴다)
     with ThreadPoolExecutor(max_workers=2) as pool:
         profit_future = pool.submit(gross_profit_dashboard.dashboard, companyid, date_from, date_to, cust,
@@ -248,7 +248,7 @@ def _overview_rest(companyid, date_from, date_to, today, cust, can_profit, can_b
         purchase = _net_of_returns(cursor, companyid, date_from, date_to,
                                    _purchase(cursor, companyid, date_from, date_to, customcode=cust), cust)
         purchase["expense"] = _purchase_expense(cursor, companyid, date_from, date_to, customcode=cust)
-        # 비교: 매출이익 현황과 같은 '전월 같은 기간'
+        # 비교: 이익현황과 같은 '전월 같은 기간'
         prev_from, prev_to = gross_profit_dashboard.previous_period(date_from, date_to)
         purchase_prev = _net_of_returns(cursor, companyid, prev_from, prev_to,
                                         _purchase(cursor, companyid, prev_from, prev_to, customcode=cust), cust)

@@ -67,7 +67,7 @@ const ProcessMap = lazy(pageLoaders['/ProcessMap']);
 const MockIdeas = lazy(() => import('./pages/mock/MockIdeas')); // MOCK 미리보기 (확인 후 삭제)
 
 
-// control: 'inbox' | 'mine' — 대기결재함 · 완료결재함(inbox) · 보낸문서함(mine)은 메뉴 권한이 없어도 통제 승인 · 통제 요청이 있으면 연다 (통제 요약을 받을 때까지 기다림)
+// control: 'inbox' | 'mine' — 결재대기함 · 결재완료함(inbox) · 보낸문서함(mine)은 메뉴 권한이 없어도 통제 승인 · 통제 요청이 있으면 연다 (통제 요약을 받을 때까지 기다림)
 // anyOf: 이 중 하나라도 있으면 연다 (결재설정 = 양식·결재선(EAPPROVAL_FORM) 또는 통제 설정(CONTROL_MANAGEMENT) 권한 — 탭은 화면이 권한별로 보인다)
 const RequireMenuAccess = ({ menuid, anyOf, control, children }) => {
   const access = useContext(MenuAccessContext);
@@ -161,7 +161,7 @@ function App() {
           <Route path="/MonthClose" element={menuPage('MONTH_CLOSING', <MonthClose />)} />
           {/* 통제관리 = 통제 설정 (승인 · 내 요청은 결재함 · 보낸문서함의 통제 갈래) */}
           <Route path="/ControlManagement" element={<ControlManagementRoute />} />
-          {/* 결재 문서 메뉴 5개: 같은 화면을 메뉴별로, 권한도 메뉴마다 (0028 · 0036 대기결재함/완료결재함) */}
+          {/* 결재 문서 메뉴 5개: 같은 화면을 메뉴별로, 권한도 메뉴마다 (0028 · 0036 결재대기함/결재완료함) */}
           <Route path="/EApproval" element={menuPage('EAPPROVAL', <EApproval box="write" />)} />
           <Route path="/EApprovalDrafts" element={menuPage('EAPPROVAL_DRAFTS', <EApproval box="drafts" />)} />
           <Route path="/EApprovalMine" element={<RequireMenuAccess menuid="EAPPROVAL_MINE" control="mine"><EApproval box="mine" /></RequireMenuAccess>} />

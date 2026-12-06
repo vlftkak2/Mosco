@@ -950,7 +950,7 @@ export default function InoutmoveRegister() {
       <Group className={inboundClasses.breadcrumbTrail} gap={7}>
         <Text component="span" className={inboundClasses.breadcrumbParent}>재고</Text>
         <Text component="span" className={inboundClasses.breadcrumbChevron}>›</Text>
-        <Text component="span" className={inboundClasses.breadcrumbCurrent}>재고이동 등록</Text>
+        <Text component="span" className={inboundClasses.breadcrumbCurrent}>재고이동등록</Text>
       </Group>
       {!filterOpen && <Button className={inboundClasses.receiptFilterToggle} variant="subtle" size="xs" leftSection={<IconSearch size={15} />} onClick={() => setFilterOpen(true)}>조회조건</Button>}
     </Box>

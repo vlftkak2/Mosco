@@ -329,7 +329,7 @@ export default function TaxInvoice() {
   const ready = Boolean(setup?.configured && !setup?.missing?.length && setup?.issuer?.cert_ok);
   const problems = [
     !setup?.configured && '세금계산서 서비스를 준비하고 있습니다. 관리자에게 문의해 주세요.',
-    setup?.missing?.length > 0 && `사업장관리에서 ${withJosa(setup.missing.join(' · '), '을/를')} 입력해 주세요.`,
+    setup?.missing?.length > 0 && `회사정보에서 ${withJosa(setup.missing.join(' · '), '을/를')} 입력해 주세요.`,
     setup?.configured && !setup?.missing?.length && !setup?.issuer?.cert_ok && '위의 [인증서 등록]으로 공동인증서를 먼저 등록해 주세요.',
     setup && !isEmail(setup.manageremail) && '공급자 담당자 이메일을 정해 주세요 (공급자 › 담당자 이메일 › 변경).',
     groups.some((g) => !isEmail(g.email)) && '받는 이메일이 없는 거래처가 있습니다.',
@@ -417,7 +417,7 @@ export default function TaxInvoice() {
     <Box component="nav" className={userClasses.breadcrumb}>
       <Text component="span" className={userClasses.breadcrumbParent}>자금</Text>
       <Text component="span" className={userClasses.breadcrumbChevron}>›</Text>
-      <Text component="span" className={userClasses.breadcrumbCurrent}>세금계산서 발행</Text>
+      <Text component="span" className={userClasses.breadcrumbCurrent}>전자세금계산서</Text>
     </Box>
 
     {/* 월 머리: 월 이동 · 연동 환경 · 단계 · 인증서 / 그달 합계 */}
@@ -622,7 +622,7 @@ export default function TaxInvoice() {
                 <button type="button" className={pc.linkBtn} onClick={() => { setManagerEmail(setup?.manageremail || ''); setEmailOpen(true); }}>변경</button>
               </div>
             </div>
-            <p className={ti.notice}>공급자 정보는 한 번만 등록해 두시면 모든 세금계산서에 동일하게 적용됩니다.<br />상호, 사업자번호, 대표자는 [사업장관리]에 등록된 정보로 표시됩니다.<br />이용료는 발행 1건당 {won(setup?.fee)}원(부가세 별도)이며, 국세청 처리에 실패한 건에도 동일하게 부과됩니다.</p>
+            <p className={ti.notice}>공급자 정보는 한 번만 등록해 두시면 모든 세금계산서에 동일하게 적용됩니다.<br />상호, 사업자번호, 대표자는 [회사정보]에 등록된 정보로 표시됩니다.<br />이용료는 발행 1건당 {won(setup?.fee)}원(부가세 별도)이며, 국세청 처리에 실패한 건에도 동일하게 부과됩니다.</p>
           </div>
         </div>
         <div className={pc.saveBar}>

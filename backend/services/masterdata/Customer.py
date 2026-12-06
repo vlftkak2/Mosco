@@ -5,7 +5,7 @@ from config import DB_CONFIG
 #from tkinter import Tk, filedialog 
 from decimal import Decimal, InvalidOperation
 from pydantic import model_validator, BaseModel, Field, field_validator
-# 사업자번호 · 법인번호 검증 · 형식은 사업장관리와 같은 규칙
+# 사업자번호 · 법인번호 검증 · 형식은 회사정보와 같은 규칙
 from services.masterdata.Workplace import _format as _format_number, valid_businessno, valid_corporationno
 from typing import List
 
@@ -92,7 +92,7 @@ class CustomModifyRequest(BaseModel):
         if self.ownertype == "INDIV":
             self.corporationno = ""
         self.manager = (self.manager or "").strip()
-        # 사업자번호 · 법인번호: 사업장관리 · 고객사등록과 같은 규칙 (검증번호 확인 + 000-00-00000 / 000000-0000000 형식)
+        # 사업자번호 · 법인번호: 회사정보 · 고객사관리와 같은 규칙 (검증번호 확인 + 000-00-00000 / 000000-0000000 형식)
         businessno = (self.businessno or "").strip()
         if businessno:
             if not valid_businessno(businessno):

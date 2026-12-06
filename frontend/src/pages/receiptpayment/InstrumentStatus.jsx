@@ -375,7 +375,7 @@ export default function InstrumentStatus() {
       <Group className={classes.breadcrumbTrail} gap={7}>
         <Text component="span" className={classes.breadcrumbParent}>자금</Text>
         <Text component="span" className={classes.breadcrumbChevron}>›</Text>
-        <Text component="span" className={classes.breadcrumbCurrent}>어음수표 관리</Text>
+        <Text component="span" className={classes.breadcrumbCurrent}>어음수표현황</Text>
       </Group>
       {!filterOpen && <Button className={classes.filterToggle} variant="subtle" size="xs" leftSection={<IconFilter size={15} />} onClick={() => setFilterOpen(true)}>조회조건</Button>}
     </Box>

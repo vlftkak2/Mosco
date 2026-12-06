@@ -445,9 +445,9 @@ export default function Company() {
   return (
     <Box className={`${simpleTheme.simple} ${simpleTheme.noIcons} ${sharedClasses.pageShell} ${classes.page}`}>
       <Box component="nav" className={classes.breadcrumb}>
-        <Text component="span" className={classes.breadcrumbParent}>관리</Text>
+        <Text component="span" className={classes.breadcrumbParent}>어드민</Text>
         <Text component="span" className={classes.breadcrumbChevron}>›</Text>
-        <Text component="span" className={classes.breadcrumbCurrent}>고객사등록</Text>
+        <Text component="span" className={classes.breadcrumbCurrent}>고객사관리</Text>
       </Box>
 
       <div className={classes.workspace}>
@@ -597,7 +597,7 @@ export default function Company() {
                   <TextInput label="고객사명" withAsterisk value={draft.companyname} onChange={(event) => updateDraft('companyname', event.currentTarget.value)} maxLength={100} />
                   <TextInput label="대표자명" value={draft.ceoname} onChange={(event) => updateDraft('ceoname', event.currentTarget.value)} maxLength={100} />
                   <TextInput label="사업자번호" placeholder="000-00-00000" value={draft.businessno} onChange={(event) => updateDraft('businessno', event.currentTarget.value)} maxLength={20} />
-                  {/* 법인번호: 사업장관리의 법인등록번호와 같은 값 (어느 쪽에서 고쳐도 함께 바뀐다) */}
+                  {/* 법인번호: 회사정보의 법인등록번호와 같은 값 (어느 쪽에서 고쳐도 함께 바뀐다) */}
                   <TextInput label="법인번호" placeholder="000000-0000000" value={draft.corporationno} onChange={(event) => updateDraft('corporationno', event.currentTarget.value)} maxLength={20} />
                   <TextInput label="전화번호" value={draft.phone} onChange={(event) => updateDraft('phone', event.currentTarget.value)} maxLength={30} />
                 </div>

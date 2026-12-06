@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from config import DB_CONFIG
 from services.inventory.CurrentStock import user_name_sql
-# 법인등록번호 검증 · 표시 형식은 사업장관리와 같은 규칙 (같은 company01t.corporationno 칸을 함께 쓴다)
+# 법인등록번호 검증 · 표시 형식은 회사정보와 같은 규칙 (같은 company01t.corporationno 칸을 함께 쓴다)
 from services.masterdata.Workplace import _format as _format_number, valid_corporationno
 from services.masterdata import CodeMaster as code_master
 from services.masterdata import LicenseCharge as license_charge
@@ -116,7 +116,7 @@ class CompanyInput(BaseModel):
 
     @model_validator(mode="after")
     def check_corporationno(self):
-        # 비워 두면 그대로 저장. 입력하면 사업장관리와 같은 규칙으로 검증하고 000000-0000000 형식으로 맞춘다
+        # 비워 두면 그대로 저장. 입력하면 회사정보와 같은 규칙으로 검증하고 000000-0000000 형식으로 맞춘다
         if self.corporationno:
             if not valid_corporationno(self.corporationno):
                 raise ValueError("법인등록번호가 올바르지 않습니다. 번호를 다시 확인해 주세요.")
@@ -168,7 +168,7 @@ def _returning_sql(cursor) -> str:
 def _list_columns_sql(cursor) -> str:
     """목록에 실을 company01t 칸 (바이너리 칸 제외).
 
-    사업장관리에서 올린 로고 · 직인 · 사업자등록증 이미지(BYTEA)를 c.* 로 함께 읽으면
+    회사정보에서 올린 로고 · 직인 · 사업자등록증 이미지(BYTEA)를 c.* 로 함께 읽으면
     응답을 JSON 으로 바꾸지 못해 목록이 500 오류가 나고, 이미지만큼 전송량도 커진다. 칸 이름은 한 번만 읽어 둔다.
     """
     return ", ".join(f'c."{name}"' for name in _company_columns(cursor))
@@ -229,7 +229,7 @@ def create_company(data: CompanyInput, actor: str | None = None):
         cursor.execute("SELECT 1 FROM company01t WHERE LOWER(companyid) = LOWER(%s)", (data.companyid,))
         if cursor.fetchone():
             raise ValueError("이미 등록된 고객사 코드입니다.")
-        # 사업자번호 중복: 사업장관리와 같은 규칙 (숫자 비교 + 번호별 잠금)
+        # 사업자번호 중복: 회사정보와 같은 규칙 (숫자 비교 + 번호별 잠금)
         ensure_unique_businessno(cursor, data.businessno)
         _check_company_group(cursor, data.companyid, data.company_group)
         _check_group_head(cursor, data.companyid, data)
@@ -323,7 +323,7 @@ def update_company(companyid: str, data: CompanyInput, actor: str | None = None)
         )
         before = cursor.fetchone()
         old_end = before["license_end"] if before else None
-        # 세금계산서 발급자(볼타)는 등록 때의 사업자번호로 발행한다 → 등록 뒤에는 바꾸지 못한다 (사업장관리와 같은 규칙, 12/04 L2).
+        # 세금계산서 발급자(볼타)는 등록 때의 사업자번호로 발행한다 → 등록 뒤에는 바꾸지 못한다 (회사정보와 같은 규칙, 12/04 L2).
         # 하이픈 등 모양만 다른 것은 같은 번호로 본다.
         new_digits = "".join(ch for ch in str(data.businessno or "") if ch.isdigit())
         if before and before["tax_issuerid"] and before["businessno_digits"] != new_digits:
@@ -337,7 +337,7 @@ def update_company(companyid: str, data: CompanyInput, actor: str | None = None)
         active_users = cursor.fetchone()["active_users"]
         if data.licensed_seats < active_users:
             raise ValueError(f"라이선스 개수는 현재 활성 계정 수({active_users}명)보다 작게 설정할 수 없습니다.")
-        # 사업자번호 중복: 사업장관리와 같은 규칙 (숫자 비교 + 번호별 잠금)
+        # 사업자번호 중복: 회사정보와 같은 규칙 (숫자 비교 + 번호별 잠금)
         ensure_unique_businessno(cursor, data.businessno, companyid)
         _check_company_group(cursor, companyid, data.company_group)
         _check_group_head(cursor, companyid, data)

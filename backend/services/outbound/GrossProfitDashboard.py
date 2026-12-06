@@ -1,4 +1,4 @@
-"""매출이익 현황판 (메뉴: GROSS_PROFIT_DASHBOARD) - 경영자용.
+"""이익현황 (메뉴: GROSS_PROFIT_DASHBOARD) - 경영자용.
 
 매출이익분석(GrossProfit.py)과 같은 계산(_build_query)을 쓰고 묶는 기준만 바꾼다 → 두 화면의 숫자가 항상 같다.
 

@@ -11,7 +11,7 @@ def require_menu_manager(user: dict = Depends(security_module.get_current_user))
     """메뉴권한관리(USER_MENU_PERMISSION) 권한. 모스코 직원이면 전체 고객사, 다른 회사 직원이면 자기 회사만."""
     if security_module.has_menu(user, "USER_MENU_PERMISSION"):
         return user
-    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="메뉴권한관리 권한이 없습니다.")
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="권한관리 권한이 없습니다.")
 
 
 def ensure_company_scope(user: dict, companyid: str):

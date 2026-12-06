@@ -1145,7 +1145,7 @@ export default function AIOrderManage() {
     }
     const unknownRows = activeDrafts.filter((row) => !isLocked(row) && unknownNames.has(String(row.itemname || '').trim()))
       .map((row) => `${itemDrafts.indexOf(row) + 1}행 ${String(row.itemname || '').trim()}`);
-    if (unknownRows.length) return notify(`${unknownRows.slice(0, 5).join(' / ')}${unknownRows.length > 5 ? ` 외 ${unknownRows.length - 5}건` : ''} · 품목코드 관리에 등록된 품명을 선택해 주세요.`, '등록되지 않은 품명');
+    if (unknownRows.length) return notify(`${unknownRows.slice(0, 5).join(' / ')}${unknownRows.length > 5 ? ` 외 ${unknownRows.length - 5}건` : ''} · 품목코드에 등록된 품명을 선택해 주세요.`, '등록되지 않은 품명');
     for (const row of activeDrafts) {
       const converted = { ...row };
       for (const key of numericFields) {
@@ -1498,7 +1498,7 @@ export default function AIOrderManage() {
         <Group className={inboundClasses.breadcrumbTrail} gap={7}>
           <Text component="span" className={inboundClasses.breadcrumbParent}>가공</Text>
           <Text component="span" className={inboundClasses.breadcrumbChevron}>›</Text>
-          <Text component="span" className={inboundClasses.breadcrumbCurrent}>주문서 통합관리</Text>
+          <Text component="span" className={inboundClasses.breadcrumbCurrent}>주문서관리</Text>
           {/* 화면 안내: 메뉴 이름 바로 옆 (가공최적화와 같은 자리) */}
           <button type="button" className={`${manageClasses.guideLink} ${manageClasses.guideLinkCrumb}`} onClick={() => setGuideOpen(true)}><IconHelpCircle size={14} stroke={2} />진행 상태 안내</button>
         </Group>

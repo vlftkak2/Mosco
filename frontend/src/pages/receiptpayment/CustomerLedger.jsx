@@ -191,10 +191,10 @@ const FilterSidebar = memo(function FilterSidebar({ filterInputs, setFilterInput
       </Box>
     </Stack>
     <div className={classes.startBox}>
-      {/* 시스템 시작일 = 사업장관리에서 정한 값 (바꾸는 곳은 사업장관리 한 곳뿐 · 월마감 검사) */}
+      {/* 시스템 시작일 = 회사정보에서 정한 값 (바꾸는 곳은 회사정보 한 곳뿐 · 월마감 검사) */}
       <div className={classes.startHead}><span>시스템 시작일</span></div>
       <div className={classes.startValue}>{startDate ? dateText(startDate) : '지정 안 됨 (첫 거래부터)'}</div>
-      <p>이전 잔액은 거래처관리의 기초 미수금·미지급금으로 봅니다. 변경은 사업장관리에서 합니다.</p>
+      <p>이전 잔액은 거래처관리의 기초 미수금·미지급금으로 봅니다. 변경은 회사정보에서 합니다.</p>
     </div>
   </Paper>;
 });
@@ -343,7 +343,7 @@ export default function CustomerLedger() {
         <Group className={searchClasses.breadcrumbTrail} gap={7}>
           <Text component="span" className={searchClasses.breadcrumbParent}>자금</Text>
           <Text component="span" className={searchClasses.breadcrumbChevron}>›</Text>
-          <Text component="span" className={searchClasses.breadcrumbCurrent}>채권채무 현황</Text>
+          <Text component="span" className={searchClasses.breadcrumbCurrent}>거래처원장</Text>
         </Group>
         {!filterOpen && <Button className={searchClasses.filterToggle} variant="subtle" size="xs" leftSection={<IconFilter size={15} />} onClick={() => setFilterOpen(true)}>조회조건</Button>}
       </Box>

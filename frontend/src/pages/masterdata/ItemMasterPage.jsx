@@ -19,7 +19,7 @@ import classes from '../../styles/pages/ItemMaster.module.css';
 import inboundClasses from '../../styles/pages/InboundRegister.module.css';
 import outboundClasses from '../../styles/pages/OutboundRegister.module.css';
 import codeClasses from '../../styles/pages/CodeMasterPage.module.css';
-// 품목코드 관리 화면 전용 스타일 (공유 CSS는 수정하지 않고 이 모듈로 덮어씁니다)
+// 품목코드 화면 전용 스타일 (공유 CSS는 수정하지 않고 이 모듈로 덮어씁니다)
 import s from '../../styles/pages/ItemMasterScreen.module.css';
 import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
 import { apiErrorMessage } from '../../utils/apiError';
@@ -91,7 +91,7 @@ const saveFailureNotice = (error, changed, rows, filteredRows, source = 'table')
       const conflict = changed.find((item) => item.itemcode && detail.includes(String(item.itemcode).trim()));
       const conflictIndex = conflict ? changed.indexOf(conflict) : -1;
       const fileRow = source === 'excel' && conflictIndex >= 0 ? ' 엑셀 ' + (conflictIndex + 2) + '행' : '';
-      return { title: '형태구분 확인 필요', message: detail + fileRow + ' 기초코드 관리의 형태구분에서 코드와 사용 여부를 확인해 주세요.', color: 'orange' };
+      return { title: '형태구분 확인 필요', message: detail + fileRow + ' 공통코드의 형태구분에서 코드와 사용 여부를 확인해 주세요.', color: 'orange' };
     }
     if (error.response?.status >= 500) {
       return { title: '저장 실패', message: detail, color: 'red' };
@@ -1002,7 +1002,7 @@ export default function ItemMaster() {
 
   return (
     <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${classes.page} ${s.screen}`}>
-      <ErpBreadcrumb parent="설정" current="품목코드 관리" filterOpen={filterOpen} onOpenFilters={() => setFilterOpen(true)} />
+      <ErpBreadcrumb parent="설정" current="품목코드" filterOpen={filterOpen} onOpenFilters={() => setFilterOpen(true)} />
 
       <Box className={s.workspace}>
       <Paper className={s.panel} withBorder>

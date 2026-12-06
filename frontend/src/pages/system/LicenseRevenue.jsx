@@ -1,5 +1,5 @@
 // 라이선스 매출현황 (어드민 › 고객사관리 · 플랫폼 운영사 001 MASTER 전용) - 경영자용, 표 중심 한 화면
-// 지난달까지는 확정된 월별 청구(매달 1일 00:01 KST), 이번 달은 고객사등록의 지금 라이선스 개수 × 비용(예정)으로 본다
+// 지난달까지는 확정된 월별 청구(매달 1일 00:01 KST), 이번 달은 고객사관리의 지금 라이선스 개수 × 비용(예정)으로 본다
 // (서버: services/masterdata/LicenseRevenue.py).
 //  ① 요약 카드: 이용 고객사 · 라이선스 · 이번 달 매출 · 누적 매출 (한 줄 설명)
 //  ② 월별 요약: 매출 · 지난달 대비 · 이용 고객사 · 신규 가입 · 해지 · 라이선스
@@ -286,7 +286,7 @@ export default function LicenseRevenue() {
 
   return (
     <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${searchClasses.page} ${classes.page}`}>
-      <DashboardHeader parent="관리" title="라이선스 현황">
+      <DashboardHeader parent="어드민" title="라이선스현황">
         <PeriodFilter value={inputs} onChange={setInputs} onSearch={() => { void search(); }} loading={loading}>
           <CustomerPicker label="고객사" picker={picker} onPick={pickCustomer} onClear={clearCustomer} onEnter={() => { void search(); }} />
         </PeriodFilter>

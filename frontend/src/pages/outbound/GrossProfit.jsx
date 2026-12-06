@@ -1,4 +1,4 @@
-// 매출이익 현황 (메뉴: GROSS_PROFIT)
+// 매출이익률분석 (메뉴: GROSS_PROFIT)
 // 출고(매출) 행마다 원가(매입가액·매입 부대비·가공비·가공 원재료비)와 매출비용을 붙여 이익·마진율을 보여 준다. 매출처별 그룹·소계·총계.
 // 계산식은 backend/services/outbound/GrossProfit.py 상단 설명 참고.
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -230,7 +230,7 @@ export default function GrossProfit() {
       setCollapsed(many ? new Set((response.data.groups || []).map(groupKey)) : new Set());
       setAutoCollapsed(many);
     } catch (error) {
-      if (id === requestId.current) notifications.show({ title: '매출이익 현황 조회 실패', message: apiErrorMessage(error, '매출이익 현황을 불러오지 못했습니다.'), color: 'red' });
+      if (id === requestId.current) notifications.show({ title: '매출이익률분석 조회 실패', message: apiErrorMessage(error, '매출이익률분석을 불러오지 못했습니다.'), color: 'red' });
     } finally {
       if (id === requestId.current) setLoading(false);
     }
@@ -343,7 +343,7 @@ export default function GrossProfit() {
         <Group className={classes.breadcrumbTrail} gap={7}>
           <Text component="span" className={classes.breadcrumbParent}>매출</Text>
           <Text component="span" className={classes.breadcrumbChevron}>›</Text>
-          <Text component="span" className={classes.breadcrumbCurrent}>매출이익 현황</Text>
+          <Text component="span" className={classes.breadcrumbCurrent}>매출이익률분석</Text>
         </Group>
         {!filterOpen && <Button className={classes.filterToggle} variant="subtle" size="xs" leftSection={<IconFilter size={15} />} onClick={() => setFilterOpen(true)}>조회조건</Button>}
       </Box>

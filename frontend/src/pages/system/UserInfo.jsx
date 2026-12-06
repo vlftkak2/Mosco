@@ -1,6 +1,6 @@
 // 사용자관리 (메뉴: USER_MANAGEMENT) — 자기 회사 사용자의 인사 기본정보(사원번호 · 근무유형 · 부서 · 직급 · 생년월일 · 연락처 · 입퇴사일 · 사진)를 입력한다.
 // backend: routes/system/User_routes.py · services/system/User.py
-// 계정 등록 · 삭제 · 권한 · 비밀번호 · 사용여부는 관리 › 계정관리에서 한다. 이름 · 아이디(이메일)는 보기만 한다.
+// 계정 등록 · 삭제 · 권한 · 비밀번호 · 사용여부는 어드민 › 계정관리에서 한다. 이름 · 아이디(이메일)는 보기만 한다.
 // 화면 골격은 고객사관리(User.jsx)와 같고(왼쪽 직원 목록 · 오른쪽 기본정보), 모양은 파로스형 간결 디자인.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
@@ -316,7 +316,7 @@ export default function UserInfo() {
         <Paper className={classes.formPanel} withBorder>
           <div className={own.detailHead}>
             <h3>기본정보</h3>
-            <span>이름 · 아이디 · 계정사용: 관리 › 계정관리</span>
+            <span>이름 · 아이디 · 계정사용: 어드민 › 계정관리</span>
           </div>
           <ScrollArea className={own.detailBody} type="auto">
             {!selectedEmail && <div className={own.placeholder}>왼쪽 목록에서 직원을 선택해 주세요.</div>}
@@ -384,7 +384,7 @@ export default function UserInfo() {
         title="퇴직 처리" icon={<IconUserOff size={24} stroke={1.8} />}
         target={detail ? `${detail.username} (${detail.email})` : ''} confirmLabel="퇴직 처리" cancelLabel="취소"
         message={<>{retireConfirm?.message}{(retireConfirm?.items || []).map((line) => <span key={line} style={{ display: 'block', marginTop: 6, textAlign: 'left' }}>· {line}</span>)}</>}
-        note="되살리려면 퇴사일을 지운 뒤 관리 › 계정관리에서 '사용'으로 바꿔 주세요." />
+        note="되살리려면 퇴사일을 지운 뒤 어드민 › 계정관리에서 '사용'으로 바꿔 주세요." />
     </Box>
   );
 }

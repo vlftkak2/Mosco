@@ -9,7 +9,7 @@ require_master = security_module.require_menu_access("COMPANY_REGISTRATION")   #
 
 
 def require_company_list(user: dict = Depends(security_module.get_current_user)) -> dict:
-    """고객사 목록 조회: 고객사등록 권한, 또는 모스코 직원의 계정관리 권한 (고객계정관리에서 회사를 고를 때)."""
+    """고객사 목록 조회: 고객사관리 권한, 또는 모스코 직원의 계정관리 권한 (고객계정관리에서 회사를 고를 때)."""
     if security_module.has_menu(user, "COMPANY_REGISTRATION") or (
             security_module.is_platform_company(user) and security_module.has_menu(user, "COMPANY_USER_MANAGEMENT")):
         return user

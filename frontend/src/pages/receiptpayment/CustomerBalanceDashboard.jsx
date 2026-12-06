@@ -363,7 +363,7 @@ export default function CustomerBalanceDashboard() {
   const net = toNumber(summary?.net);
   return (
     <Box className={`${simpleTheme.simple} ${simpleTheme.kpiColor} ${sharedClasses.pageShell} ${searchClasses.page} ${classes.page}`}>
-      <DashboardHeader parent="자금" title="채권채무 분석" note="잔액은 종료일 기준 · 증감은 시작일 전날 대비">
+      <DashboardHeader parent="자금" title="자금현황" note="잔액은 종료일 기준 · 증감은 시작일 전날 대비">
         <PeriodFilter value={inputs} onChange={setInputs} onSearch={() => { void search(); }} loading={loading}>
           <CustomerPicker picker={picker} onPick={pickCustomer} onClear={clearCustomer} onEnter={() => { void search(); }} />
         </PeriodFilter>

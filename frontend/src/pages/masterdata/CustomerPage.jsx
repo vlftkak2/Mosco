@@ -161,7 +161,7 @@ const toCustomer = (row) => ({
   creditlimit: row.creditlimit === null || row.creditlimit === undefined ? "" : Number(row.creditlimit),
 });
 
-// 사업자번호 · 법인번호 검증번호 확인 (서버 · 사업장관리와 같은 규칙). 엑셀 일괄등록에서 행별로 먼저 거른다.
+// 사업자번호 · 법인번호 검증번호 확인 (서버 · 회사정보와 같은 규칙). 엑셀 일괄등록에서 행별로 먼저 거른다.
 const digitsOf = (value) => String(value ?? "").replace(/\D/g, "");
 const validBusinessNo = (value) => {
   const digits = digitsOf(value);

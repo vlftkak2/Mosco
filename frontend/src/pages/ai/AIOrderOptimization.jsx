@@ -1358,7 +1358,7 @@ export default function AIOrderOptimization() {
       <Group className={inboundClasses.breadcrumbTrail} gap={7}>
         <Text component="span" className={inboundClasses.breadcrumbParent}>가공</Text>
         <Text component="span" className={inboundClasses.breadcrumbChevron}>›</Text>
-        <Text component="span" className={inboundClasses.breadcrumbCurrent}>AI 가공최적화</Text>
+        <Text component="span" className={inboundClasses.breadcrumbCurrent}>가공최적화</Text>
         {/* 화면 안내: 메뉴 이름 바로 옆 */}
         <button type="button" className={`${m.guideLink} ${m.guideLinkCrumb} ${classes.guideLinkOpt}`} onClick={() => setGuideOpen(true)}><IconHelpCircle size={14} stroke={2} />사용 안내</button>
       </Group>

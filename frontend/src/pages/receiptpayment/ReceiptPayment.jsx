@@ -1991,7 +1991,7 @@ export default function ReceiptPayment() {
         <Group className={inboundClasses.breadcrumbTrail} gap={7}>
           <Text component="span" className={inboundClasses.breadcrumbParent}>자금</Text>
           <Text component="span" className={inboundClasses.breadcrumbChevron}>›</Text>
-          <Text component="span" className={inboundClasses.breadcrumbCurrent}>수금지급 등록</Text>
+          <Text component="span" className={inboundClasses.breadcrumbCurrent}>수금지급등록</Text>
         </Group>
         {!filterOpen && (
           <Button className={inboundClasses.receiptFilterToggle} variant="subtle" size="xs"

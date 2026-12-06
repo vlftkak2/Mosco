@@ -34,7 +34,7 @@ _OPERATOR_CACHE = {'until': 0.0, 'ids': frozenset({OPERATOR})}
 
 
 def operator_companies() -> frozenset:
-    """운영사 고객사 코드 (10초 기억 — 고객사등록에서 법인 그룹을 바꾸면 곧 반영)."""
+    """운영사 고객사 코드 (10초 기억 — 고객사관리에서 법인 그룹을 바꾸면 곧 반영)."""
     if monotonic() >= _OPERATOR_CACHE['until']:
         with connect() as connection, connection.cursor() as cursor:
             cursor.execute(OPERATOR_COMPANIES_SQL.strip()[1:-1])

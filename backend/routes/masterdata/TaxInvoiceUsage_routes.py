@@ -6,7 +6,7 @@ import security as security_module
 from services.masterdata import TaxInvoiceUsage as tax_usage_module
 
 
-# 세금계산서 이용현황 (관리 › 서비스 모니터링 · 모스코 전용 메뉴: 모스코 · 모스코 사업장 계정 + 메뉴 권한)
+# 세금계산서 이용현황 (어드민 › 모니터링 · 모스코 전용 메뉴: 모스코 · 모스코 사업장 계정 + 메뉴 권한)
 router = APIRouter(
     prefix="/api/tax-invoice-usage",
     tags=["tax-invoice-usage"],

@@ -7,7 +7,7 @@
   - 사진은 user01t.photoimage(BYTEA)에 저장하고, 화면에는 상세 조회 때만 data URL 로 내려준다 (목록에는 싣지 않는다).
   - 퇴사 처리: 사용 중인 계정에 퇴사일을 저장하면 그 즉시 계정을 비활성화(useyn N)하고 접속(세션)을 끊는다 (퇴사일이 미래여도).
     급여 · 연차 · 결재 기록은 그대로 남고, 급여 '전월 불러오기'는 퇴사일 기준으로 퇴사월까지 대상에 넣는다.
-    다시 쓰려면 여기서 퇴사일을 지운 뒤 관리 › 계정관리에서 '사용'으로 바꾼다 (퇴사일이 있으면 계정관리에서 활성화되지 않는다).
+    다시 쓰려면 여기서 퇴사일을 지운 뒤 어드민 › 계정관리에서 '사용'으로 바꾼다 (퇴사일이 있으면 계정관리에서 활성화되지 않는다).
 """
 import base64
 import binascii
@@ -106,7 +106,7 @@ def _decode_photo(value: str) -> tuple[bytes, str]:
         raise ValueError("빈 파일은 올릴 수 없습니다. 다른 사진을 선택해 주세요.")
     if len(content) > PHOTO_MAX_BYTES:
         raise ValueError("사진은 500KB 이하로 올려 주세요.")
-    # 파일 이름(형식 표시)은 바꿔 보낼 수 있으므로 실제 내용으로 다시 확인한다 (사업장관리 이미지와 같은 검사)
+    # 파일 이름(형식 표시)은 바꿔 보낼 수 있으므로 실제 내용으로 다시 확인한다 (회사정보 이미지와 같은 검사)
     actual_mime = _detect_image_mime(content)
     if actual_mime not in ("image/png", "image/jpeg"):
         raise ValueError("선택한 파일이 이미지가 아닙니다. JPG나 PNG 사진 파일을 선택해 주세요.")
@@ -246,5 +246,5 @@ def update_user(user: dict, data: UserInfoInput):
     if retiring:
         item["notice"] = "로그인을 차단했습니다 (계정 중지)."
     elif not data.retiredate and target["retiredate"] and target["useyn"] != "Y":
-        item["notice"] = "퇴사일을 삭제했습니다. 계정은 아직 중지 상태입니다 (관리 › 계정관리에서 '사용'으로 변경)."
+        item["notice"] = "퇴사일을 삭제했습니다. 계정은 아직 중지 상태입니다 (어드민 › 계정관리에서 '사용'으로 변경)."
     return item

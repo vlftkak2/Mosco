@@ -239,7 +239,7 @@ def _gross_profit(user: dict, args: dict) -> dict:
     total = data.get("total") or {}
     return {
         "period": to_jsonable(data.get("period")),
-        "note": "매출이익 현황과 같은 계산. 공급가(부가세 제외) 기준. 매출 = 매출금액+매출비용(+), 비용 = 매입원가+판매비용, "
+        "note": "매출이익률분석과 같은 계산. 공급가(부가세 제외) 기준. 매출 = 매출금액+매출비용(+), 비용 = 매입원가+판매비용, "
                 "순이익(profit) = 매출 − 비용, margin_rate(%) = 순이익 ÷ 매출 × 100, weight 는 kg, *_per_ton 은 원/톤, "
                 "purchase_return_profit = 매입반품에서 돌려받지 못한 매입 부대비 손익(순이익에는 포함, 거래처별 목록 · 손해 본 거래처에는 없음)",
         "total": {**pick(total), "customer_count": total.get("customer_count"),
@@ -266,7 +266,7 @@ def _receivable_payable(user: dict, args: dict) -> dict:
     trim = lambda rows, n=15: (rows or [])[:n]  # noqa: E731
     return {
         "as_of": data.get("as_of"),
-        "note": ("채권채무 현황과 같은 계산. 금액 기준 = " + ("합계금액(공급가+부가세)" if with_vat else "공급가(부가세 제외)")
+        "note": ("거래처원장과 같은 계산. 금액 기준 = " + ("합계금액(공급가+부가세)" if with_vat else "공급가(부가세 제외)")
                  + ". receivable = 받을 돈(미수금), payable = 줄 돈(미지급금)"),
         "summary": data.get("summary"),
         "top_receivable": trim(data.get("top_receivable")),
@@ -332,8 +332,8 @@ def _receipt_payment_summary(user: dict, args: dict) -> dict:
     result = {
         "period": {"date_from": date_from.isoformat(), "date_to": date_to.isoformat()},
         "filters": {"customer": customer, "transactiontype": _RP_TYPES.get(kind, "전체")},
-        "note": ("수금지급 현황과 같은 기준 (원). totalamt = 자금 합계(현금+수표·어음+은행+카드), settleamt = 상계 · 잡손실 · 잡이익, "
-                 "ledgeramt = 전표 합계(= totalamt + settleamt, 채권채무 현황에서 미수/미지급을 줄이는 금액)"),
+        "note": ("수금지급현황과 같은 기준 (원). totalamt = 자금 합계(현금+수표·어음+은행+카드), settleamt = 상계 · 잡손실 · 잡이익, "
+                 "ledgeramt = 전표 합계(= totalamt + settleamt, 거래처원장에서 미수/미지급을 줄이는 금액)"),
         "summary": to_jsonable(summary),
         "document_count": len(docs),
     }
@@ -401,7 +401,7 @@ def _stock_movement(user: dict, args: dict) -> dict:
             k[m] += row[m] or 0
     result = {
         "period": {"date_from": date_from.isoformat(), "date_to": date_to.isoformat()},
-        "note": "재고수불 현황과 같은 자료(Iniop01t). 기초 · 매입입고 · 가공입고 · 이동입고 · 매출반품은 들어온 것, "
+        "note": "재고수불현황과 같은 자료(Iniop01t). 기초 · 매입입고 · 가공입고 · 이동입고 · 매출반품은 들어온 것, "
                 "매출출고 · 가공투입 · 이동출고 · 매입반품은 나간 것. "
                 "weight 는 kg, costamt 는 원가(원)",
         "by_kind": [{key: _num(v) if not isinstance(v, str) else v for key, v in row.items()} for row in by_kind.values()],
@@ -435,7 +435,7 @@ def _transfer_summary(user: dict, args: dict) -> dict:
     docs = move_module.list_transfer_documents(user["companyid"], 1, MAX_LIST_ROWS, date_from, date_to, **filters)
     return {
         "period": {"date_from": date_from.isoformat(), "date_to": date_to.isoformat()},
-        "note": "재고이동 현황과 같은 자료. weight 는 kg",
+        "note": "재고이동현황과 같은 자료. weight 는 kg",
         "summary": to_jsonable(details.get("summary")),
         "document_count": docs.get("total"),
         "documents": [_slim(d, {"fromwarehousecode", "towarehousecode", "description"}) for d in docs.get("items") or []],
@@ -612,7 +612,7 @@ def _instrument_summary(user: dict, args: dict) -> dict:
     cards = {key: _slim(summary.get(key) or {}) for key in ("held_receivable", "unpaid_payable", "due_30", "dishonored")}
     return {
         "as_of": today_kst().isoformat(),
-        "note": ("어음수표 관리와 같은 자료 (원). held_receivable = 보유 중인 받을어음, unpaid_payable = 결제 전 지급어음, "
+        "note": ("어음수표현황과 같은 자료 (원). held_receivable = 보유 중인 받을어음, unpaid_payable = 결제 전 지급어음, "
                  "due_30 = 30일 안 만기, dishonored = 부도. 목록은 만기 가까운 순"),
         "filters": {"kind": _INSTRUMENT_KIND_LABELS.get(kind, "전체"), "open_only": status == "OPEN"},
         "cards": cards,
@@ -633,7 +633,7 @@ def _process_summary(user: dict, args: dict) -> dict:
                                          _text(args.get("item_search"), 150))
     return {
         "period": {"date_from": date_from.isoformat(), "date_to": date_to.isoformat()},
-        "note": "재고가공 현황과 같은 자료. 금액 = 가공금액(원), weight 는 kg. 목록은 최근 순 최대 30건",
+        "note": "재고가공현황과 같은 자료. 금액 = 가공금액(원), weight 는 kg. 목록은 최근 순 최대 30건",
         "summary": to_jsonable(data.get("summary")), "document_count": data.get("total"),
         "documents": [_slim(d, {"description"}) for d in data.get("items") or []],
     }
@@ -654,7 +654,7 @@ def _ai_order_status(user: dict, args: dict) -> dict:
     data = order_module.list_orders(user["companyid"], page=1, page_size=MAX_LIST_ROWS, progress=progress, **common)
     return {
         "period": {"date_from": date_from.isoformat() if date_from else None, "date_to": date_to.isoformat() if date_to else None},
-        "note": "주문서 통합관리와 같은 자료. 진행 = 품목들의 최적화 전송 · 가공완료 상태. total_weight 는 kg. 목록은 최근 순 최대 30건",
+        "note": "주문서관리와 같은 자료. 진행 = 품목들의 최적화 전송 · 가공완료 상태. total_weight 는 kg. 목록은 최근 순 최대 30건",
         "count_by_progress": counts,
         "filter_progress": _PROGRESS_LABELS.get(progress, "전체"),
         "orders": [{**_slim(o, {"useremail", "created_by", "updated_by", "manual"}), "progress": _PROGRESS_LABELS.get(o.get("progress"), o.get("progress"))}
@@ -701,7 +701,7 @@ def _approval_status(user: dict, args: dict) -> dict:
 
 # ── 여신 (여신 통제가 왜 걸리는지 · 얼마 남았는지) ──────────────────────────
 _REASON_LABELS = {"AMOUNT": "금액 기준 이상", "ACTION": "승인 통제 대상 동작", "CREDIT": "여신한도 초과"}
-# 거래처 미수 잔액 · 여신 여유까지 보는 권한 (채권채무 현황 · 승인 통제). 그 밖(매출 · 수금 · 매출반품 담당)은 내가 올린 요청의 여신 내역만
+# 거래처 미수 잔액 · 여신 여유까지 보는 권한 (거래처원장 · 승인 통제). 그 밖(매출 · 수금 · 매출반품 담당)은 내가 올린 요청의 여신 내역만
 _CREDIT_FULL_MENUS = ("CUSTOMER_LEDGER", "CONTROL_MANAGEMENT")
 CREDIT_FORMULA = "합계 = 미수 잔액 + 승인 대기(미수 증가) + 이번 요청. 합계가 여신한도보다 크면 승인요청 (모두 부가세 포함, 같으면 통과)"
 
@@ -728,7 +728,7 @@ def _credit_status(user: dict, args: dict) -> dict:
     sale = args.get("sale_supply_amount")
     full = allowed(user, _CREDIT_FULL_MENUS)
     out: dict[str, Any] = {"formula": CREDIT_FORMULA,
-                           "note": ("금액은 원 · 부가세 포함. 미수 잔액 = 채권채무 현황 '합계금액 기준'의 지금 미수 (날짜 제한 없이 저장된 전표 전부). "
+                           "note": ("금액은 원 · 부가세 포함. 미수 잔액 = 거래처원장 '합계금액 기준'의 지금 미수 (날짜 제한 없이 저장된 전표 전부). "
                                     "승인 대기 = 같은 거래처의 아직 승인 안 된 요청 중 미수를 늘리는 것의 늘어나는 금액. "
                                     "답할 때 공식에 숫자를 넣어 설명한다. 승인 · 반려는 결재자가 정한다 (승인하면 한도를 넘어도 저장).")}
     if customer and full:
@@ -753,7 +753,7 @@ def _credit_status(user: dict, args: dict) -> dict:
                               "over": _num(max(total - limit, Decimal(0))) if limit is not None else 0,
                               "note": "부가세 10% 단순 계산. 실제 저장 때는 줄마다 부가세를 반올림해 몇 원 다를 수 있다. 매출처 부담 기타비용도 더해진다."}
     elif customer:
-        out["no_permission"] = "거래처 여신 잔액은 채권채무 현황 또는 승인 통제 권한이 있어야 볼 수 있다. 아래는 내가 올린 요청의 여신 내역만."
+        out["no_permission"] = "거래처 여신 잔액은 거래처원장 또는 승인 통제 권한이 있어야 볼 수 있다. 아래는 내가 올린 요청의 여신 내역만."
     requests = approval_module.credit_requests(companyid, None if full else user.get("email"), customer)
     out["recent_requests"] = [{
         "requestno": r["requestno"], "kind": f"{approval_module.TARGET_LABEL.get(r['target'], r['target'])} "
@@ -892,7 +892,7 @@ TOOLS: list[dict] = [
     {
         "name": "receipt_payment_summary",
         "menus": ("RECEIPT_PAYMENT_SEARCH", "RECEIPT_PAYMENT"),
-        "label": "수금지급 현황",
+        "label": "수금지급현황",
         "description": "기간 수금 · 지급 합계(현금 · 어음 · 은행 · 카드 · 상계), 거래처 · 월별 묶음, 최근 전표 10건.",
         "parameters": _schema({
             **_PERIOD_PROPS,
@@ -905,7 +905,7 @@ TOOLS: list[dict] = [
     {
         "name": "stock_movement_summary",
         "menus": ("STOCK_HISTORY",),
-        "label": "재고수불 현황",
+        "label": "재고수불현황",
         "description": "기간 재고 입출고(기초 · 매입입고 · 매출출고 · 가공투입/입고 · 이동출고/입고) 수량 · 중량 · 원가. 품목 · 월 · 창고 · 거래처별 입고/출고.",
         "parameters": _schema({
             **_PERIOD_PROPS,
@@ -921,7 +921,7 @@ TOOLS: list[dict] = [
     {
         "name": "transfer_summary",
         "menus": ("INOUTMOVE_SEARCH",),
-        "label": "재고이동 현황",
+        "label": "재고이동현황",
         "description": "기간 창고 간 재고이동 합계와 최근 이동 전표 30건.",
         "parameters": _schema({
             **_PERIOD_PROPS,
@@ -960,7 +960,7 @@ TOOLS: list[dict] = [
     {
         "name": "instrument_summary",
         "menus": ("INSTRUMENT_STATUS",),
-        "label": "어음수표 관리",
+        "label": "어음수표현황",
         "description": "보유 받을어음 · 결제 전 지급어음 · 30일 내 만기 · 부도 요약, 만기 구간별 금액, 만기 가까운 순 목록 30건.",
         "parameters": _schema({
             "kind": {"type": "string", "enum": ["ALL", "RECEIVABLE", "PAYABLE"], "description": "RECEIVABLE = 받을어음, PAYABLE = 지급어음"},
@@ -974,7 +974,7 @@ TOOLS: list[dict] = [
     {
         "name": "process_summary",
         "menus": ("ITEM_PROCESS_SEARCH",),
-        "label": "재고가공 현황",
+        "label": "재고가공현황",
         "description": "기간 재고가공 합계(건수 · 수량 · 중량 · 가공금액)와 최근 가공 전표 30건.",
         "parameters": _schema({
             **_PERIOD_PROPS,
@@ -987,8 +987,8 @@ TOOLS: list[dict] = [
     {
         "name": "ai_order_status",
         "menus": ("AI_ORDER_MANAGEMENT",),
-        "label": "주문서 통합관리",
-        "description": "가공주문(주문서 자동인식 · 직접 등록) 진행 상태별 건수(미전송 · 일부 전송 · 최적화 전송 · 가공완료)와 주문 목록 30건.",
+        "label": "주문서관리",
+        "description": "가공주문(주문서인식 · 직접 등록) 진행 상태별 건수(미전송 · 일부 전송 · 최적화 전송 · 가공완료)와 주문 목록 30건.",
         "parameters": _schema({
             "date_from": _nullable("string", "발주일 시작 YYYY-MM-DD"),
             "date_to": _nullable("string", "발주일 끝 YYYY-MM-DD"),
@@ -1032,7 +1032,7 @@ TOOLS: list[dict] = [
         "label": "여신 통제",
         "description": ("여신 통제 계산. '왜 여신통제가 걸렸어?', 'OO상사 여신 얼마 남았어?', '500만원 더 팔면 걸려?' 같은 질문에 쓴다. "
                         "거래처의 여신한도 · 미수 잔액 · 승인 대기 · 남은 여신과 최근 여신 요청 내역(공식에 들어간 숫자)을 준다. "
-                        "채권채무 현황 · 승인 통제 권한이 없으면 내가 올린 요청의 여신 내역만 나온다."),
+                        "거래처원장 · 승인 통제 권한이 없으면 내가 올린 요청의 여신 내역만 나온다."),
         "parameters": _schema({
             "customer": _nullable("string", "거래처명 또는 거래처코드 (없으면 최근 여신 요청만)"),
             "sale_supply_amount": _nullable("number", "더 팔려는 매출 공급가(원, 부가세 별도). '이만큼 팔면 걸려?' 질문일 때만"),

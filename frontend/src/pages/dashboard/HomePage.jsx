@@ -1,6 +1,6 @@
 // 대시보드 (메뉴: HOME) - 실제 전표 기준.
 // 숫자는 각 전용 화면과 같은 계산 (backend/services/dashboard/HomeOverview.py):
-//   매출 · 매출이익 · 월별 추이 = 매출이익 현황, 미수금 = 거래처 잔액 현황, 매입 = 매입 전표 공급가액,
+//   매출 · 매출이익 · 월별 추이 = 이익현황, 미수금 = 거래처 잔액 현황, 매입 = 매입 전표 공급가액,
 //   장기재고 = 현재고의 입고일 · 기초재고일부터 오늘까지 경과일.
 // 매출이익 · 미수금은 그 메뉴 권한이 있는 사용자에게만 보인다.
 import { memo, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';

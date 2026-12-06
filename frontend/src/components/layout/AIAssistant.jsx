@@ -2,7 +2,7 @@
 //  - 화면 오른쪽 가장자리 탭을 누르면 오른쪽 아래에 대화 창이 열리고 탭은 숨는다. X 를 누르면 닫히고 탭이 다시 보인다.
 //  - Enter 로 보낸다 (한글 조합 중 Enter 는 보내지 않음). 대화는 로그인해 있는 동안 유지된다 (탭을 옮겨도 그대로).
 //  - 답은 서버가 메뉴권한 안의 자료로만 만든다 (권한 없는 메뉴 자료는 서버가 막는다).
-//  - 질문 원문은 서버에 기록된다 (AI 비용현황 · 모스코 전용에서 열람). 답변은 저장하지 않는다.
+//  - 질문 원문은 서버에 기록된다 (연동비용현황 · 모스코 전용에서 열람). 답변은 저장하지 않는다.
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import AIBotIcon from './AIBotIcon';
 import { askAssistant } from './aiChatApi';
@@ -24,7 +24,7 @@ export default function AIAssistant({ hideTab = false }) {
 
   useEffect(() => () => abortRef.current?.abort(), []);   // 로그아웃 등으로 화면이 사라지면 기다리던 요청을 끊는다
   useEffect(() => { if (open) inputRef.current?.focus(); }, [open]);
-  // 네비 메뉴 '홈 › AI 업무비서'를 누르면 열린다 (화면 · 탭은 따로 없음). 이미 열려 있으면 입력칸으로.
+  // 네비 메뉴 '메인 › AI 업무비서'를 누르면 열린다 (화면 · 탭은 따로 없음). 이미 열려 있으면 입력칸으로.
   useEffect(() => {
     const onOpen = () => { setOpen(true); inputRef.current?.focus(); };
     window.addEventListener('open-ai-assistant', onOpen);

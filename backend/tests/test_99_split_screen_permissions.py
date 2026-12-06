@@ -58,8 +58,8 @@ def call(api):
 def test_catalog_one_row_per_screen():
     names = {r["menuid"]: r["menuname"] for r in rows("SELECT menuid, menuname FROM menucatalog01t WHERE assignable")}
     assert names["EAPPROVAL"] == "문서작성"
-    assert names["EAPPROVAL_INBOX"] == "대기결재함"
-    assert names["EAPPROVAL_DONE"] == "완료결재함"
+    assert names["EAPPROVAL_INBOX"] == "결재대기함"
+    assert names["EAPPROVAL_DONE"] == "결재완료함"
     assert names["EAPPROVAL_MINE"] == "보낸문서함"
     assert names["EAPPROVAL_DRAFTS"] == "임시저장함"
     assert names["EAPPROVAL_FORM_MANAGE"] == "양식관리"
@@ -106,5 +106,5 @@ def test_approver_needs_inbox(call):
     with _db.connect() as conn, conn.cursor() as cursor:
         state = eappr._approver_state(cursor, C)
     assert state[INBOX]["problem"] == ""
-    assert state[MINE]["problem"] == "대기결재함 권한 없음"
-    assert state[DONE]["problem"] == "대기결재함 권한 없음"   # 완료결재함만으로는 결재자가 될 수 없다
+    assert state[MINE]["problem"] == "결재대기함 권한 없음"
+    assert state[DONE]["problem"] == "결재대기함 권한 없음"   # 완료결재함만으로는 결재자가 될 수 없다

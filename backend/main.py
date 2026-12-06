@@ -151,12 +151,12 @@ app.add_event_handler("startup", home_dashboard_routes.home_dashboard_module.war
 
 # Customer API
 app.include_router(customer_routes.router)
-app.include_router(workplace_routes.router)  # 사업장관리
+app.include_router(workplace_routes.router)  # 회사정보
 
 # Steel119 master company management API
 app.include_router(company_routes.router)
 app.include_router(license_revenue_routes.router)  # 라이선스 매출현황 (001 MASTER)
-app.include_router(ai_cost_routes.router)  # AI 비용현황 (모스코 전용)
+app.include_router(ai_cost_routes.router)  # 연동비용현황 (모스코 전용)
 app.include_router(tax_invoice_usage_routes.router)  # 세금계산서 이용현황 (모스코 전용)
 # 라이선스 전월 청구 확정: 시작 때 빠진 달 채우기 + 매달 1일 00:01(KST)
 app.add_event_handler("startup", license_charge_module.start_monthly_close)
@@ -188,7 +188,7 @@ app.include_router(OutboundReturn_routes.router)
 # Company-scoped outbound status/search API
 app.include_router(OutboundSearch_routes.router)
 app.include_router(GrossProfit_routes.router)  # 매출이익분석
-app.include_router(GrossProfitDashboard_routes.router)  # 매출이익 현황판
+app.include_router(GrossProfitDashboard_routes.router)  # 이익현황
 
 # Company-scoped opening stock API
 app.include_router(StockStand_routes.router)

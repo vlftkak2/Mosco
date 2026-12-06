@@ -80,7 +80,7 @@ export default function MockRemnant() {
   return <div className={classes.layout}>
     <div>
       <div className={classes.panel}>
-        <div className={classes.panelTitle}>오늘 들어온 주문<span className={classes.panelMeta}>주문서 자동인식 3건</span></div>
+        <div className={classes.panelTitle}>오늘 들어온 주문<span className={classes.panelMeta}>주문서인식 3건</span></div>
         {ORDERS.map((o) => <div key={o.id} role="button" tabIndex={0} className={`${classes.orderCard} ${id === o.id ? classes.orderCardOn : ''}`}
           onClick={() => setId(o.id)} onKeyDown={(e) => { if (e.key === 'Enter') setId(o.id); }}>
           <div className={classes.orderName}>{o.customer}</div>

@@ -36,5 +36,5 @@ def ensure_not_invoiced(cursor, companyid: str, receiptno: str, action: str) -> 
     if invoiceno:
         raise ValueError(
             f"세금계산서({invoiceno})가 발행된 매출전표는 {action}할 수 없습니다. "
-            "세금계산서 발행 화면에서 먼저 수정발행해 주세요."
+            "전자세금계산서 화면에서 먼저 수정발행해 주세요."
         )

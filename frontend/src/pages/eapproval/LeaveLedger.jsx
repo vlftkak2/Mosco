@@ -1,5 +1,5 @@
-// 휴가현황 (메뉴: 인사 › 휴가현황, 권한 EAPPROVAL_LEAVE_LEDGER) — 직원별 연차를 급여대장과 같은 모양으로 한눈에 본다.
-// 위: ‹ 2026년 휴가현황 › 로 한 해씩 + 합계 요약
+// 연차관리 (메뉴: 인사 › 연차관리, 권한 EAPPROVAL_LEAVE_LEDGER) — 직원별 연차를 급여대장과 같은 모양으로 한눈에 본다.
+// 위: ‹ 2026년 연차관리 › 로 한 해씩 + 합계 요약
 // 아래: 검색 · 재직구분 · 부서별 집계 / 표(사원번호 · 사원명 왼쪽 고정, 머리 누르면 정렬, 오른쪽 끝 끌면 너비 조절)
 //   부여 · 소진(사용 · 결재중) · 잔여 · 사용률 · 월별 사용(1~12월)
 // 연차에서 빼는 휴가(연차 · 반차 · 반반차)만, 휴가가 속한 해는 시작일 기준 (나의 휴가와 같은 규칙). 월별은 승인된 휴가를 평일 기준으로 달에 나눈 값.
@@ -69,7 +69,7 @@ export default function LeaveLedger() {
       const { data: result } = await axios.get('/api/eapproval/leave-ledger', { ...authConfig(), params: { year: targetYear } });
       if (my === seq.current) setData(result);
     } catch (error) {
-      if (my === seq.current) notifications.show({ title: '휴가현황 조회 실패', message: apiErrorMessage(error, '휴가현황을 불러오지 못했습니다.'), color: 'red' });
+      if (my === seq.current) notifications.show({ title: '연차관리 조회 실패', message: apiErrorMessage(error, '연차관리를 불러오지 못했습니다.'), color: 'red' });
     } finally { if (my === seq.current) setLoading(false); }
   }, []);
   const yearRef = useRef(year);
@@ -87,7 +87,7 @@ export default function LeaveLedger() {
     const list = Array.from({ length: 8 }, (_, i) => thisYear + 1 - i);
     return list.includes(year) ? list : [...list, year].sort((a, b) => b - a);
   }, [thisYear, year]);
-  const title = `${year}년 휴가현황`;
+  const title = `${year}년 연차관리`;
 
   const items = useMemo(() => (data?.items || []).map((row) => ({ ...row, rate: rateOf(row) })), [data]);
   const cols = useResizableColumns(ALL_COLUMNS);
@@ -173,8 +173,8 @@ export default function LeaveLedger() {
     });
     sheet['!merges'] = merges;
     const book = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(book, sheet, '휴가현황');
-    XLSX.writeFile(book, `휴가현황_${year}.xlsx`);
+    XLSX.utils.book_append_sheet(book, sheet, '연차관리');
+    XLSX.writeFile(book, `연차관리_${year}.xlsx`);
   };
 
   useErpPageRibbon({ onSearch: reload, onExcel: rows.length ? exportExcel : undefined, showExcel: true });
@@ -205,7 +205,7 @@ export default function LeaveLedger() {
     <Box component="nav" className={classes.breadcrumb}>
       <Text component="span" className={classes.breadcrumbParent}>인사</Text>
       <Text component="span" className={classes.breadcrumbChevron}>›</Text>
-      <Text component="span" className={classes.breadcrumbCurrent}>휴가현황</Text>
+      <Text component="span" className={classes.breadcrumbCurrent}>연차관리</Text>
     </Box>
 
     <section className={pc.monthCard}>

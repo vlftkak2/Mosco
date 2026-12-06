@@ -920,7 +920,7 @@ export default function CodeMasterPage() {
 
   return (
     <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${classes.page} ${s.screen}`}>
-      <ErpBreadcrumb parent="설정" current="기초코드 관리" />
+      <ErpBreadcrumb parent="설정" current="공통코드" />
 
       <div className={s.workspace}>
         <CodeMasterGroupPanel groups={groups} visibleGroups={visibleGroups} groupQuery={groupQuery} setGroupQuery={setGroupQuery} totalCodes={totalCodes} loading={loading && !showCachedGroups} uploadProgress={uploadProgress} selectedId={selectedId} onSelectGroup={handleSelectGroup} />

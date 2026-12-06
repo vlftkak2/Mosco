@@ -98,18 +98,18 @@ export const MenuAccessContext = createContext({ menuids: [], loaded: false, aut
 const ic = { size: 18, stroke: 2.25 };   // 시안 아이콘(Tabler 웹폰트) 굵기: SVG 는 웹폰트보다 가늘게 그려져 2 → 2.25
 const mockdata = [
   {
-    label: '홈',
+    label: '메인',
     icon: <IconHome {...ic} />,
     links: [
       { label: '대시보드', link: '/HomePage', MenuID: 'HOME' },
-      { label: 'AI 업무비서', link: '/AIAssistant', MenuID: 'AI_ASSISTANT', ai: true },
+      { label: 'AI 업무비서', link: '/AIAssistant', MenuID: 'AI_ASSISTANT' },
     ],
   },
   {
     label: '매입',
     icon: <IconShoppingCart {...ic} />,
     links: [
-      { label: '매입 관리', links: [
+      { label: '매입관리', links: [
         { label: '매입등록', link: '/InboundRegisterPage', MenuID: 'INBOUND_REGISTER' },
         { label: '매입반품', link: '/InboundReturnPage', MenuID: 'INBOUND_RETURN' },
         { label: '매입현황', link: '/InboundSearchPage', MenuID: 'INBOUND_SEARCH' },
@@ -120,12 +120,12 @@ const mockdata = [
     label: '매출',
     icon: <IconTrendingUp {...ic} />,
     links: [
-      { label: '매출·이익', links: [
+      { label: '매출관리', links: [
         { label: '매출등록', link: '/OutboundRegisterPage', MenuID: 'OUTBOUND_REGISTER' },
         { label: '매출반품', link: '/OutboundReturnPage', MenuID: 'OUTBOUND_RETURN' },
         { label: '매출현황', link: '/OutboundSearchPage', MenuID: 'OUTBOUND_SEARCH' },
-        { label: '매출이익 현황', link: '/GrossProfit', MenuID: 'GROSS_PROFIT' },
-        { label: '매출이익 분석', link: '/GrossProfitDashboard', MenuID: 'GROSS_PROFIT_DASHBOARD' },
+        { label: '매출이익률분석', link: '/GrossProfit', MenuID: 'GROSS_PROFIT' },
+        { label: '이익현황', link: '/GrossProfitDashboard', MenuID: 'GROSS_PROFIT_DASHBOARD' },
       ] },
     ],
   },
@@ -134,14 +134,14 @@ const mockdata = [
     icon: <IconTool {...ic} />,
     links: [
       { label: 'AI 가공솔루션', links: [
-        { label: '주문서 자동인식', link: '/AIOrderPage', MenuID: 'AI_ORDER_RECOGNITION', ai: true },
-        { label: '주문서 통합관리', link: '/AIOrderManage', MenuID: 'AI_ORDER_MANAGEMENT' },
-        { label: 'AI 가공최적화', link: '/AIOrderOptimization', MenuID: 'AI_OPTIMIZATION', ai: true },
+        { label: '주문서인식', link: '/AIOrderPage', MenuID: 'AI_ORDER_RECOGNITION' },
+        { label: '주문서관리', link: '/AIOrderManage', MenuID: 'AI_ORDER_MANAGEMENT' },
+        { label: '가공최적화', link: '/AIOrderOptimization', MenuID: 'AI_OPTIMIZATION' },
       ] },
-      { label: '재고가공 공정', links: [
-        { label: '재고가공 등록', link: '/ItemProcessRegister', MenuID: 'ITEM_PROCESS_REGISTER' },
-        { label: '재고가공 현황', link: '/ItemProcessSearch', MenuID: 'ITEM_PROCESS_SEARCH' },
-        { label: '가공공정 관리', link: '/ItemProcessMaster', MenuID: 'ITEM_PROCESS_MASTER' },
+      { label: '가공관리', links: [
+        { label: '재고가공등록', link: '/ItemProcessRegister', MenuID: 'ITEM_PROCESS_REGISTER' },
+        { label: '재고가공현황', link: '/ItemProcessSearch', MenuID: 'ITEM_PROCESS_SEARCH' },
+        { label: '가공공정등록', link: '/ItemProcessMaster', MenuID: 'ITEM_PROCESS_MASTER' },
       ] },
     ],
   },
@@ -149,14 +149,14 @@ const mockdata = [
     label: '재고',
     icon: <IconBox {...ic} />,
     links: [
-      { label: '재고 조회', links: [
+      { label: '재고관리', links: [
         { label: '현재고현황', link: '/CurrentStockPage', MenuID: 'STOCK_CURRENT' },
-        { label: '재고수불 현황', link: '/IniopStockPage', MenuID: 'STOCK_HISTORY' },
-        { label: '기초재고 등록', link: '/StockStandPage', MenuID: 'STOCK_INITIAL' },
+        { label: '재고수불현황', link: '/IniopStockPage', MenuID: 'STOCK_HISTORY' },
+        { label: '기초재고등록', link: '/StockStandPage', MenuID: 'STOCK_INITIAL' },
       ] },
-      { label: '창고 이동', links: [
-        { label: '재고이동 등록', link: '/InoutmoveRegister', MenuID: 'INOUTMOVE_REGISTER' },
-        { label: '재고이동 현황', link: '/InoutmoveSearch', MenuID: 'INOUTMOVE_SEARCH' },
+      { label: '재고이동', links: [
+        { label: '재고이동등록', link: '/InoutmoveRegister', MenuID: 'INOUTMOVE_REGISTER' },
+        { label: '재고이동현황', link: '/InoutmoveSearch', MenuID: 'INOUTMOVE_SEARCH' },
       ] },
     ],
   },
@@ -164,15 +164,15 @@ const mockdata = [
     label: '자금',
     icon: <IconWallet {...ic} />,
     links: [
-      { label: '자금 관리', links: [
-        { label: '수금지급 등록', link: '/ReceiptPayment', MenuID: 'RECEIPT_PAYMENT' },
-        { label: '수금지급 현황', link: '/ReceiptPaymentSearch', MenuID: 'RECEIPT_PAYMENT_SEARCH' },
-        { label: '어음수표 관리', link: '/InstrumentStatus', MenuID: 'INSTRUMENT_STATUS' },
-        { label: '채권채무 현황', link: '/CustomerLedger', MenuID: 'CUSTOMER_LEDGER' },
-        { label: '채권채무 분석', link: '/CustomerBalanceDashboard', MenuID: 'CUSTOMER_BALANCE_DASHBOARD' },
+      { label: '자금관리', links: [
+        { label: '수금지급등록', link: '/ReceiptPayment', MenuID: 'RECEIPT_PAYMENT' },
+        { label: '수금지급현황', link: '/ReceiptPaymentSearch', MenuID: 'RECEIPT_PAYMENT_SEARCH' },
+        { label: '어음수표현황', link: '/InstrumentStatus', MenuID: 'INSTRUMENT_STATUS' },
+        { label: '거래처원장', link: '/CustomerLedger', MenuID: 'CUSTOMER_LEDGER' },
+        { label: '자금현황', link: '/CustomerBalanceDashboard', MenuID: 'CUSTOMER_BALANCE_DASHBOARD' },
       ] },
-      { label: '계산서 관리', links: [
-        { label: '세금계산서 발행', link: '/TaxInvoice', MenuID: 'TAX_INVOICE' },
+      { label: '계산서관리', links: [
+        { label: '전자세금계산서', link: '/TaxInvoice', MenuID: 'TAX_INVOICE' },
       ] },
     ],
   },
@@ -183,10 +183,10 @@ const mockdata = [
       { label: '인사·휴가', links: [
         { label: '인사기록부', link: '/UserInfo', MenuID: 'USER_MANAGEMENT' },
         { label: '나의 휴가', link: '/LeaveStatus', MenuID: 'EAPPROVAL_LEAVE' },
-        { label: '휴가현황', link: '/LeaveLedger', MenuID: 'EAPPROVAL_LEAVE_LEDGER' },
+        { label: '연차관리', link: '/LeaveLedger', MenuID: 'EAPPROVAL_LEAVE_LEDGER' },
         { label: '휴가설정', link: '/LeaveSetting', MenuID: 'EAPPROVAL_LEAVE_SETTING' },
       ] },
-      { label: '급여 관리', links: [
+      { label: '급여관리', links: [
         { label: '급여등록', link: '/PayrollEntry', MenuID: 'PAYROLL' },
         { label: '급여대장', link: '/PayrollLedger', MenuID: 'PAYROLL_LEDGER' },
         { label: '나의 급여', link: '/MyPayroll', MenuID: 'PAYROLL_MY' },
@@ -202,10 +202,10 @@ const mockdata = [
         { label: '문서작성', link: '/EApproval', MenuID: 'EAPPROVAL' },
         { label: '임시저장함', link: '/EApprovalDrafts', MenuID: 'EAPPROVAL_DRAFTS' },
         { label: '보낸문서함', link: '/EApprovalMine', MenuID: 'EAPPROVAL_MINE' },
-        { label: '대기결재함', link: '/EApprovalInbox', MenuID: 'EAPPROVAL_INBOX' },
-        { label: '완료결재함', link: '/EApprovalDone', MenuID: 'EAPPROVAL_DONE' },
+        { label: '결재대기함', link: '/EApprovalInbox', MenuID: 'EAPPROVAL_INBOX' },
+        { label: '결재완료함', link: '/EApprovalDone', MenuID: 'EAPPROVAL_DONE' },
       ] },
-      { label: '결재 관리', links: [
+      { label: '결재관리', links: [
         { label: '양식관리', link: '/EApprovalFormManage', MenuID: 'EAPPROVAL_FORM_MANAGE' },
         // 결재설정: 양식 결재선 + 통제 설정(통제관리 권한) — 둘 중 하나만 있어도 보인다 (탭은 화면이 권한별로)
         { label: '결재설정', link: '/EApprovalForm', MenuID: 'EAPPROVAL_FORM', anyOf: ['EAPPROVAL_FORM', 'CONTROL_MANAGEMENT'] },
@@ -213,7 +213,7 @@ const mockdata = [
     ],
   },
   {
-    label: '소통',
+    label: '게시판',
     icon: <IconMessage {...ic} />,
     links: [
       { label: '게시판', links: [
@@ -226,30 +226,30 @@ const mockdata = [
     label: '설정',
     icon: <IconSettings {...ic} />,
     links: [
-      { label: '시스템 설정', links: [
-        { label: '기초코드 관리', link: '/CodeMasterPage', MenuID: 'DATA_CODE' },
-        { label: '품목코드 관리', link: '/ItemMasterPage', MenuID: 'DATA_ITEM' },
+      { label: '기초정보', links: [
+        { label: '공통코드', link: '/CodeMasterPage', MenuID: 'DATA_CODE' },
+        { label: '품목코드', link: '/ItemMasterPage', MenuID: 'DATA_ITEM' },
         { label: '거래처관리', link: '/CustomerPage', MenuID: 'DATA_CUSTOMER' },
-        { label: '사업장관리', link: '/Workplace', MenuID: 'WORKPLACE_MANAGEMENT' },
+        { label: '회사정보', link: '/Workplace', MenuID: 'WORKPLACE_MANAGEMENT' },
         { label: '월마감관리', link: '/MonthClose', MenuID: 'MONTH_CLOSING' },
       ] },
     ],
   },
   {
-    label: '관리',
+    label: '어드민',
     icon: <IconShield {...ic} />,
     links: [
-      { label: '고객사 관리', links: [
-        { label: '고객사등록', link: '/Company', MenuID: 'COMPANY_REGISTRATION' },
+      { label: '서비스관리', links: [
+        { label: '고객사관리', link: '/Company', MenuID: 'COMPANY_REGISTRATION' },
         { label: '계정관리', link: '/User', MenuID: 'COMPANY_USER_MANAGEMENT' },
       ] },
       { label: '권한', links: [
-        { label: '메뉴별 권한', link: '/UserMenu', MenuID: 'USER_MENU_PERMISSION' },
+        { label: '권한관리', link: '/UserMenu', MenuID: 'USER_MENU_PERMISSION' },
       ] },
-      { label: '서비스 모니터링', links: [
-        { label: '라이선스 현황', link: '/LicenseRevenue', MenuID: 'LICENSE_REVENUE' },
-        { label: '타사재고 현황', link: '/SharedStock', MenuID: 'SHARED_STOCK' },
-        { label: 'AI 비용현황', link: '/AiCost', MenuID: 'AI_COST' },
+      { label: '모니터링', links: [
+        { label: '라이선스현황', link: '/LicenseRevenue', MenuID: 'LICENSE_REVENUE' },
+        { label: '타사재고현황', link: '/SharedStock', MenuID: 'SHARED_STOCK' },
+        { label: '연동비용현황', link: '/AiCost', MenuID: 'AI_COST' },
         { label: '세금계산서 이용현황', link: '/TaxInvoiceUsage', MenuID: 'TAX_INVOICE_USAGE' },
       ] },
     ],
@@ -822,7 +822,7 @@ const handlePasswordChange = async (e) => {
 const isPlatformMaster = currentCompanyId === '001' && currentAuthority === 'MASTER';
 // AI 업무비서: 메뉴권한(AI_ASSISTANT)이 있는 사람만 — 모스코 전용 메뉴라 모스코 · 모스코 사업장 계정만 받을 수 있다 (서버가 막음)
 const canUseAssistant = isPlatformMaster || (myPermissionsLoaded && myPermissions.includes('AI_ASSISTANT'));
-// 대기결재함 · 완료결재함 · 보낸문서함: 전자결재 권한이 없어도 통제 승인(승인자 · 통제관리 권한자) / 통제 요청(통제를 쓰는 회사 직원)이 있으면 열린다
+// 결재대기함 · 결재완료함 · 보낸문서함: 전자결재 권한이 없어도 통제 승인(승인자 · 통제관리 권한자) / 통제 요청(통제를 쓰는 회사 직원)이 있으면 열린다
 const controlBoxes = { inbox: Boolean(controlSummary?.is_approver), mine: Boolean(controlSummary?.active) };   // 결재함 = 결재선에 있는 직원, 보낸문서함 = 통제를 쓰는 회사 직원 (회사 전체 관리는 결재설정 › 진행 문서)
 const canSeeMenu = (link) => {
   // 모든 메뉴는 메뉴권한으로 (모스코 전용 메뉴는 모스코 · 모스코 사업장 계정만 받을 수 있다 — 서버가 막음). 모스코 MASTER 는 전체.
@@ -1260,7 +1260,7 @@ function toastCards(events) {
       meta: one ? [first.who, first.tag].filter(Boolean).join(' · ')
         : [...new Set(list.map((e) => e.who || e.tag).filter(Boolean))].slice(0, 3).join(', '),
       go: one ? first.target : { box: type === 'todo' ? 'inbox' : 'mine' },
-      action: type === 'todo' ? (one ? '결재하기' : '대기결재함 열기') : (one ? '확인하기' : '보낸문서함 열기'),
+      action: type === 'todo' ? (one ? '결재하기' : '결재대기함 열기') : (one ? '확인하기' : '보낸문서함 열기'),
     }];
   });
 }
@@ -1399,7 +1399,7 @@ function ApprovalBell({ summary, eappr, board, onOpen, onOpenEappr, onOpenBoard 
       </div> : <div className={classes.bellEmpty}>새 알림이 없습니다.</div>}
       {shownTab === 'board' && <button type="button" className={classes.bellFoot} onClick={() => { setOpened(false); onOpenBoard(null); }}>상담게시판에서 모두 보기 ›</button>}
       {shownTab === 'approval' && hasApproval && <button type="button" className={classes.bellFoot} onClick={() => (footToInbox ? openEappr(null) : openEappr(null, true))}>
-        {footToInbox ? '대기결재함에서 모두 보기 ›' : '보낸문서함에서 모두 보기 ›'}
+        {footToInbox ? '결재대기함에서 모두 보기 ›' : '보낸문서함에서 모두 보기 ›'}
       </button>}
     </Popover.Dropdown>
   </Popover>;

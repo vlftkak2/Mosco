@@ -1,4 +1,4 @@
-// AI 비용현황 (어드민 · 모스코 전용 메뉴 AI_COST) - 라이선스 매출현황과 같은 배치
+// 연동비용현황 (어드민 · 모스코 전용 메뉴 AI_COST) - 라이선스 매출현황과 같은 배치
 // 자료: aiorderanalysis01t (AI 주문서인식 분석 기록) + aichatusage01t (AI 업무비서 질문 기록). 비용은 저장된 추정 비용(USD), 원화는 USD × 환율.
 // 비용은 두 기능 합계, '호출'은 주문서인식 성공 건수(고객사 AI 월 호출 한도와 같은 기준) · 업무비서는 '질문'으로 따로 센다.
 // (서버: services/masterdata/AiCost.py)
@@ -472,7 +472,7 @@ export default function AiCost() {
 
   return (
     <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${searchClasses.page} ${classes.page}`}>
-      <DashboardHeader parent="관리" title="AI 비용현황">
+      <DashboardHeader parent="어드민" title="연동비용현황">
         <PeriodFilter value={inputs} onChange={setInputs} onSearch={() => { void search(); }} loading={loading}>
           <CustomerPicker label="고객사" picker={picker} onPick={pickCustomer} onClear={clearCustomer} onEnter={() => { void search(); }} />
           <label className={classes.rateBox} title="원화 환산에 쓰는 환율 (이 브라우저에 기억)">

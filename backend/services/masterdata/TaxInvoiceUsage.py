@@ -1,4 +1,4 @@
-"""세금계산서 이용현황 (관리 › 서비스 모니터링 · 모스코 전용 메뉴 TAX_INVOICE_USAGE) - 고객사별 월 발행 건수 · 이용료.
+"""세금계산서 이용현황 (어드민 › 모니터링 · 모스코 전용 메뉴 TAX_INVOICE_USAGE) - 고객사별 월 발행 건수 · 이용료.
 
 화면: frontend/src/pages/system/TaxInvoiceUsage.jsx, API: routes/masterdata/TaxInvoiceUsage_routes.py
 규칙 (세금계산서 발행 화면의 이용료 탭 · services/taxinvoice/TaxInvoice.usage 와 같은 기준, 12/06 결정):
@@ -10,7 +10,7 @@
   - 구분: 정발행 = ISSUED · ISSUE, 수정발행 = ISSUED · CANCEL, 발행 실패 = FAILED.
   - 달: 작성일자(writedate)의 달 — 발행 내역 탭을 같은 기간으로 조회하면 건수가 맞는다. 이번 달은 아직 진행 중.
   - 이용료: 장마다 보낼 때 저장한 이용료(fee) 합계 (원, 부가세 별도).
-  - 대상: 고객사만 — 모스코(001) · 모스코 사업장(같은 법인 그룹)은 뺀다 (라이선스 현황과 같은 security.CUSTOMER_SIDE_SQL).
+  - 대상: 고객사만 — 모스코(001) · 모스코 사업장(같은 법인 그룹)은 뺀다 (라이선스현황과 같은 security.CUSTOMER_SIDE_SQL).
   - 고객사 목록: 발행 준비를 한 고객사(발급자 등록) + 조회 기간에 발행한 고객사.
   - 속도: 집계 쿼리 한 번(작성일자 인덱스 ix_taxinvoice01t_company_date) + 회사 목록 한 번.
 """
