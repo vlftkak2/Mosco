@@ -49,6 +49,7 @@ export const pageLoaders = {
   '/PayrollItems': () => import('../pages/payroll/PayrollItems'),
   '/MyPayroll': () => import('../pages/payroll/MyPayroll'),
   '/AiCost': () => import('../pages/system/AiCost'),
+  '/TaxInvoiceUsage': () => import('../pages/system/TaxInvoiceUsage'),
   '/UserInfo': () => import('../pages/system/UserInfo'),
   '/InoutmoveRegister': () => import('../pages/inoutmove/InoutmoveRegister'),
   '/InoutmoveSearch': () => import('../pages/inoutmove/inoutmoveSearch'),

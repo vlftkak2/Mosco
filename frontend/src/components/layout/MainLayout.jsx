@@ -250,6 +250,7 @@ const mockdata = [
         { label: '라이선스 현황', link: '/LicenseRevenue', MenuID: 'LICENSE_REVENUE' },
         { label: '타사재고 현황', link: '/SharedStock', MenuID: 'SHARED_STOCK' },
         { label: 'AI 비용현황', link: '/AiCost', MenuID: 'AI_COST' },
+        { label: '세금계산서 이용현황', link: '/TaxInvoiceUsage', MenuID: 'TAX_INVOICE_USAGE' },
       ] },
     ],
   },
@@ -352,7 +353,7 @@ export default function MainLayout({ children }) {
     '/inboundregisterpage', '/inboundregister', '/inboundsearchpage', '/inboundsearch', '/inboundreturnpage', '/outboundreturnpage',
     '/customerpage', '/itemmasterpage', '/codemasterpage', '/aiorderpage',
     '/currentstockpage', '/iniopstockpage', '/stockstandpage', '/aiordermanage', '/aiorderoptimization', '/itemprocessmaster', '/itemprocessregister', '/itemprocesssearch', '/customersupport', '/board',
-    '/outboundregisterpage', '/outboundsearchpage', '/inoutmoveregister', '/inoutmovesearch', '/receiptpayment', '/receiptpaymentsearch', '/instrumentstatus', '/customerledger', '/customerbalancedashboard', '/grossprofit', '/grossprofitdashboard', '/company', '/licenserevenue', '/aicost', '/aiassistant', '/sharedstock', '/user', '/usermenu', '/workplace', '/monthclose', '/userinfo', '/controlmanagement', '/eapproval', '/eapprovaldrafts', '/eapprovalmine', '/eapprovalinbox', '/eapprovaldone', '/eapprovalform', '/eapprovalformmanage', '/leavesetting', '/leavestatus', '/leaveledger', '/payrollentry', '/payrollledger', '/payrollitems', '/mypayroll', '/processmap',
+    '/outboundregisterpage', '/outboundsearchpage', '/inoutmoveregister', '/inoutmovesearch', '/receiptpayment', '/receiptpaymentsearch', '/instrumentstatus', '/customerledger', '/customerbalancedashboard', '/grossprofit', '/grossprofitdashboard', '/company', '/licenserevenue', '/aicost', '/taxinvoice', '/taxinvoiceusage', '/aiassistant', '/sharedstock', '/user', '/usermenu', '/workplace', '/monthclose', '/userinfo', '/controlmanagement', '/eapproval', '/eapprovaldrafts', '/eapprovalmine', '/eapprovalinbox', '/eapprovaldone', '/eapprovalform', '/eapprovalformmanage', '/leavesetting', '/leavestatus', '/leaveledger', '/payrollentry', '/payrollledger', '/payrollitems', '/mypayroll', '/processmap',
   ].includes(String(pathname || '').replace(/\/+$/, '').toLowerCase());
   // 탭별 화면 / 리본 보관 (key = 경로)
   const [pageCache, setPageCache] = useState({});

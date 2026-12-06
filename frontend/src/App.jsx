@@ -51,6 +51,7 @@ const TaxInvoice = lazy(pageLoaders['/TaxInvoice']);
 const PayrollItems = lazy(pageLoaders['/PayrollItems']);
 const MyPayroll = lazy(pageLoaders['/MyPayroll']);
 const AiCost = lazy(pageLoaders['/AiCost']);
+const TaxInvoiceUsage = lazy(pageLoaders['/TaxInvoiceUsage']);
 const AIAssistantPage = lazy(pageLoaders['/AIAssistant']);
 const UserInfo = lazy(pageLoaders['/UserInfo']);
 const InoutmoveRegister = lazy(pageLoaders['/InoutmoveRegister']);
@@ -181,6 +182,7 @@ function App() {
           <Route path="/Company" element={menuPage('COMPANY_REGISTRATION', <Company />)} />
           <Route path="/LicenseRevenue" element={menuPage('LICENSE_REVENUE', <LicenseRevenue />)} />
           <Route path="/AiCost" element={menuPage('AI_COST', <AiCost />)} />
+          <Route path="/TaxInvoiceUsage" element={menuPage('TAX_INVOICE_USAGE', <TaxInvoiceUsage />)} />
           <Route path="/AIAssistant" element={menuPage('AI_ASSISTANT', <AIAssistantPage />)} />
 
           </Route>

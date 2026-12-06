@@ -239,7 +239,7 @@ export const PROCESS_FLOWS = [
       ['/EApprovalInbox', 4, 0, '통제 승인 · 반려'],
     ],
     edges: [['/Company', '/User'], ['/User', '/UserMenu'], ['/UserMenu', '/EApprovalForm'], ['/EApprovalForm', '/EApprovalInbox', '승인요청']],
-    views: ['/LicenseRevenue', '/SharedStock', '/AiCost'],
+    views: ['/LicenseRevenue', '/SharedStock', '/AiCost', '/TaxInvoiceUsage'],
     notes: [],
   },
 ];

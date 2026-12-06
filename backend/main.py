@@ -27,6 +27,7 @@ from routes.masterdata import Workplace_routes as workplace_routes
 from routes.masterdata import Company_routes as company_routes
 from routes.masterdata import LicenseRevenue_routes as license_revenue_routes
 from routes.masterdata import AiCost_routes as ai_cost_routes
+from routes.masterdata import TaxInvoiceUsage_routes as tax_invoice_usage_routes
 from services.masterdata import LicenseCharge as license_charge_module
 from routes.auth import user_routes as company_user_routes
 from routes.auth import UserMenu_routes as user_menu_routes
@@ -156,6 +157,7 @@ app.include_router(workplace_routes.router)  # 사업장관리
 app.include_router(company_routes.router)
 app.include_router(license_revenue_routes.router)  # 라이선스 매출현황 (001 MASTER)
 app.include_router(ai_cost_routes.router)  # AI 비용현황 (모스코 전용)
+app.include_router(tax_invoice_usage_routes.router)  # 세금계산서 이용현황 (모스코 전용)
 # 라이선스 전월 청구 확정: 시작 때 빠진 달 채우기 + 매달 1일 00:01(KST)
 app.add_event_handler("startup", license_charge_module.start_monthly_close)
 app.include_router(company_user_routes.router)
