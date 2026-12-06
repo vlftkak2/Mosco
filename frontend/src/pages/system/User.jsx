@@ -65,7 +65,6 @@ const USER_COLUMNS = [
   { key: 'usercode', label: '사용자 코드', width: 90 },
   { key: 'username', label: '사용자명', width: 120 },
   { key: 'email', label: '이메일', width: 220 },
-  { key: 'home_companyname', label: '로그인 고객사', width: 130 },
   { key: 'authority', label: '권한', width: 110 },
   { key: 'useyn', label: '사용여부', width: 90 },
   { key: 'createdat', label: '등록일자', width: 140 },
@@ -542,13 +541,12 @@ export default function User() {
                   <Table.Th className={pickerClasses.resizableHead}>사용자 코드<ColumnResizeHandle column={USER_COLUMNS[0]} columns={userCols} /></Table.Th>
                   <Table.Th className={pickerClasses.resizableHead}>사용자명<ColumnResizeHandle column={USER_COLUMNS[1]} columns={userCols} /></Table.Th>
                   <Table.Th className={pickerClasses.resizableHead}>이메일<ColumnResizeHandle column={USER_COLUMNS[2]} columns={userCols} /></Table.Th>
-                  <Table.Th className={pickerClasses.resizableHead}>로그인 고객사<ColumnResizeHandle column={USER_COLUMNS[3]} columns={userCols} /></Table.Th>
-                  <Table.Th className={pickerClasses.resizableHead}>권한<ColumnResizeHandle column={USER_COLUMNS[4]} columns={userCols} /></Table.Th>
-                  <Table.Th className={pickerClasses.resizableHead}>사용여부<ColumnResizeHandle column={USER_COLUMNS[5]} columns={userCols} /></Table.Th>
-                  <Table.Th className={pickerClasses.resizableHead}>등록일자<ColumnResizeHandle column={USER_COLUMNS[6]} columns={userCols} /></Table.Th>
-                  <Table.Th className={pickerClasses.resizableHead}>등록자<ColumnResizeHandle column={USER_COLUMNS[7]} columns={userCols} /></Table.Th>
-                  <Table.Th className={pickerClasses.resizableHead}>수정일자<ColumnResizeHandle column={USER_COLUMNS[8]} columns={userCols} /></Table.Th>
-                  <Table.Th className={pickerClasses.resizableHead}>수정자<ColumnResizeHandle column={USER_COLUMNS[9]} columns={userCols} /></Table.Th>
+                  <Table.Th className={pickerClasses.resizableHead}>권한<ColumnResizeHandle column={USER_COLUMNS[3]} columns={userCols} /></Table.Th>
+                  <Table.Th className={pickerClasses.resizableHead}>사용여부<ColumnResizeHandle column={USER_COLUMNS[4]} columns={userCols} /></Table.Th>
+                  <Table.Th className={pickerClasses.resizableHead}>등록일자<ColumnResizeHandle column={USER_COLUMNS[5]} columns={userCols} /></Table.Th>
+                  <Table.Th className={pickerClasses.resizableHead}>등록자<ColumnResizeHandle column={USER_COLUMNS[6]} columns={userCols} /></Table.Th>
+                  <Table.Th className={pickerClasses.resizableHead}>수정일자<ColumnResizeHandle column={USER_COLUMNS[7]} columns={userCols} /></Table.Th>
+                  <Table.Th className={pickerClasses.resizableHead}>수정자<ColumnResizeHandle column={USER_COLUMNS[8]} columns={userCols} /></Table.Th>
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>
@@ -563,7 +561,6 @@ export default function User() {
                       {user.username}
                     </Table.Td>
                     <Table.Td title={user.email}>{user.email}</Table.Td>
-                    <Table.Td title={user.home_companyid ? `${user.home_companyname || ''} (${user.home_companyid})` : ''}>{user.home_companyid ? (user.home_companyname || user.home_companyid) : '-'}</Table.Td>
                     <Table.Td>
                       <Badge size="sm" variant="light" radius="sm" color={AUTHORITY_COLORS[user.authority] || 'gray'}>
                         {AUTHORITY_LABELS[user.authority] || user.authority || AUTHORITY_LABELS.USER}
