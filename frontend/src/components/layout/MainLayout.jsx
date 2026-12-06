@@ -590,7 +590,7 @@ export default function MainLayout({ children }) {
   // 알림 줄을 누르면 상담게시판에서 그 글을 연다 (게시판이 아직 안 열렸으면 열릴 때 읽어 간다)
   const openBoardPost = useCallback((item) => {
     if (item) try { sessionStorage.setItem('board:open', JSON.stringify({ id: item.id, category: item.category })); } catch { /* 열기만 못 함 */ }
-    navigate('/Board');
+    navigate('/CustomerSupport');   // 메뉴와 같은 주소 (다르면 상담게시판 탭이 하나 더 열린다)
     window.dispatchEvent(new Event('board-open'));
   }, [navigate]);
 

@@ -182,8 +182,12 @@ def test_issue_webhook_protection_and_cancel(api, fake):
     inv = invoice(result["invoiceno"])
     assert (inv["status"], inv["ntsno"], inv["invoiceurl"]) == ("ISSUED", f"NTS-{key}", "https://bolta.test/v/1")
 
-    # 테스트 키로 보낸 장은 이용료 집계(운영 live)에 들어가지 않는다
-    assert ok(api.get("/api/taxinvoice/usage", params={"ym": "2026-11"}))["total"]["count"] == 0
+    # 이용료(고객사 청구)는 모스코 · 모스코 사업장만 본다: 고객사(T01)는 탭도 없고 조회도 거절
+    assert ok(api.get("/api/taxinvoice/setup"))["usage_visible"] is False
+    assert api.get("/api/taxinvoice/usage", params={"ym": "2026-11"}).status_code == 403
+    # 모스코는 전체 고객사를 보되, 테스트 키로 보낸 장은 이용료 집계(운영 live)에 들어가지 않는다
+    mosco = {"companyid": "001", "authority": "MASTER", "menuids": frozenset(), "email": "mosco@test.local"}
+    assert all(row["companyid"] != C for row in tax_module.usage(mosco, "2026-11")["items"])
 
     # 취소발행: 접수 중에는 원 매출이 여전히 잠겨 있고, 취소가 발행완료되면 풀린다
     cancel = ok(api.post(f"/api/taxinvoice/invoices/{inv['invoiceno']}/cancel", json={"writedate": "2026-11-25"}))
@@ -267,3 +271,30 @@ def test_expense_yes_no_split(api, fake):
     assert [(i["name"], i["supplyCost"], i["tax"]) for i in sent][-1] == ("운반비", 5000, 500)
     assert sum(i["supplyCost"] for i in sent) == 305000 and len(sent) == 2
     assert invoice(items["invoiceno"])["supplyamt"] == 305000
+
+
+def test_pending_approval_blocks_issue_and_invoiced_blocks_requests(api, fake):
+    from services.control import Approval as approval_module
+
+    no = sale(api, day="2026-11-09")
+    # 단가 수정 등 승인 대기 중인 요청이 걸린 매출은 목록에 '승인 대기'로 나오고 발행을 거절한다
+    execute("""INSERT INTO approval_request01t (companyid, requestno, target, action, op, payload, status, ref_no)
+               VALUES (%s, 'AR-TX-PENDING', 'OUTBOUND', 'UPDATE', 'sales_fields', '{}'::jsonb, 'PENDING', %s)""", (C, no))
+    try:
+        row = next(r for r in ok(api.get("/api/taxinvoice/targets", params={"date_from": "2026-11-01", "date_to": "2026-11-30"}))["items"]
+                   if r["receiptno"] == no)
+        assert row["pending"] == "AR-TX-PENDING"
+        result = issue(api, [no])["results"][0]
+        assert result["status"] == "FAILED" and "승인 대기" in result["message"]
+        assert not one("SELECT 1 FROM taxinvoice01t WHERE companyid = %s AND receiptnos @> ARRAY[%s]::varchar[]", (C, no))
+    finally:
+        execute("DELETE FROM approval_request01t WHERE companyid = %s AND requestno = 'AR-TX-PENDING'", (C,))
+
+    # 요청이 처리되면 발행되고, 발행된 매출은 수정 · 삭제 · 반품 승인요청 자체를 만들지 않는다 (담당자 변경은 상관없음)
+    assert issue(api, [no])["results"][0]["status"] == "REQUESTED"
+    user = {"companyid": C, "email": T01_MASTER, "authority": "MASTER", "menuids": frozenset()}
+    for target, op, data, ref in (("OUTBOUND", "sales_fields", {}, no), ("OUTBOUND", "delete", {}, no),
+                                  ("OUTBOUND_RETURN", "save", {"item": {"orgreceiptno": no}}, None)):
+        with pytest.raises(ValueError, match="세금계산서"):
+            approval_module.intercept(user, target, "UPDATE" if op != "save" else "CREATE", op, data, "test", ref_no=ref)
+    assert approval_module.intercept(user, "OUTBOUND", "UPDATE", "manager", {"receiptno": no, "manager": ""}, "test", ref_no=no) is None

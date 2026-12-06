@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 from psycopg2.extras import Json
 
 import db as _db
+import security
 from services.taxinvoice import bolta
 from validation_messages import josa
 from services.taxinvoice.guard import ALIVE_CONDITION
@@ -59,8 +60,9 @@ def _require(user: dict) -> None:
         raise PermissionError("세금계산서 발행 권한이 없습니다.")
 
 
-def _is_master(user: dict) -> bool:
-    return user.get("companyid") == "001" and user.get("authority") == "MASTER"
+def _is_platform(user: dict) -> bool:
+    """이용료(고객사 청구)는 모스코 · 모스코 사업장만 본다 — 모스코 전용 메뉴와 같은 기준 (security.is_platform_side)."""
+    return security.is_platform_side(user)
 
 
 def _digits(value) -> str:
@@ -163,6 +165,7 @@ def get_setup(user: dict) -> dict:
         "manageremail_saved": bool(company["manageremail"]),
         "fee": FEE_PER_INVOICE,
         "month": {"count": int(month_count), "fee": int(month_fee)},
+        "usage_visible": _is_platform(user),
     }
 
 
@@ -261,7 +264,7 @@ SELECT h.receiptno, h.receptdate, h.customcode, COALESCE(c.customername, h.custo
        COALESCE(i.v, 0) + COALESCE(x.v, 0) - COALESCE(r.v, 0) AS vat,
        COALESCE(r.cnt, 0) AS returncnt,
        c.businessno, c.ceoname, c.email, c.customercode IS NOT NULL AS hascustomer,
-       t.invoiceno, t.status
+       t.invoiceno, t.status, p.requestno AS pendingno
   FROM Outbound01t h
   LEFT JOIN LATERAL (SELECT COUNT(*) AS cnt, SUM(d.supplyamt) AS s, SUM(d.vat) AS v,
                             (ARRAY_AGG(d.itemname ORDER BY d.lineno))[1] AS firstname
@@ -275,6 +278,10 @@ SELECT h.receiptno, h.receptdate, h.customcode, COALESCE(c.customername, h.custo
   LEFT JOIN LATERAL (SELECT t.invoiceno, t.status FROM taxinvoice01t t
                       WHERE t.companyid = h.companyid AND t.receiptnos @> ARRAY[h.receiptno]::varchar[] AND {ALIVE_CONDITION}
                       ORDER BY t.invoiceno LIMIT 1) t ON TRUE
+  LEFT JOIN LATERAL (SELECT a.requestno FROM approval_request01t a   -- 단가 수정 등 승인 대기 중인 요청
+                      WHERE a.companyid = h.companyid AND a.target = 'OUTBOUND' AND a.ref_no = h.receiptno
+                        AND a.status IN ('PENDING', 'PROCESSING')
+                      ORDER BY a.createdat LIMIT 1) p ON TRUE
  WHERE h.companyid = %(companyid)s
 """
 
@@ -309,6 +316,7 @@ def _target_row(row: dict) -> dict:
         "missing": _customer_missing(row),
         "invoiceno": row["invoiceno"],
         "invoicestatus": row["status"],
+        "pending": row["pendingno"],   # 승인 대기 중인 요청 번호 (있으면 발행 불가)
     }
 
 
@@ -532,6 +540,17 @@ def _prepare(user: dict, company: dict, write_date: date, purpose: str, taxtype:
         for no in receiptnos:
             cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"outbound:{companyid}:{no}",))
         receipts = _load_receipts(cursor, companyid, receiptnos)
+        # 승인 대기 중인 요청(단가 수정 · 삭제 등)이 걸린 전표는 금액이 바뀔 수 있으니 발행하지 않는다
+        cursor.execute(
+            """SELECT ref_no, requestno FROM approval_request01t
+                WHERE companyid = %s AND target = 'OUTBOUND' AND ref_no = ANY(%s) AND status IN ('PENDING', 'PROCESSING')
+                ORDER BY createdat LIMIT 1""",
+            (companyid, list(receiptnos)),
+        )
+        waiting = cursor.fetchone()
+        if waiting:
+            raise ValueError(f"매출전표 {josa(waiting[0], '은는')} 승인 대기 중인 요청({waiting[1]})이 있어 세금계산서를 발행할 수 없습니다. "
+                             "요청이 처리된 뒤 다시 발행해 주세요.")
         if any(r["customcode"] != customcode for r in receipts):
             raise ValueError("한 장에는 같은 거래처의 매출전표만 묶을 수 있습니다.")
         months = {(r["receptdate"].year, r["receptdate"].month) for r in receipts}
@@ -878,7 +897,7 @@ def handle_webhook(headers: dict, body: bytes) -> tuple[int, dict]:
 
 # ── 이용료 ─────────────────────────────────────────────────────────
 def usage(user: dict, ym: str) -> dict:
-    """월별 발행완료 장수 · 이용료. 모스코 MASTER 는 전체 고객사, 그 밖에는 자기 회사만."""
+    """월별 발행완료 장수 · 이용료 — 고객사 청구용이라 모스코 · 모스코 사업장만 보고, 전체 고객사를 보여 준다."""
     _require(user)
     try:
         year, month = (int(x) for x in str(ym or "").split("-"))
@@ -887,20 +906,20 @@ def usage(user: dict, ym: str) -> dict:
         raise ValueError("조회월을 확인해 주세요 (예: 2026-11).") from error
     nxt = date(year + (month == 12), 1 if month == 12 else month + 1, 1)
     params = {"first": first, "next": nxt}
-    where = "" if _is_master(user) else " AND t.companyid = %(companyid)s"
-    params["companyid"] = user["companyid"]
+    if not _is_platform(user):
+        raise PermissionError("이용료는 모스코에서만 볼 수 있습니다.")
     with _db.connect() as connection, connection.cursor() as cursor:
         cursor.execute(
-            f"""SELECT t.companyid, MAX(t.companyname), COUNT(*) FILTER (WHERE t.kind = 'ISSUE'), COUNT(*) FILTER (WHERE t.kind = 'CANCEL'),
+            """SELECT t.companyid, MAX(t.companyname), COUNT(*) FILTER (WHERE t.kind = 'ISSUE'), COUNT(*) FILTER (WHERE t.kind = 'CANCEL'),
                        COUNT(*), SUM(t.fee), SUM(t.cost)
                   FROM taxinvoice01t t
                  WHERE t.status = 'ISSUED' AND t.env = 'live'
                    AND t.issuedat >= (%(first)s::timestamp AT TIME ZONE 'Asia/Seoul')
-                   AND t.issuedat <  (%(next)s::timestamp AT TIME ZONE 'Asia/Seoul'){where}
+                   AND t.issuedat <  (%(next)s::timestamp AT TIME ZONE 'Asia/Seoul')
                  GROUP BY t.companyid ORDER BY t.companyid""",
             params,
         )
         rows = [{"companyid": r[0], "companyname": r[1], "issued": int(r[2]), "canceled": int(r[3]), "count": int(r[4]),
                  "fee": int(r[5] or 0), "cost": int(r[6] or 0)} for r in cursor.fetchall()]
-    return {"ym": f"{year:04d}-{month:02d}", "all": _is_master(user), "items": rows,
+    return {"ym": f"{year:04d}-{month:02d}", "items": rows,
             "total": {k: sum(r[k] for r in rows) for k in ("issued", "canceled", "count", "fee", "cost")}}

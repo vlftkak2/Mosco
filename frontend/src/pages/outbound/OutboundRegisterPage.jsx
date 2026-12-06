@@ -734,6 +734,33 @@ const CODE_PICKER_COLUMNS = [
   { key: 'code', label: '코드', width: 140 },
   { key: 'name', label: '코드명', width: 260 },
 ];
+// 매출 목록 한 줄. 선택(강조)이 바뀌면 바뀐 두 줄만 다시 그린다
+const ReceiptListRow = memo(function ReceiptListRow({ receipt, active, onOpen }) {
+  return (
+    <Table.Tr
+      className={`${classes.receiptFinderRow} ${active ? classes.receiptFinderRowActive : ''}`}
+      onClick={() => onOpen(receipt.receiptno)}>
+      <Table.Td>{String(receipt.receptdate || '').slice(0, 10)}</Table.Td>
+      <Table.Td>{receipt.customname || ''}</Table.Td>
+      <Table.Td title={receipt.manager || ''}>{receipt.manager || ''}</Table.Td>
+      <Table.Td title={receipt.destination || ''}>{receipt.destination || ''}</Table.Td>
+      <Table.Td ta="right">{Number(receipt.total_qty || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}</Table.Td>
+      <Table.Td ta="right">{Number(receipt.total_weight || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}</Table.Td>
+      <Table.Td ta="right">{formatAmount(String(receipt.supply_amount ?? 0))}</Table.Td>
+      <Table.Td ta="right">{formatAmount(String(receipt.vat_amount ?? 0))}</Table.Td>
+      <Table.Td ta="right" className={classes.receiptFinderAmount}>{formatAmount(String(receipt.total_amount ?? 0))}</Table.Td>
+      <Table.Td>{receipt.warehousecodename || ''}</Table.Td>
+      <Table.Td ta="right">{formatAmount(String(receipt.other_cost_amount ?? 0))}</Table.Td>
+      <Table.Td>{receipt.qtyunit || ''}</Table.Td>
+      <Table.Td>{receipt.unit || ''}</Table.Td>
+      <Table.Td>{receipt.receiptno}</Table.Td>
+      <Table.Td>{registeredAtText(receipt.created_at)}</Table.Td>
+      <Table.Td title={receipt.created_by || ''}>{receipt.created_by || ''}</Table.Td>
+      <Table.Td title={receipt.description || ''}>{receipt.description || ''}</Table.Td>
+    </Table.Tr>
+  );
+});
+
 const CustomerPickerModal = memo(function CustomerPickerModal({ opened, onClose, onSelect }) {
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
@@ -1391,6 +1418,14 @@ export default function OutboundRegisterPage() {
   const [selectedIds, setSelectedIds] = useState([]);
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
+  // 로딩 표시는 응답이 늦을 때(250ms 넘게)만 띄운다. 그 전에는 지금 표를 그대로 두고 응답이 오면 내용만 바꾼다
+  // (바로 로딩으로 바꾸면 상세 표 전체를 지웠다 다시 만들어 클릭할 때마다 깜빡이고 느리게 느껴진다)
+  const [detailSpinner, setDetailSpinner] = useState(false);
+  useEffect(() => {
+    if (!detailLoading) { setDetailSpinner(false); return undefined; }
+    const timer = setTimeout(() => setDetailSpinner(true), 250);
+    return () => clearTimeout(timer);
+  }, [detailLoading]);
   // Receipt being fetched after a list click: highlighted immediately so the click gets
   // instant feedback; only the latest click's response is applied (see openReceipt).
   const [openingReceiptno, setOpeningReceiptno] = useState('');
@@ -3169,27 +3204,8 @@ export default function OutboundRegisterPage() {
       <colgroup>{RECEIPT_COLUMNS.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: `${receiptColumnWidths[column.key] ?? receiptAutoWidths[column.key] ?? column.width}px` }} />)}</colgroup>
       <Table.Thead><Table.Tr>{RECEIPT_COLUMNS.map(renderReceiptHeader)}</Table.Tr></Table.Thead>
       <Table.Tbody>
-        {receipts.map((receipt) => <Table.Tr key={receipt.receiptno}
-          className={`${classes.receiptFinderRow} ${highlightedReceiptno === receipt.receiptno ? classes.receiptFinderRowActive : ''}`}
-          onClick={() => handleOpenReceipt(receipt.receiptno)}>
-          <Table.Td>{String(receipt.receptdate || '').slice(0, 10)}</Table.Td>
-          <Table.Td>{receipt.customname || ''}</Table.Td>
-          <Table.Td title={receipt.manager || ''}>{receipt.manager || ''}</Table.Td>
-          <Table.Td title={receipt.destination || ''}>{receipt.destination || ''}</Table.Td>
-          <Table.Td ta="right">{Number(receipt.total_qty || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}</Table.Td>
-          <Table.Td ta="right">{Number(receipt.total_weight || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}</Table.Td>
-          <Table.Td ta="right">{formatAmount(String(receipt.supply_amount ?? 0))}</Table.Td>
-          <Table.Td ta="right">{formatAmount(String(receipt.vat_amount ?? 0))}</Table.Td>
-          <Table.Td ta="right" className={classes.receiptFinderAmount}>{formatAmount(String(receipt.total_amount ?? 0))}</Table.Td>
-          <Table.Td>{receipt.warehousecodename || ''}</Table.Td>
-          <Table.Td ta="right">{formatAmount(String(receipt.other_cost_amount ?? 0))}</Table.Td>
-          <Table.Td>{receipt.qtyunit || ''}</Table.Td>
-          <Table.Td>{receipt.unit || ''}</Table.Td>
-          <Table.Td>{receipt.receiptno}</Table.Td>
-          <Table.Td>{registeredAtText(receipt.created_at)}</Table.Td>
-          <Table.Td title={receipt.created_by || ''}>{receipt.created_by || ''}</Table.Td>
-          <Table.Td title={receipt.description || ''}>{receipt.description || ''}</Table.Td>
-        </Table.Tr>)}
+        {receipts.map((receipt) => <ReceiptListRow key={receipt.receiptno} receipt={receipt}
+          active={highlightedReceiptno === receipt.receiptno} onOpen={handleOpenReceipt} />)}
       </Table.Tbody>
     </Table>
   ), [receiptTableWidth, receiptColumnWidths, receiptAutoWidths, renderReceiptHeader, receipts, highlightedReceiptno, handleOpenReceipt]);
@@ -3458,10 +3474,10 @@ export default function OutboundRegisterPage() {
               onClick={() => setDetailTab('expenses')}>기타비용 {expenses.length.toLocaleString()}건</button>
           </Box>
           {detailTab === 'details' && <>
-          <Box ref={detailScrollerRef} className={`${codeClasses.tableWrap} ${classes.returnLook} ${(rows.length <= 100 || (selectedReceiptno && rows.length <= 200)) ? classes.savedDetailScroller : ''} ${!detailLoading && !rows.length ? inboundClasses.emptyDetailWrap : ''}`} style={{ '--code-table-min-width': `${Math.max(1120, tableWidth)}px` }} onKeyDown={handleTableKeyDown}
+          <Box ref={detailScrollerRef} className={`${codeClasses.tableWrap} ${classes.returnLook} ${(rows.length <= 100 || (selectedReceiptno && rows.length <= 200)) ? classes.savedDetailScroller : ''} ${!detailSpinner && !rows.length ? inboundClasses.emptyDetailWrap : ''}`} style={{ '--code-table-min-width': `${Math.max(1120, tableWidth)}px` }} onKeyDown={handleTableKeyDown}
             onKeyDownCapture={handleTableKeyDownCapture} onMouseDownCapture={handleTableMouseDownCapture}
             onCopyCapture={handleTableCopyCapture} onCutCapture={handleTableCutCapture} onPasteCapture={handleTablePasteCapture}>
-            {detailLoading ? <Box className={classes.receiptLoading}><Loader size="sm" color="red" /></Box> : rows.length ? (
+            {detailSpinner ? <Box className={classes.receiptLoading}><Loader size="sm" color="red" /></Box> : rows.length ? (
               (rows.length <= 100 || (selectedReceiptno && rows.length <= 200)) ? <Box className={inboundClasses.detailFillWrap}>
                 <Table className={`${sharedClasses.table} ${codeClasses.codeTable}`} highlightOnHover withTableBorder withColumnBorders verticalSpacing="xs" horizontalSpacing={0}
                   style={{ width: '100%', minWidth: 'var(--code-table-min-width)', tableLayout: 'fixed' }}>
@@ -3476,7 +3492,7 @@ export default function OutboundRegisterPage() {
                 <Table.Thead><Table.Tr>{headerColumns.map(renderHeader)}</Table.Tr></Table.Thead>
               </Table>
             )}
-            {!detailLoading && !rows.length && (
+            {!detailSpinner && !rows.length && (
               <Box className={inboundClasses.emptyDetailMessage}>
                 {selectedReceiptno ? '매출 상세가 없습니다.' : '매출일자·매출처·창고를 입력한 뒤 [현재고 조회]로 매출할 재고를 선택해 주세요.'}
               </Box>

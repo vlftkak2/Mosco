@@ -42,8 +42,8 @@ const errorText = (error) => apiErrorMessage(error, '요청을 처리하지 못�
 // 다른 메뉴와 같은 알림 형식: 굵은 제목 + 설명
 const toast = (title, message, color = 'teal') => notifications.show({ title, message, color });
 const fullDate = (value) => (value ? new Date(value).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '-');
-// 등록일: 연도 + 날짜 (2026-12-05)
-const ymd = (value) => (value ? cachedDateFormat('sv-SE', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(value)) : '-');
+// 등록일 · 최근 답글: 연도 + 날짜 + 시각 (2026-12-05 14:30)
+const ymdhm = (value) => (value ? cachedDateFormat('sv-SE', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(value)) : '-');
 const shortDate = (value) => (value ? cachedDateFormat('ko-KR', { timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit' }).format(new Date(value)).replace(/\s/g, '').replace(/\.$/, '') : '-');
 const ago = (value) => {
   if (!value) return '';
@@ -69,8 +69,8 @@ function ListCell({ column, item }) {
     </td>;
     case 'company': return <td className={classes.muted} title={item.companyname}>{item.companyname}</td>;
     case 'author': return <td className={classes.muted} title={item.created_by}>{item.created_name || item.created_by}</td>;
-    case 'date': return <td className={classes.muted}>{ymd(item.created_at)}</td>;
-    default: return <td className={classes.muted}>{item.last_reply_at ? ago(item.last_reply_at) : '-'}</td>;
+    case 'date': return <td className={classes.muted}>{ymdhm(item.created_at)}</td>;
+    default: return <td className={classes.muted}>{ymdhm(item.last_reply_at)}</td>;
   }
 }
 
@@ -85,8 +85,8 @@ const COL = {
   title: { key: 'title', label: '제목', width: 300, minWidth: 120 },
   company: { key: 'company', label: '회사', width: 130 },
   author: { key: 'author', label: '작성자', width: 96 },
-  date: { key: 'date', label: '등록일', width: 96 },
-  reply: { key: 'reply', label: '최근 답글', width: 84 },
+  date: { key: 'date', label: '등록일', width: 128, minWidth: 116 },
+  reply: { key: 'reply', label: '최근 답글', width: 128, minWidth: 116 },
 };
 // 공지사항은 그대로, 재고문의 · 시스템문의는 어느 회사 문의인지 먼저 보이게 회사를 맨 왼쪽에
 const NOTICE_COLUMNS = [COL.status, COL.title, COL.company, COL.author, COL.date, COL.reply];

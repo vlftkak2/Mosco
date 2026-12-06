@@ -4,7 +4,7 @@
 //   왼쪽: [발행할 매출 | 발행 내역 | 이용료] 목록
 //   오른쪽: 발행할 매출 = 고른 매출로 만들 세금계산서(거래처마다 1장) · 공급자 · 발행 설정 → [발행]
 //           발행 내역   = 고른 세금계산서 상세(상태 · 국세청 승인번호 · 품목) → [보기] [상태 확인] [취소발행]
-//   이용료는 목록만 넓게 (모스코 MASTER 는 전체 고객사)
+//   이용료는 목록만 넓게 — 고객사 청구용이라 모스코 · 모스코 사업장에만 보인다 (setup.usage_visible)
 // 서버: backend/services/taxinvoice/TaxInvoice.py
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
@@ -61,7 +61,7 @@ const USAGE_COLUMNS = [
   { key: 'companyid', label: '회사코드', width: 100, align: 'center' }, { key: 'companyname', label: '회사', width: 240 },
   { key: 'issued', label: '정발행', width: 110, align: 'right' }, { key: 'canceled', label: '취소발행', width: 110, align: 'right' },
   { key: 'count', label: '합계(장)', width: 110, align: 'right' }, { key: 'fee', label: '이용료(원)', width: 140, align: 'right' },
-  { key: 'cost', label: '볼타 원가(원)', width: 140, align: 'right', masterOnly: true },
+  { key: 'cost', label: '볼타 원가(원)', width: 140, align: 'right' },
 ];
 const ALIGN = { center: pc.center, right: pc.num };
 
@@ -92,11 +92,12 @@ export default function TaxInvoice() {
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelDate, setCancelDate] = useState(today);
   const seq = useRef(0);
+  const usageSeq = useRef(0);
   const certTimer = useRef(null);
 
   const targetCols = useResizableColumns(TARGET_COLUMNS);
   const invoiceCols = useResizableColumns(INVOICE_COLUMNS);
-  const usageColumns = useMemo(() => USAGE_COLUMNS.filter((c) => !c.masterOnly || usage?.all), [usage?.all]);
+  const usageColumns = USAGE_COLUMNS;
   const usageCols = useResizableColumns(usageColumns);
 
   const fail = (title, error, fallback) => notifications.show({ title, message: apiErrorMessage(error, fallback), color: 'red' });
@@ -115,24 +116,41 @@ export default function TaxInvoice() {
     setLoading(true);
     const params = { date_from: `${month}-01`, date_to: lastDay(month) };
     try {
-      const [t, i, u] = await Promise.all([
+      const [t, i] = await Promise.all([
         axios.get('/api/taxinvoice/targets', { ...authConfig(), params }),
         axios.get('/api/taxinvoice/invoices', { ...authConfig(), params }),
-        axios.get('/api/taxinvoice/usage', { ...authConfig(), params: { ym: month } }),
       ]);
       if (my !== seq.current) return;
       setTargets(t.data.items || []);
       setInvoices(i.data.items || []);
-      setUsage(u.data);
       setPicked((cur) => new Set([...cur].filter((no) => (t.data.items || []).some((r) => r.receiptno === no && !r.invoiceno))));
     } catch (error) {
       if (my === seq.current) fail('조회 실패', error, '목록을 불러오지 못했습니다.');
     } finally { if (my === seq.current) setLoading(false); }
   }, []);
 
+  // 이용료(고객사 청구)는 모스코 · 모스코 사업장에만 보인다 — 고객사 화면에서는 부르지도 않는다
+  const usageVisible = !!setup?.usage_visible;
+  const loadUsage = useCallback(async (month) => {
+    const my = ++usageSeq.current;
+    try {
+      const { data } = await axios.get('/api/taxinvoice/usage', { ...authConfig(), params: { ym: month } });
+      if (my === usageSeq.current) setUsage(data);
+    } catch (error) {
+      if (my === usageSeq.current) fail('이용료 조회 실패', error, '이용료를 불러오지 못했습니다.');
+    }
+  }, []);
+
   useEffect(() => { void loadSetup(); void loadMonth(ym); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (usageVisible) void loadUsage(ym);
+    else { setUsage(null); setTab((cur) => (cur === 'usage' ? 'targets' : cur)); }
+  }, [usageVisible, ym, loadUsage]);
   useEffect(() => () => clearInterval(certTimer.current), []);
-  const reload = useCallback(() => { void loadSetup(); void loadMonth(ym); }, [loadMonth, loadSetup, ym]);
+  const reload = useCallback(() => {
+    void loadSetup(); void loadMonth(ym);
+    if (usageVisible) void loadUsage(ym);
+  }, [loadMonth, loadSetup, loadUsage, usageVisible, ym]);
   usePageReactivated(reload);
   useErpPageRibbon({ onSearch: reload });
 
@@ -192,6 +210,7 @@ export default function TaxInvoice() {
   const emailOf = (row) => (emails[row.customcode] ?? row.email ?? '').trim();
   const blocker = (row) => {
     if (row.invoiceno) return '';
+    if (row.pending) return '승인 대기 중';
     const lack = row.missing.filter((m) => m !== '이메일').map((m) => SHORT[m] || m);
     if (lack.length) return `${lack.join(' · ')} 없음`;
     if (row.supplyamt <= 0) return '금액 없음';
@@ -348,7 +367,7 @@ export default function TaxInvoice() {
         <div><dt>공급가액 (발행완료)</dt><dd>{won(issuedSum.supply)}<small>원</small></dd></div>
         <div className={pc.kpiNet}><dt>세액 (발행완료)</dt><dd>{won(issuedSum.vat)}<small>원</small></dd></div>
         <div className={issuer?.cert_ok ? '' : ti.kpiWarn}><dt>공동인증서</dt>
-          <dd>{!setup ? '-' : issuer?.cert_ok ? <>등록됨<small className={ti.kpiSmall}>만료 {issuer.certexpires?.slice(0, 10)} · D-{issuer.days_left}</small></>
+          <dd>{!setup ? '-' : issuer?.cert_ok ? <>등록됨<small className={ti.kpiSmall}>{issuer.days_left > 3650 ? '테스트 인증서 (만료 없음)' : `만료 ${issuer.certexpires?.slice(0, 10)} · D-${issuer.days_left}`}</small></>
             : issuer?.certexpires ? '만료됨' : '미등록'}</dd></div>
       </dl>
     </section>
@@ -358,7 +377,7 @@ export default function TaxInvoice() {
       <section className={pc.listCard}>
         <div className={pc.listHead}>
           <div className={`${pc.tabs} ${ti.tabs}`} role="tablist">
-            {TABS.map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={tab === key} className={tab === key ? pc.tabOn : ''} onClick={() => setTab(key)}>
+            {TABS.filter(([key]) => key !== 'usage' || usageVisible).map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={tab === key} className={tab === key ? pc.tabOn : ''} onClick={() => setTab(key)}>
               {label}{tabCount[key] !== undefined && <> <span>{tabCount[key]}</span></>}
             </button>)}
           </div>
@@ -391,7 +410,8 @@ export default function TaxInvoice() {
                       : !emailOf(row) ? <span className={ti.waiting}>이메일 입력 필요</span> : <span className={pc.stateDone}>발행 가능</span>,
                 };
                 const titles = { customer: row.customname, item: row.itemtext, email: emailOf(row),
-                  state: why ? `거래처관리에서 ${withJosa(row.missing.join(' · '), '을/를')} 입력해 주세요` : row.invoiceno || '' };
+                  state: row.pending && !row.invoiceno ? `승인 대기 중인 요청(${row.pending})이 처리된 뒤 발행할 수 있습니다`
+                    : why ? `거래처관리에서 ${withJosa(row.missing.join(' · '), '을/를')} 입력해 주세요` : row.invoiceno || '' };
                 return <tr key={row.receiptno} className={`${on ? pc.selected : ''} ${row.invoiceno ? ti.done : ''}`} onClick={() => { if (!row.invoiceno && !why) toggle(row); }}>
                   {TARGET_COLUMNS.map((c, i) => bodyCell(TARGET_COLUMNS, targetCols, i, content[c.key], {
                     title: titles[c.key], className: c.key === 'box' ? ti.boxCell : '', onClick: c.key === 'box' ? (e) => e.stopPropagation() : undefined,

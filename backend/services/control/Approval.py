@@ -42,6 +42,7 @@ import idempotency
 from services.closing import MonthClose as month_close_module
 from services.control import reservation as reservation_module
 from services.masterdata import PriceUnit as price_unit_module
+from services.taxinvoice import guard as tax_invoice_guard
 from validation_messages import josa
 
 KST = ZoneInfo("Asia/Seoul")
@@ -1074,6 +1075,13 @@ def intercept(user: dict, target: str, action: str, op: str, data: dict, summary
             # 같은 전표 · 거래처에 대한 요청 만들기를 한 줄로 세운다 (동시에 두 요청이 생기지 않게)
             cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"approval-ref:{companyid}:{target}:{ref_no}",))
             ensure_no_pending(cursor, companyid, target, ref_no)
+        # 세금계산서가 발행된 매출은 수정 · 삭제 · 반품 요청도 만들지 않는다 (승인돼도 실행할 수 없으므로).
+        #   전표 잠금은 잡지 않는다 — 요청을 만드는 중에 다른 연결이 같은 잠금을 기다리다 시간 초과가 난다.
+        #   그 사이 발행이 끼어들어도 승인 실행 때 매출 · 반품 서비스가 다시 막고, 발행 쪽은 대기 요청이 있으면 발행하지 않는다.
+        invoiced_no = ref_no if target == "OUTBOUND" and op != "manager" else (   # 담당자만 바꾸는 것은 계산서와 무관
+            str(((data or {}).get("item") or {}).get("orgreceiptno") or "").strip() if target == "OUTBOUND_RETURN" and op == "save" else "")
+        if invoiced_no:
+            tax_invoice_guard.ensure_not_invoiced(cursor, companyid, invoiced_no, "반품 등록" if target == "OUTBOUND_RETURN" else "수정 · 삭제")
         if target == "CUSTOMER" and action == "CREATE":
             _ensure_customer_codes_free(cursor, companyid, data)
         on, min_amount = _policy(cursor, companyid, target, action)
