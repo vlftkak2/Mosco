@@ -4,6 +4,9 @@ FROM python:3.11-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
+# 컨테이너 시간대: 한국 시간 (오늘 날짜 · 엑셀 파일 이름 · 로그 시각). python:3.11-slim 에 시간대 자료(tzdata)가 들어 있다 (12/06 확인)
+ENV TZ=Asia/Seoul
+
 # DB는 psycopg2-binary(PostgreSQL)만 사용하므로 MS SQL ODBC 드라이버(msodbcsql17/unixodbc)는 설치하지 않는다.
 
 # root 가 아닌 전용 계정으로 실행 (임시 파일은 /tmp 만 사용)

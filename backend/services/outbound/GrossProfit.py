@@ -233,8 +233,8 @@ amounts AS (
            c.cost_fee AS process_amt,
            CASE WHEN c.origin_kind = 'PROCESS' THEN c.cost_total - c.cost_exp - c.cost_fee ELSE 0 END AS material_amt,
            c.cost_exp AS purchase_cost,
-           ROUND(c.doc_cost_minus * c.frac_cum) - ROUND(c.doc_cost_minus * c.frac_prev) AS sales_minus,
-           ROUND(c.doc_cost_plus * c.frac_cum) - ROUND(c.doc_cost_plus * c.frac_prev) AS sales_plus
+           ROUND(c.doc_cost_minus * c.frac_cum, 2) - ROUND(c.doc_cost_minus * c.frac_prev, 2) AS sales_minus,
+           ROUND(c.doc_cost_plus * c.frac_cum, 2) - ROUND(c.doc_cost_plus * c.frac_prev, 2) AS sales_plus
     FROM calc c
 ),
 result AS (
@@ -331,8 +331,8 @@ amounts AS (
            c.cost_fee AS process_amt,
            CASE WHEN c.origin_kind = 'PROCESS' THEN c.cost_total - c.cost_exp - c.cost_fee ELSE 0 END AS material_amt,
            c.cost_exp AS purchase_cost,
-           ROUND(c.doc_cost_minus * c.frac_cum) - ROUND(c.doc_cost_minus * c.frac_prev) AS sales_minus,
-           ROUND(c.doc_cost_plus * c.frac_cum) - ROUND(c.doc_cost_plus * c.frac_prev) AS sales_plus
+           ROUND(c.doc_cost_minus * c.frac_cum, 2) - ROUND(c.doc_cost_minus * c.frac_prev, 2) AS sales_minus,
+           ROUND(c.doc_cost_plus * c.frac_cum, 2) - ROUND(c.doc_cost_plus * c.frac_prev, 2) AS sales_plus
     FROM calc c
 ),
 result AS (

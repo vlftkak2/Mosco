@@ -60,6 +60,9 @@ def use_report_memory(cursor) -> None:
 
 # 트랜잭션을 연 채 멈춘 연결(코드 오류 · 끊긴 요청)이 잠금을 계속 쥐지 않도록 서버가 끊는다. 0 이면 끔.
 IDLE_IN_TRANSACTION_TIMEOUT_MS = _int_env("DB_IDLE_IN_TRANSACTION_TIMEOUT_MS", 600000, 0)
+# DB 세션 시간대: 등록 · 수정일시(CURRENT_TIMESTAMP · now()), 시간대 없는 칸(거래처 · 계정), 서버 엑셀의 일시를
+# DB 서버 설정(AWS 기본 UTC 등)과 상관없이 한국 시간으로 맞춘다 (12/06). timestamptz 칸의 실제 시각은 바뀌지 않는다.
+DB_TIMEZONE = "Asia/Seoul"
 
 # Idle connections are kept (up to POOL_MAX) and reused. psycopg2's own pool closes
 # every idle connection above `minconn`, which forces a fresh ~100-200 ms connect under
@@ -214,7 +217,8 @@ def _new_connection():
         password=DB_CONFIG["password"],
         connect_timeout=5,
         options=(f"-c statement_timeout={STATEMENT_TIMEOUT_MS} -c lock_timeout={LOCK_TIMEOUT_MS}"
-                 f" -c idle_in_transaction_session_timeout={IDLE_IN_TRANSACTION_TIMEOUT_MS}"),
+                 f" -c idle_in_transaction_session_timeout={IDLE_IN_TRANSACTION_TIMEOUT_MS}"
+                 f" -c TimeZone={DB_TIMEZONE}"),
     )
 
 

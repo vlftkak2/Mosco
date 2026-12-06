@@ -123,6 +123,7 @@ def connect(args):
         password=password,
         connect_timeout=10,
         application_name="mosco-migrate",
+        options="-c TimeZone=Asia/Seoul",   # 앱(db.py)과 같은 한국 시간 (마이그레이션의 now() · 날짜 계산)
     )
 
 
