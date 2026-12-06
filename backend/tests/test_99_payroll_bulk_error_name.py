@@ -12,5 +12,5 @@ def test_bulk_error_shows_employee_name_not_email(api):
     })
     assert response.status_code in (400, 409, 422), response.text
     detail = str(response.json().get("detail"))
-    assert "급여:" in detail and "0 이상" in detail, detail
+    assert "급여를 저장하지 못했습니다" in detail and "0 이상" in detail, detail
     assert T01_USER not in detail, detail

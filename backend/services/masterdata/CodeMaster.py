@@ -487,6 +487,25 @@ def save_bulk_items(companyid: str, companyname: str, items: list[dict], actor: 
                     (f"{companyid}:{groupcode}",),
                 )
 
+            # 같은 그룹에 같은 코드명: 파일 안 · 이미 등록된 것과 겹치면 막는다 (코드를 비운 파일을 다시 올려 두 번 등록되는 것 방지)
+            name_key = lambda value: " ".join(str(value or "").split()).lower()   # noqa: E731
+            names_in_file: set[tuple[str, str]] = set()
+            for item in items:
+                key = (item["groupcode"], name_key(item["codename"]))
+                if key in names_in_file:
+                    raise CodeMasterConflictError(f"코드명 '{item['codename']}'{josa(item['codename'], '이가')[len(item['codename']):]} 파일 안에서 겹칩니다. 한 줄만 남기고 다시 올려 주세요.")
+                names_in_file.add(key)
+            for groupcode in groupcodes:
+                cursor.execute(
+                    "SELECT code, code_name FROM CodeMaster01t WHERE companyid = %s AND groupcode = %s",
+                    (companyid, groupcode),
+                )
+                existing_names = {name_key(name): code for code, name in cursor.fetchall()}
+                taken = [f"{item['codename']} ({existing_names[name_key(item['codename'])]})" for item in items
+                         if item["groupcode"] == groupcode and name_key(item["codename"]) in existing_names]
+                if taken:
+                    raise CodeMasterConflictError(f"이미 등록된 코드명과 겹칩니다: {', '.join(taken[:10])}{' 외' if len(taken) > 10 else ''}. 해당 행을 지우고 다시 올려 주세요.")
+
             requested_by_group = {
                 groupcode: {item["code"] for item in items if item["groupcode"] == groupcode and item["code"]}
                 for groupcode in groupcodes

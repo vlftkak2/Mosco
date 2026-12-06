@@ -1,5 +1,6 @@
 // 나의 휴가 (메뉴: 인사 › 나의 휴가, 보이는 권한은 전자결재와 같음)
-// 결재가 끝난(승인) 휴가만 보여 준다. 왼쪽: 연도 목록(연도별 잔여 · 막대) / 오른쪽: 선택한 해의 요약 + 휴가 내역.
+// 왼쪽: 연도 목록(연도별 잔여 · 막대) / 오른쪽: 선택한 해의 요약 + 승인된 휴가 내역.
+// 잔여 = 발생 − 사용 − 결재중 (휴가신청서 · 휴가설정 · 휴가현황과 같은 계산). 내역은 승인된 휴가만.
 // 화면 높이는 고정, 목록만 안에서 스크롤.
 // 서버: backend/services/eapproval/EApproval.py (my_leave)
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
@@ -15,6 +16,7 @@ import classes from '../../styles/pages/InboundRegister.module.css';
 import own from '../../styles/pages/ControlManagement.module.css';
 import ea from '../../styles/pages/EApproval.module.css';
 import { apiErrorMessage } from '../../utils/apiError';
+import { HomeSiteNote } from '../../components/common/HomeSiteNote';
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } });
 const errorText = (error, fallback = '조회하지 못했습니다.') => apiErrorMessage(error, fallback);
@@ -22,11 +24,14 @@ const num = (value) => Number(value || 0).toLocaleString('ko-KR', { maximumFract
 const alignOf = (column) => (column.align === 'right' ? own.num : column.align === 'center' ? own.center : '');
 const pct = (value, total) => (total > 0 ? Math.max(0, Math.min(100, (value / total) * 100)) : 0);
 
-// 막대: 발생 대비 사용 (넘으면 빨강)
+// 막대: 발생 대비 사용(진회색) + 결재중(주황). 발생을 넘으면 빨강
 function UsageBar({ row, thin = false }) {
-  const over = row.used > row.granted;
+  const pending = row.pending || 0;
+  const over = row.used + pending > row.granted;
+  const whole = Math.max(row.granted, row.used + pending);
   return <div className={`${ea.lsBar} ${thin ? ea.lsBarThin : ''}`} aria-hidden="true">
-    <span className={over ? ea.lsSegOver : ea.lsSegUsed} style={{ width: `${pct(row.used, Math.max(row.granted, row.used))}%` }} />
+    <span className={over ? ea.lsSegOver : ea.lsSegUsed} style={{ width: `${pct(row.used, whole)}%` }} />
+    {pending > 0 && <span className={over ? ea.lsSegOver : ea.lsSegPending} style={{ width: `${pct(pending, whole)}%` }} />}
   </div>;
 }
 
@@ -90,6 +95,7 @@ export default function LeaveStatus() {
   const stats = cur ? [
     { key: 'granted', label: '발생', value: cur.granted, note: cur.registered ? `${cur.year}년에 생긴 연차` : '미등록' },
     { key: 'used', label: '사용', value: cur.used, dot: ea.lsDotUsed, note: `승인된 휴가 ${data.items.filter((i) => i.deduct).length}건` },
+    { key: 'pending', label: '결재중', value: cur.pending, dot: ea.lsDotPending, note: cur.pending > 0 ? '승인되면 사용에 반영' : '' },
     { key: 'rate', label: '사용률', value: cur.granted > 0 ? Math.round((cur.used / cur.granted) * 100) : 0, unit: '%' },
   ] : [];
 
@@ -99,6 +105,7 @@ export default function LeaveStatus() {
         <Text component="span" className={classes.breadcrumbParent}>인사</Text>
         <Text component="span" className={classes.breadcrumbChevron}>›</Text>
         <Text component="span" className={classes.breadcrumbCurrent}>나의 휴가</Text>
+        <HomeSiteNote home={data?.home} kind="leave" />
       </Group>
     </Box>
     <div className={own.body}>
@@ -115,7 +122,7 @@ export default function LeaveStatus() {
                 <span className={`${ea.lsYearRemain} ${row.remain < 0 ? ea.lsOverText : ''}`}>{row.registered ? `잔여 ${num(row.remain)}일` : '미등록'}</span>
               </span>
               <UsageBar row={row} thin />
-              <span className={ea.lsYearSub}>발생 {row.registered ? `${num(row.granted)}일` : '-'} · 사용 {num(row.used)}일</span>
+              <span className={ea.lsYearSub}>발생 {row.registered ? `${num(row.granted)}일` : '-'} · 사용 {num(row.used)}일{row.pending > 0 ? ` · 결재중 ${num(row.pending)}일` : ''}</span>
             </button>)}
           </div>
         </Paper>
@@ -126,7 +133,7 @@ export default function LeaveStatus() {
             <div className={ea.lsHero}>
               <span className={ea.lsHeroLabel}>{cur.year}년 잔여 연차{loading && <Loader size={11} color="red" className={ea.lsLoading} />}</span>
               <span className={`${ea.lsHeroValue} ${cur.remain < 0 ? ea.lsOverText : ''}`}>{num(cur.remain)}<small>일</small></span>
-              <span className={ea.lsHeroSub}>{cur.registered ? <>발생 <b>{num(cur.granted)}일</b> − 사용 <b>{num(cur.used)}일</b></> : <span className={ea.lsWarnText}>발생 일수가 아직 등록되지 않았습니다</span>}</span>
+              <span className={ea.lsHeroSub}>{cur.registered ? <>발생 <b>{num(cur.granted)}일</b> − 사용 <b>{num(cur.used)}일</b>{cur.pending > 0 && <> − 결재중 <b>{num(cur.pending)}일</b></>}</> : <span className={ea.lsWarnText}>발생 일수가 아직 등록되지 않았습니다</span>}</span>
             </div>
             <div className={ea.lsSummaryRight}>
               <UsageBar row={cur} />

@@ -12,9 +12,6 @@
 .tabOn::after { background: #e2454d; }
 .tab:focus-visible { outline: 2px solid #f0a3a7; outline-offset: -4px; }
 .tabLock { color: var(--dk-tx-b0b9c5, #b0b9c5); }
-.tabCount { min-width: 20px; padding: 1px 6px; border-radius: 999px; background: var(--dk-bg-eef1f5, #eef1f5); color: var(--dk-tx-6b788b, #6b788b); font-size: 11px; font-style: normal; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; }
-.tabOn .tabCount { background: var(--dk-bg-fde9ea, #fde9ea); color: var(--dk-tx-d23d45, #d23d45); }
-.tabPending { min-width: 20px; padding: 1px 6px; border-radius: 999px; background: #e2454d; color: #fff; font-size: 11px; font-weight: 800; text-align: center; font-variant-numeric: tabular-nums; }
 
 /* 도구줄 */
 .toolbar { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 12px; border-bottom: 1px solid var(--dk-ln-eef1f5, #eef1f5); background: var(--dk-bg-fbfcfd, #fbfcfd); }
@@ -60,7 +57,11 @@
 .empty svg { display: block; margin: 0 auto 8px; color: var(--dk-tx-c3cad4, #c3cad4); }
 .empty b { display: block; color: var(--dk-tx-33425a, #33425a); font-size: 13.5px; }
 .empty span { display: block; margin-top: 4px; color: var(--dk-tx-8b95a3, #8b95a3); font-size: 12px; }
-.listFooter { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 8px 12px; border-top: 1px solid var(--dk-ln-eef1f5, #eef1f5); color: var(--dk-tx-8b95a3, #8b95a3); font-size: 12px; }
+.listFooter { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 8px 12px; border-top: 1px solid var(--dk-ln-eef1f5, #eef1f5); color: var(--dk-tx-8b95a3, #8b95a3); font-size: 12px; }
+.footerLeft { display: inline-flex; flex: 1 1 auto; min-width: 0; align-items: center; gap: 10px; }
+.footerLeft > :first-child { flex: none; }
+.footerLeft > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.listFooter > :last-child { flex: none; }
 .listFooter b { color: var(--dk-tx-33425a, #33425a); }
 
 /* 상태 */

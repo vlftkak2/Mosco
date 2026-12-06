@@ -255,7 +255,7 @@ function ThemeSwitch({ collapsed }) {
 // 메뉴 검색어(query)는 위 헤더의 검색칸에서 받는다 (검색하면 전체메뉴로 돌아간다).
 // 접힌 네비: 아이콘 + 짧은 이름. 마우스를 올리면 하위 메뉴가 뜨고, 대메뉴를 누르면 펼치면서 그 메뉴를 연다.
 export function SidebarNav({
-  items, pathname, collapsed = false, onExpand, favoriteIds = [], onToggleFavorite, onReorderFavorites, query = '',
+  items, pathname, collapsed = false, onExpand, favoriteIds = [], onToggleFavorite, onReorderFavorites, query = '', loaded = true,
 }) {
   const navigate = useNavigate();
   const [view, setView] = useState('all');
@@ -360,7 +360,8 @@ export function SidebarNav({
               <MenuGroup key={group.label} group={group} open={isOpen(group.label)} onToggle={() => toggleGroup(group.label)}
                 pathname={pathname} navigate={navigate} favorites={favorites} onToggleFavorite={onToggleFavorite} />
             ))}
-            {!tree.length && <div className={classes.empty}>{q ? '검색 결과가 없습니다.' : '열 수 있는 메뉴가 없습니다.'}</div>}
+            {/* 메뉴 권한을 아직 불러오는 중이면 '없습니다'를 띄우지 않는다 (로그인 직후 잠깐 보였다 사라지는 안내) */}
+            {!tree.length && (loaded || q) && <div className={classes.empty}>{q ? '검색 결과가 없습니다.' : '열 수 있는 메뉴가 없습니다.'}</div>}
           </>)}
         </nav>
       </>)}

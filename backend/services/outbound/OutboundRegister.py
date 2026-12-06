@@ -708,7 +708,9 @@ def _original_expense_values(cursor, companyid: str, receiptno: str) -> dict:
 
 def _insert_outbound_expenses(cursor, companyid: str, companyname: str, receiptno: str,
                               expenses: list[dict], created_by: str | None = None,
-                              updated_by: str | None = None, original: dict | None = None):
+                              updated_by: str | None = None, original: dict | None = None,
+                              sales_customcode: str = "", sales_customname: str = ""):
+    """sales_customcode/name: 이 전표의 매출처. 비용여부 '아니오'(매출처 부담) 줄은 화면과 같이 거래처를 매출처로 저장한다 (12/06)."""
     if not expenses:
         return
     # 수정 저장: 원래 전표에 있던 코드 · 거래처는 사용중지됐어도 허용, 새로 바꾼 값은 사용 중이어야 한다
@@ -754,7 +756,11 @@ def _insert_outbound_expenses(cursor, companyid: str, companyname: str, receiptn
             costname = str(cost_matches[0][1] or "").strip() or costname
         customcode = str(expense.get("customcode") or "").strip()
         customname = str(expense.get("customname") or "").strip()
-        if customcode:
+        purchaseyn = str(expense.get("purchaseyn") or "N").strip().upper()
+        if purchaseyn != "Y" and (sales_customcode or sales_customname):
+            # 매출처 부담 비용: 화면은 거래처 칸을 잠그고 매출처로 보낸다 → 서버도 같은 값으로 저장 (금액 반영은 원래도 매출처)
+            customcode, customname = sales_customcode.strip(), sales_customname.strip()
+        elif customcode:
             cursor.execute(
                 """SELECT customername FROM customer01t
                    WHERE companyid = %s AND customercode = %s
@@ -777,7 +783,7 @@ def _insert_outbound_expenses(cursor, companyid: str, companyname: str, receiptn
             companyid, companyname, receiptno, index,
             costcode or None, costname,
             supplyamt, vat, supplyamt + vat, customcode, customname,
-            str(expense.get("purchaseyn") or "N").strip().upper(),
+            purchaseyn,
             str(expense.get("description") or "").strip() or None,
             created_by or None, updated_by or None,
         ))
@@ -1016,6 +1022,7 @@ def _save_new_receipt_groups(companyid: str, companyname: str, payload: dict, ac
                 _insert_outbound_expenses(
                     cursor, companyid, companyname, receiptno,
                     payload.get("expenses") or [], created_by=actor,
+                    sales_customcode=customcode, sales_customname=customer_name,
                 )
                 created_receipts.append({
                     "receiptno": receiptno, "receptdate": receptdate.isoformat(),
@@ -1319,6 +1326,7 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
                 payload.get("expenses") or [],
                 created_by=detail_created_by, updated_by=detail_updated_by,
                 original=original_expenses,
+                sales_customcode=customcode, sales_customname=customer_name,
             )
         return {"receiptno": receiptno, "saved_count": len(items)}
     except ValueError:

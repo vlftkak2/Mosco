@@ -195,7 +195,7 @@ export default function Workplace() {
   const uploadImage = async (card, file) => {
     if (!file) return;
     if (!['image/png', 'image/jpeg'].includes(file.type)) {
-      notifications.show({ title: '파일 확인', message: 'JPG · PNG 이미지만 올릴 수 있습니다.', color: 'orange' });
+      notifications.show({ title: '파일 확인', message: 'JPG나 PNG 이미지 파일로 올려 주세요.', color: 'orange' });
       return;
     }
     if (file.size > card.max) {

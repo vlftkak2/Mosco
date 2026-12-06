@@ -11,7 +11,8 @@ from test_20_stock_flows import process_payload, transfer
 from test_60_concurrency_rounding import run_parallel
 
 C = "T01"
-EXPENSE = {"costcode": "49", "costname": "운반비", "supplyamt": "50000", "vat": "5000", "customcode": "", "customname": "",
+# 매입 기타비용 거래처는 필수 (화면 · 서버 같은 규칙, 12/06) → 매입처(V001) 부담 = 예전 빈 거래처와 같은 금액 반영
+EXPENSE = {"costcode": "49", "costname": "운반비", "supplyamt": "50000", "vat": "5000", "customcode": "V001", "customname": "",
            "purchaseyn": "N", "description": ""}
 
 

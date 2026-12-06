@@ -152,7 +152,7 @@ def save_user_menu_permissions(data: UserMenuPermissionInput, manager_email: str
     #   관리자는 자기 회사 계정(자기 포함)의 메뉴에 전권을 가진다. 회사 범위는 라우트에서 막는다.
     # 모스코(001) 직원의 권한(플랫폼 메뉴 포함)은 모스코 최종관리자만 바꾼다
     if data.companyid == "001" and not actor_is_platform_admin:
-        raise PermissionError("모스코 직원의 메뉴 권한은 최종관리자만 바꿀 수 있습니다.")
+        raise PermissionError("모스코 직원의 메뉴 권한은 플랫폼 관리자만 바꿀 수 있습니다.")
     with _connect() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
         target = _get_target_user(cursor, data.companyid, data.useremail, is_master)
 

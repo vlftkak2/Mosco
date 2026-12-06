@@ -32,7 +32,7 @@ def update_workplace(data: workplace_module.WorkplaceInput, user: dict = Depends
 
 def _kind(kind: str) -> str:
     if kind not in workplace_module.IMAGE_KINDS:
-        raise HTTPException(status_code=404, detail="직인 · 로고 · 사업자등록증만 올릴 수 있습니다.")
+        raise HTTPException(status_code=404, detail="회사로고 · 증명서 도장 · 사업자등록증만 올릴 수 있습니다.")
     return kind
 
 

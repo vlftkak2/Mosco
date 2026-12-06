@@ -36,17 +36,30 @@ def get_company_users(
         raise HTTPException(status_code=404, detail=str(error)) from error
 
 
+@router.get("/email-check")
+def check_company_user_email(
+    companyid: str = Query(..., min_length=1, max_length=50),
+    email: str = Query(..., min_length=3, max_length=50),
+    user: dict = Depends(require_account_manager),
+):
+    """새 계정 화면: 이메일을 넣으면 새 계정인지 · 같은 법인 그룹 사업장 계정인지 미리 확인"""
+    if _other_company(user, companyid):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="자기 회사 계정만 조회할 수 있습니다.")
+    return {"success": True, **user_module.check_new_email(companyid, email)}
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_company_user(data: user_module.UserCreateInput, user: dict = Depends(require_account_manager)):
     try:
         if _limited(user):
             # 다른 회사 계정 생성(= 그 회사에 접속할 비밀번호를 정하는 것)은 모스코 최종관리자만 한다
             if data.companyid != user["companyid"]:
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="다른 회사의 계정은 모스코 최종관리자만 만들 수 있습니다.")
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="다른 회사의 계정은 모스코 플랫폼 관리자만 만들 수 있습니다.")
             if data.authority not in {"USER", "SUBMASTER"}:
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="고객사 관리자는 일반 사용자 · 고객사 관리자 권한만 줄 수 있습니다.")
             data = data.model_copy(update={"companyname": ""})
         item = user_module.create_user(data, created_by=user["email"])
+        security_module.invalidate_all_access_cache()   # 사업장 계정이면 원래 로그인 계정의 사업장 목록(헤더 전환)도 바뀐다
         return {
             "success": True,
             "item": item,
@@ -67,8 +80,8 @@ def update_company_user(data: user_module.UserUpdateInput, user: dict = Depends(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                                 detail="본인 비밀번호는 오른쪽 위 계정 메뉴 › 비밀번호 변경에서 바꿔 주세요.")
         item = user_module.update_user(data, actor=user if _limited(user) else None, actor_email=user.get("email"))
-        security_module.invalidate_user_access_cache(data.companyid, data.original_email)
-        security_module.invalidate_user_access_cache(data.companyid, data.email)
+        # 사업장 계정의 사용 여부가 바뀌면 원래 로그인 계정(다른 고객사)의 사업장 목록도 바뀐다 → 전부 다시 읽게
+        security_module.invalidate_all_access_cache()
         return {
             "success": True,
             "item": item,
@@ -98,7 +111,7 @@ def delete_company_user(
             email,
             actor=user if _limited(user) else None,
         )
-        security_module.invalidate_user_access_cache(companyid, email)
+        security_module.invalidate_all_access_cache()   # 사업장 계정을 지우면 원래 로그인 계정의 사업장 목록도 바뀐다
         return {
             "success": True,
             "item": item,

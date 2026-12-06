@@ -32,7 +32,9 @@ def get_companies(
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_company(data: company_module.CompanyInput, user: dict = Depends(require_master)):
     try:
-        return {"success": True, "item": company_module.create_company(data, actor=user.get("email"))}
+        item = company_module.create_company(data, actor=user.get("email"))
+        security_module.invalidate_all_access_cache()   # 법인 그룹을 넣어 등록하면 같은 그룹 계정의 사업장 목록이 바뀔 수 있다
+        return {"success": True, "item": item}
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
 
@@ -53,9 +55,9 @@ def update_company(companyid: str, data: company_module.CompanyInput, user: dict
 def delete_company(companyid: str, user: dict = Depends(require_master)):
     del user
     try:
-        security_module.invalidate_user_access_cache(companyid)
         if not company_module.delete_company(companyid):
             raise HTTPException(status_code=404, detail="고객사를 찾을 수 없습니다.")
+        security_module.invalidate_all_access_cache()   # 지운 고객사는 다른 계정의 사업장 목록에서도 빠진다
         return {"success": True}
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error

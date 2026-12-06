@@ -55,7 +55,10 @@ const dateTimeText = (value) => {
 // 규격 칸: 두께 · 폭 · 길이를 따로 (0 이면 비움)
 const specCell = (value) => (Number(value) > 0 ? formatNumber(value) : '');
 const monthStart = () => { const today = kstDate(); return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-01`; };
-const makeFilters = () => ({ date_from: monthStart(), date_to: todayKST(), q: '' });
+const monthEnd = () => { const today = kstDate(); const last = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate(); return `${monthStart().slice(0, 8)}${String(last).padStart(2, '0')}`; };
+// 조회조건: 매입등록 · 매출등록과 같게 (기간 이번 달 1일~말일 · 거래처 · 창고 · 전표번호) + 반품만의 원전표번호
+const makeFilters = () => ({ date_from: monthStart(), date_to: monthEnd(), customer: '', warehouse: '', receiptno: '', orgreceiptno: '' });
+const FILTER_TEXT_KEYS = ['customer', 'warehouse', 'receiptno', 'orgreceiptno'];
 const emptyHeader = () => ({ receptdate: todayKST(), orgreceiptno: '', orgreceptdate: '', customcode: '', customname: '', manager: '', description: '' });
 
 // 반품 수량 몫의 중량 한도 = 남은 중량 × (반품 수량 ÷ 남은 수량), 소수 3자리. 수량 전부면 남은 중량 전부 (서버 weight_share 와 같은 계산)
@@ -194,7 +197,7 @@ export default function ReturnRegisterPage({ kind }) {
       notifications.show({ title: '조회 조건 확인', message: '시작일은 종료일보다 늦을 수 없습니다.', color: 'orange' });
       return;
     }
-    setFilters({ ...filterInputs, q: filterInputs.q.trim() });
+    setFilters({ ...filterInputs, ...Object.fromEntries(FILTER_TEXT_KEYS.map((key) => [key, filterInputs[key].trim()])) });
     setPage(1);
     refreshLock();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refreshLock 은 지금 열린 반품만 읽는 일회성 호출
@@ -716,9 +719,12 @@ export default function ReturnRegisterPage({ kind }) {
               onChange={(event) => { const { value } = event.currentTarget; setFilterInputs((current) => ({ ...current, date_to: value })); }} />
           </Stack>
         </Box>
-        <TextInput label="검색어" placeholder={`반품번호 · 원전표 · ${config.party}`} value={filterInputs.q}
-          onChange={(event) => { const { value } = event.currentTarget; setFilterInputs((current) => ({ ...current, q: value })); }}
-          onKeyDown={(event) => { if (event.key === 'Enter') runSearch(); }} />
+        {[['customer', config.party, `${config.party}코드 또는 ${config.party}명`], ['warehouse', '창고', '창고코드 또는 창고명'],
+          ['receiptno', '반품전표번호', '전표번호'], ['orgreceiptno', '원전표번호', `${config.menu}전표번호`]].map(([key, label, placeholder]) => (
+          <TextInput key={key} label={label} placeholder={placeholder} value={filterInputs[key]}
+            onChange={(event) => { const { value } = event.currentTarget; setFilterInputs((current) => ({ ...current, [key]: value })); }}
+            onKeyDown={(event) => { if (event.key === 'Enter') runSearch(); }} />
+        ))}
       </Stack>
       <Box className={outboundClasses.outboundStockLookup}>
         <Text fw={700} size="sm">{config.loadLabel}</Text>

@@ -17,13 +17,19 @@ def user(company):
 
 class BoardTests(unittest.TestCase):
     def setUp(self):
+        # 운영사 = 모스코(001) + 모스코 사업장(005, 같은 법인 그룹). DB 대신 고정값
+        patcher = patch.object(Board, 'operator_companies', return_value=frozenset({'001', '005'}))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.admin = user('001')
+        self.site = user('005')
         self.tenant = user('002')
         self.post = dict(id=1, companyid='002', category='stock', reply='')
 
     def test_creation_matrix(self):
-        for category in ('notice', 'ai', 'stock', 'system'):
+        for category in ('notice', 'stock', 'system'):
             self.assertTrue(Board.can_create(self.admin, category))  # 운영사는 모든 탭 (재고 · 시스템은 시험용)
+            self.assertTrue(Board.can_create(self.site, category))   # 모스코 사업장도 운영사
             self.assertEqual(Board.can_create(self.tenant, category), category in ('stock', 'system'))
 
     def test_company_permissions(self):
@@ -43,6 +49,7 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(error.exception.status_code, 404)
         sql, args = cursor.execute.call_args.args
         self.assertIn('companyid = %s', sql)
+        self.assertIn("category = 'notice'", sql)   # 공지사항은 고객사도 본다
         self.assertEqual(args, [99, '002'])
 
     def test_list_scopes_search_and_pagination(self):
@@ -88,7 +95,7 @@ class BoardTests(unittest.TestCase):
                 self.assertFalse(any('UPDATE boardreply01t' in call.args[0] for call in cursor.execute.call_args_list))
 
     def test_invalid_input(self):
-        for fields in [dict(title='  '), dict(content='\n '), dict(title='x' * 201), dict(companyid='001'), dict(category='unknown')]:
+        for fields in [dict(title='  '), dict(content='\n '), dict(title='x' * 201), dict(companyid='001'), dict(category='unknown'), dict(category='ai')]:
             with self.subTest(fields=fields), self.assertRaises(ValidationError):
                 Board.PostInput(**(dict(category='stock', title='제목', content='내용') | fields))
         with self.assertRaises(ValidationError):
@@ -115,20 +122,27 @@ class BoardTests(unittest.TestCase):
         self.assertTrue(Board.permissions(dict(self.post, category='notice', companyid='001'), self.admin)['can_pin'])
         self.assertFalse(Board.permissions(dict(self.post, category='notice', companyid='001'), self.tenant)['can_pin'])
         self.assertFalse(Board.permissions(self.post, self.admin)['can_pin'])
-        self.assertFalse(Board.permissions(dict(self.post, category='ai', companyid='001'), self.admin)['can_pin'])
+        self.assertTrue(Board.permissions(dict(self.post, category='notice', companyid='005'), self.site)['can_pin'])
 
     def test_notice_has_no_replies_even_for_operator(self):
         notice = dict(self.post, category='notice', companyid='001')
         self.assertFalse(Board.permissions(notice, self.admin)['can_reply'])
         self.assertTrue(Board.permissions(notice, self.admin)['can_edit'])
-        self.assertFalse(Board.permissions(dict(self.post, category='ai', companyid='001'), self.admin)['can_reply'])  # AI ERP문의도 답글 없음
+        self.assertFalse(Board.permissions(notice, self.tenant)['can_edit'])     # 고객사는 공지를 보기만
+        self.assertTrue(Board.permissions(notice, self.tenant)['operator'])
 
-    def test_tenant_cannot_see_operator_tabs(self):
+    def test_tabs_and_scope(self):
         scope, args = Board.visibility(self.tenant)
-        self.assertIn("category IN ('stock', 'system')", scope)
+        self.assertEqual(scope, "(category = 'notice' OR (category IN ('stock', 'system') AND companyid = %s))")
         self.assertEqual(args, ['002'])
-        self.assertEqual(Board.visible_categories(self.tenant), ('stock', 'system'))
-        self.assertEqual(Board.visible_categories(self.admin), ('notice', 'stock', 'ai', 'system'))
+        self.assertEqual(Board.visibility(self.site), ('TRUE', []))      # 모스코 사업장은 모든 회사 글
+        self.assertEqual(Board.visible_categories(self.tenant), ('notice', 'stock', 'system'))
+        self.assertEqual(Board.visible_categories(self.admin), ('notice', 'stock', 'system'))
+
+    def test_site_operator_replies_and_sees_all(self):
+        self.assertTrue(Board.permissions(self.post, self.site)['can_reply'])
+        self.assertFalse(Board.permissions(self.post, self.site)['can_edit'])
+        self.assertTrue(Board.reply_can_delete(dict(companyid='002', created_by='x@example.com'), self.site))
 
     def test_reply_edit_delete_permissions(self):
         mine = dict(companyid='002', created_by='user@example.com')
@@ -141,14 +155,13 @@ class BoardTests(unittest.TestCase):
 
     def test_status_follows_last_reply(self):
         cursor = MagicMock()
-        for replies, expected in [([], 'waiting'), ([dict(companyid='001')], 'answered'),
+        for replies, expected in [([], 'waiting'), ([dict(companyid='001')], 'answered'), ([dict(companyid='005')], 'answered'),
                                   ([dict(companyid='001'), dict(companyid='002')], 'followup')]:
             with self.subTest(expected=expected):
                 cursor.fetchall.return_value = replies
                 self.assertEqual(Board.with_replies(cursor, dict(id=1, category='stock'))['status'], expected)
         cursor.fetchall.return_value = []
         self.assertEqual(Board.with_replies(cursor, dict(id=1, category='notice'))['status'], 'notice')
-        self.assertEqual(Board.with_replies(cursor, dict(id=1, category='ai'))['status'], 'ai')  # AI ERP문의는 '접수'
 
     def test_status_filter_and_summary_scope(self):
         with patch.object(Board, 'connect') as connect:
@@ -163,7 +176,7 @@ class BoardTests(unittest.TestCase):
             self.assertEqual(cursor.execute.call_args.args[1], ['notice', 20, 0])  # 공지사항엔 상태 필터 없음
             result = Board.summary(self.tenant)
             self.assertIn('companyid = %s', cursor.execute.call_args.args[0])
-            self.assertEqual(set(result['categories']), {'stock', 'system'})  # 다른 회사는 공지 · AI ERP 탭 없음
+            self.assertEqual(set(result['categories']), {'notice', 'stock', 'system'})  # 고객사도 공지 탭을 본다
 
 
 if __name__ == '__main__':

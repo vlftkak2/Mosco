@@ -101,6 +101,12 @@ def _check_ym(payym: str) -> str:
     return f"{year:04d}-{month:02d}"
 
 
+def _ym_text(payym: str) -> str:
+    """'2026-05' → '2026년 5월' (안내 문구용)."""
+    year, month = str(payym).split("-")[:2]
+    return f"{int(year)}년 {int(month)}월"
+
+
 def _month_range(payym: str) -> tuple[date, date]:
     year, month = (int(x) for x in payym.split("-"))
     first = date(year, month, 1)
@@ -223,9 +229,9 @@ def _money(value, what: str) -> int:
     try:
         amount = int(round(float(value or 0)))
     except (TypeError, ValueError) as error:
-        raise ValueError(f"{what}: 금액은 숫자로 입력해 주세요.") from error
+        raise ValueError(f"{what} 금액은 숫자로 입력해 주세요.") from error
     if abs(amount) > 10_000_000_000:
-        raise ValueError(f"{what}: 금액이 너무 큽니다.")
+        raise ValueError(f"{what} 금액이 너무 큽니다. 금액을 확인해 주세요.")
     return amount
 
 
@@ -241,7 +247,7 @@ def _clean(data: dict, defs: list | None = None) -> dict:
         if field != "pay_etc" and field != "ded_etc" and value < 0:
             raise ValueError("금액은 0 이상으로 입력해 주세요 (기타지급 · 기타공제만 음수 가능).")
         if abs(value) > 10_000_000_000:
-            raise ValueError("금액이 너무 큽니다.")
+            raise ValueError("금액이 너무 큽니다. 금액을 확인해 주세요.")
         out[field] = value
     try:
         out["family_cnt"] = int(data.get("family_cnt") or 1)
@@ -250,7 +256,7 @@ def _clean(data: dict, defs: list | None = None) -> dict:
     except (TypeError, ValueError) as error:
         raise ValueError("공제대상가족 수 · 자녀 수는 숫자로 입력해 주세요.") from error
     if not 1 <= out["family_cnt"] <= 20:
-        raise ValueError("공제대상가족 수는 본인 포함 1~20명입니다.")
+        raise ValueError("공제대상가족 수는 본인을 포함해 1~20명으로 입력해 주세요.")
     if not 0 <= out["child_cnt"] <= out["family_cnt"] - 1:
         raise ValueError("자녀 수는 공제대상가족 수(본인 포함)보다 1명 이상 적어야 합니다.")
     if out["tax_rate"] not in (80, 100, 120):
@@ -264,7 +270,7 @@ def _clean(data: dict, defs: list | None = None) -> dict:
             continue
         amount = _money(data[key] if key in data else given.get(key), item["label"])
         if amount < 0:
-            raise ValueError(f"{item['label']}: 금액은 0 이상으로 입력해 주세요.")
+            raise ValueError(f"{item['label']} 금액은 0 이상으로 입력해 주세요.")
         if amount:
             extra[key] = amount
     out["pay_extra"] = extra
@@ -302,12 +308,13 @@ def _is_closed(cursor, companyid: str, payym: str) -> bool:
 
 def _active_users(cursor, companyid: str, payym: str) -> list:
     """그달 재직자: (계정 사용 중 또는 퇴사 처리된 계정) + 입사일 ≤ 말일 + (퇴사일 없음 또는 ≥ 1일).
-    퇴사일을 저장하면 계정이 바로 비활성되므로, 퇴사월 급여가 빠지지 않게 퇴사일이 있는 계정은 날짜로만 판단한다."""
+    퇴사일을 저장하면 계정이 바로 비활성되므로, 퇴사월 급여가 빠지지 않게 퇴사일이 있는 계정은 날짜로만 판단한다.
+    사업장 계정(다른 사업장 소속 직원의 업무용 계정)은 빠진다 — 급여는 소속 사업장 한 곳에서만 (12/06)."""
     first, last = _month_range(payym)
     cursor.execute(
         """SELECT email, username, COALESCE(empno, '') AS empno, COALESCE(team, '') AS team, COALESCE(position, '') AS position
              FROM user01t
-            WHERE companyid = %s AND (UPPER(COALESCE(useyn, 'N')) = 'Y' OR retiredate IS NOT NULL)
+            WHERE companyid = %s AND home_companyid IS NULL AND (UPPER(COALESCE(useyn, 'N')) = 'Y' OR retiredate IS NOT NULL)
               AND (hiredate IS NULL OR hiredate <= %s) AND (retiredate IS NULL OR retiredate >= %s)
             ORDER BY empno NULLS LAST, username""",
         (companyid, last, first),
@@ -405,7 +412,7 @@ def save_items(user: dict, items: list) -> dict:
     _require(user, MENU_ITEMS, "급여설정")
     companyid = user["companyid"]
     if not isinstance(items, list):
-        raise ValueError("지급항목 형식이 올바르지 않습니다.")
+        raise ValueError("지급항목 정보가 올바르지 않습니다. 화면을 새로 조회한 뒤 다시 저장해 주세요.")
     with _db.connect() as connection, connection.cursor() as cursor:
         # 같은 회사 설정을 동시에 저장하지 않게 회사 행들을 잠근다
         cursor.execute("SELECT itemkey FROM pay_item01t WHERE companyid = %s FOR UPDATE", (companyid,))
@@ -427,7 +434,7 @@ def save_items(user: dict, items: list) -> dict:
                 if not label:
                     raise ValueError("추가 항목 이름을 입력해 주세요.")
                 if len(label) > 50:
-                    raise ValueError(f"{label[:20]}…: 항목 이름은 50자까지입니다.")
+                    raise ValueError(f"항목 이름은 50자까지 입력할 수 있습니다 ({label[:20]}…).")
                 limit = raw.get("limit")
                 if limit in (None, ""):
                     limit = None
@@ -435,9 +442,9 @@ def save_items(user: dict, items: list) -> dict:
                     try:
                         limit = int(limit)
                     except (TypeError, ValueError) as error:
-                        raise ValueError(f"{label}: 비과세 한도는 숫자로 입력해 주세요.") from error
+                        raise ValueError(f"{label}의 비과세 한도는 숫자로 입력해 주세요.") from error
                     if not 0 <= limit <= 10_000_000:
-                        raise ValueError(f"{label}: 비과세 한도는 0 ~ 1,000만원입니다.")
+                        raise ValueError(f"{label}의 비과세 한도는 0원에서 1,000만원 사이로 입력해 주세요.")
                 if not key:
                     key = f"x{next_no}"
                     next_no += 1
@@ -536,7 +543,7 @@ def generate(user: dict, payym: str, paydate: date) -> dict:
     companyid, payym = user["companyid"], _check_ym(payym)
     with _db.connect() as connection, connection.cursor() as cursor:
         if _is_closed(cursor, companyid, payym):
-            raise ValueError(f"{payym} 급여는 마감되었습니다. 마감을 취소한 뒤 불러와 주세요.")
+            raise ValueError(f"{_ym_text(payym)} 급여는 마감되었습니다. 마감을 취소한 뒤 불러와 주세요.")
         cursor.execute("SELECT useremail FROM pay_slip01t WHERE companyid = %s AND payym = %s", (companyid, payym))
         have = {r[0] for r in cursor.fetchall()}
         targets = [u for u in _active_users(cursor, companyid, payym) if u["email"] not in have]
@@ -604,9 +611,10 @@ def _upsert(cursor, user: dict, payym: str, email: str, paydate: date, slip: dic
     return True
 
 
-def _company_emails(cursor, companyid: str) -> set:
-    cursor.execute("SELECT email FROM user01t WHERE companyid = %s", (companyid,))
-    return {r[0] for r in cursor.fetchall()}
+def _company_emails(cursor, companyid: str) -> dict:
+    """그 사업장 계정들: 이메일 → 사업장 계정 여부."""
+    cursor.execute("SELECT email, home_companyid IS NOT NULL FROM user01t WHERE companyid = %s", (companyid,))
+    return dict(cursor.fetchall())
 
 
 def save(user: dict, payym: str, email: str, paydate: date, data: dict) -> dict:
@@ -635,13 +643,15 @@ def save_bulk(user: dict, payym: str, paydate: date, rows: list) -> dict:
                 found = cursor.fetchone() or ("", "")
                 name, empno = str(found[0] or "").strip(), str(found[1] or "").strip()
                 who = (f"{name}(사원번호 {empno})" if name and empno else name or (f"사원번호 {empno}" if empno else "직원"))
-                raise ValueError(f"{who} 급여: {error}") from error
+                raise ValueError(f"{who}의 급여를 저장하지 못했습니다. {error}") from error
         if _is_closed(cursor, companyid, payym):
-            raise ValueError(f"{payym} 급여는 마감되었습니다. 마감취소 후 고칠 수 있습니다.")
+            raise ValueError(f"{_ym_text(payym)} 급여는 마감되었습니다. 마감을 취소한 뒤 수정해 주세요.")
         emails = _company_emails(cursor, companyid)
         missing = [e for e, _ in cleaned if e not in emails]
         if missing:
             raise LookupError("직원을 찾을 수 없습니다.")
+        if any(emails[e] for e, _ in cleaned):
+            raise ValueError("다른 사업장 소속 직원의 급여는 소속 사업장에서 등록해 주세요.")
         for email, slip in cleaned:
             _upsert(cursor, user, payym, email, paydate, slip)
     return {"payym": payym, "saved": len(cleaned)}
@@ -652,7 +662,7 @@ def delete(user: dict, payym: str, email: str) -> dict:
     companyid, payym = user["companyid"], _check_ym(payym)
     with _db.connect() as connection, connection.cursor() as cursor:
         if _is_closed(cursor, companyid, payym):
-            raise ValueError(f"{payym} 급여는 마감되었습니다. 마감취소 후 삭제할 수 있습니다.")
+            raise ValueError(f"{_ym_text(payym)} 급여는 마감되었습니다. 마감을 취소한 뒤 삭제해 주세요.")
         cursor.execute("DELETE FROM pay_slip01t WHERE companyid = %s AND payym = %s AND useremail = %s", (companyid, payym, email))
         if cursor.rowcount == 0:
             raise LookupError("삭제할 급여가 없습니다.")
@@ -671,14 +681,15 @@ def set_close(user: dict, payym: str, close: bool) -> dict:
         )
         count = cursor.rowcount
         if count == 0:
-            raise ValueError(f"{payym} 급여가 없습니다.")
+            raise ValueError(f"{_ym_text(payym)} 급여가 없습니다.")
     return {"payym": payym, "closed": close, "count": count}
 
 
 def my_slips(user: dict) -> dict:
     """나의 급여: 마감된 내 급여만 (최근 달부터)."""
     _require(user, MENU_MY, "나의 급여")
-    companyid, email = user["companyid"], user.get("email")
+    # 다른 사업장에 들어가 있어도 소속 사업장(로그인 계정의 고객사)에서 받은 내 급여 (12/06)
+    companyid, email = str(user.get("home_companyid") or user["companyid"]), user.get("email")
     with _db.connect() as connection, connection.cursor() as cursor:
         cursor.execute(
             f"""SELECT {_SLIP_COLS}, {_USER_COLS}, COALESCE(s.companyname, '') AS companyname
@@ -696,4 +707,5 @@ def my_slips(user: dict) -> dict:
     for item in items:
         item.pop("retiredate", None)
     pay_items = [{k: d[k] for k in ("key", "label", "builtin", "limit", "use")} for d in defs]
-    return {"items": items, "pay_items": pay_items}
+    from services.eapproval.EApproval import _home_info   # 소속 사업장 안내 (나의 휴가와 같은 정보)
+    return {"items": items, "pay_items": pay_items, "home": _home_info(user)}

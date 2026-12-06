@@ -259,9 +259,25 @@ def get_original(companyid: str, receiptno: str) -> dict | None:
 
 
 def list_returns(companyid: str, page: int, page_size: int, q: str = "", date_from: date | None = None,
-                 date_to: date | None = None, focus_receiptno: str = "") -> dict:
+                 date_to: date | None = None, focus_receiptno: str = "", receiptno: str = "", customer: str = "",
+                 warehouse: str = "", orgreceiptno: str = "") -> dict:
+    """조회조건은 등록 화면과 같게: 기간 · 거래처(코드 또는 이름) · 창고(상세 줄의 코드 또는 이름) · 반품전표번호 + 원전표번호.
+    q(검색어: 반품번호 · 원전표 · 거래처 한 칸)는 AI 업무비서 등이 그대로 쓴다."""
     where = ["h.companyid = %s"]
     params: list = [companyid]
+    for column, value in (("h.receiptno", receiptno), ("h.orgreceiptno", orgreceiptno)):
+        if value.strip():
+            where.append(f"{column} ILIKE %s")
+            params.append(f"%{value.strip()}%")
+    if customer.strip():
+        pattern = f"%{customer.strip()}%"
+        where.append("(h.customcode ILIKE %s OR h.customname ILIKE %s)")
+        params.extend((pattern, pattern))
+    if warehouse.strip():
+        pattern = f"%{warehouse.strip()}%"
+        where.append("EXISTS (SELECT 1 FROM outboundreturn02t AS wd WHERE wd.companyid = h.companyid AND wd.receiptno = h.receiptno "
+                     "AND (wd.warehousecode ILIKE %s OR wd.warehousecodename ILIKE %s))")
+        params.extend((pattern, pattern))
     if q.strip():
         pattern = f"%{q.strip()}%"
         where.append("(h.receiptno ILIKE %s OR h.orgreceiptno ILIKE %s OR h.customcode ILIKE %s OR h.customname ILIKE %s)")

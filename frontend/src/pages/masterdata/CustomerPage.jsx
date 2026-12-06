@@ -191,25 +191,25 @@ const TRADETYPE_TONE = { 매입처: "purchase", 매출처: "sales", 매입매출
 //  aliases: 예전 양식(대표자명 · 전화번호 · 은행명 · 기초미수금 …)으로 올려도 받는다.
 const TRADETYPES = ["매입처", "매출처", "매입매출처"];
 const CUSTOMER_EXCEL_COLUMNS = [
-  { key: "customercode", header: "거래처코드", width: 14, text: true, aliases: ["customercode", "거래처 코드", "거래처코드(자동채번)", "거래처코드(선택/자동채번)"], guide: "비우면 자동 채번 (Cust-00001 형식). 이미 있는 코드나 파일 안에서 겹친 코드는 등록하지 않습니다." },
+  { key: "customercode", maxLength: 50, header: "거래처코드", width: 14, text: true, aliases: ["customercode", "거래처 코드", "거래처코드(자동채번)", "거래처코드(선택/자동채번)"], guide: "비우면 자동 채번 (Cust-00001 형식). 이미 있는 코드나 파일 안에서 겹친 코드는 등록하지 않습니다." },
   { key: "tradetype", header: "거래구분", width: 12, aliases: ["tradetype"], guide: "매입처 / 매출처 / 매입매출처 (비우면 매입처)" },
-  { key: "customername", header: "거래처명", width: 26, required: true, aliases: ["customername", "거래처명(상호)", "상호명"], guide: "거래처 이름 (상호)" },
-  { key: "ceoname", header: "대표자", width: 12, aliases: ["ceoname", "대표자명", "대표자 성명"] },
+  { key: "customername", maxLength: 100, header: "거래처명", width: 26, required: true, aliases: ["customername", "거래처명(상호)", "상호명"], guide: "거래처 이름 (상호)" },
+  { key: "ceoname", maxLength: 50, header: "대표자", width: 12, aliases: ["ceoname", "대표자명", "대표자 성명"] },
   { key: "ownertype", header: "사업자유형", width: 12, aliases: ["ownertype", "사업자 유형"], guide: "법인사업자 / 개인사업자 (비우면 법인사업자)" },
-  { key: "businessno", header: "사업자번호", width: 15, text: true, aliases: ["businessno", "사업자등록번호"], guide: "000-00-00000 (- 없이 10자리도 됨, 검증번호 확인)" },
-  { key: "corporationno", header: "법인번호", width: 17, text: true, aliases: ["corporationno", "법인등록번호"], guide: "000000-0000000 (- 없이 13자리도 됨). 개인사업자는 비웁니다." },
-  { key: "businesstype", header: "업태", width: 12, aliases: ["businesstype"] },
-  { key: "industry", header: "업종", width: 12, aliases: ["industry"] },
-  { key: "phone", header: "전화", width: 15, text: true, aliases: ["phone", "전화번호", "대표 연락처", "연락처"] },
-  { key: "fax", header: "팩스", width: 15, text: true, aliases: ["fax", "팩스번호"] },
-  { key: "email", header: "이메일", width: 22, aliases: ["email", "메일"] },
-  { key: "zipcode", header: "우편번호", width: 10, text: true, aliases: ["zipcode", "우편 번호"], guide: "숫자 5자리" },
+  { key: "businessno", maxLength: 30, header: "사업자번호", width: 15, text: true, aliases: ["businessno", "사업자등록번호"], guide: "000-00-00000 (- 없이 10자리도 됨, 검증번호 확인)" },
+  { key: "corporationno", maxLength: 30, header: "법인번호", width: 17, text: true, aliases: ["corporationno", "법인등록번호"], guide: "000000-0000000 (- 없이 13자리도 됨). 개인사업자는 비웁니다." },
+  { key: "businesstype", maxLength: 20, header: "업태", width: 12, aliases: ["businesstype"] },
+  { key: "industry", maxLength: 20, header: "업종", width: 12, aliases: ["industry"] },
+  { key: "phone", maxLength: 20, header: "전화", width: 15, text: true, aliases: ["phone", "전화번호", "대표 연락처", "연락처"] },
+  { key: "fax", maxLength: 20, header: "팩스", width: 15, text: true, aliases: ["fax", "팩스번호"] },
+  { key: "email", maxLength: 255, header: "이메일", width: 22, aliases: ["email", "메일"] },
+  { key: "zipcode", maxLength: 50, header: "우편번호", width: 10, text: true, aliases: ["zipcode", "우편 번호"], guide: "숫자 5자리" },
   { key: "address", header: "주소", width: 36, aliases: ["address", "사업장 주소"] },
-  { key: "address2", header: "상세주소", width: 24, aliases: ["address2", "상세 주소"] },
+  { key: "address2", maxLength: 300, header: "상세주소", width: 24, aliases: ["address2", "상세 주소"] },
   { key: "bankcode", header: "은행", width: 14, aliases: ["bankname", "은행명", "bankcode", "은행코드", "bank"], guide: "기본정보관리에 등록된 은행 이름 (아래 은행 목록)" },
-  { key: "accountno", header: "계좌번호", width: 18, text: true, aliases: ["accountno", "계좌"] },
+  { key: "accountno", maxLength: 50, header: "계좌번호", width: 18, text: true, aliases: ["accountno", "계좌"] },
   { key: "useryn", header: "사용여부", width: 10, aliases: ["useryn", "사용 여부"], guide: "사용중 / 사용중지 (비우면 사용중)" },
-  { key: "manager", header: "업체 담당자", width: 12, aliases: ["manager", "업체담당자", "담당자"], guide: "20자 이내" },
+  { key: "manager", maxLength: 20, header: "업체 담당자", width: 12, aliases: ["manager", "업체담당자", "담당자"], guide: "20자 이내" },
   { key: "openingreceivable", header: "기초 미수금", width: 14, aliases: ["openingreceivable", "기초미수금"], guide: "0 이상 숫자 (관리자만 반영, 그 외 계정은 0으로 등록)" },
   { key: "openingpayable", header: "기초 미지급금", width: 14, aliases: ["openingpayable", "기초미지급금"], guide: "0 이상 숫자 (관리자만 반영, 그 외 계정은 0으로 등록)" },
   { key: "creditlimit", header: "여신한도", width: 14, aliases: ["creditlimit", "여신 한도"], guide: "부가세 포함 원 단위, 비우면 한도 없음 (관리자만 반영)" },
@@ -1422,6 +1422,9 @@ export default function CustomerPage() {
         setUploadProgress("등록된 거래처코드 확인 중");
         const { data: existingData } = await axios.get("/api/opening-balances", authConfig());
         const existingCodes = new Set((existingData.items || []).map((item) => String(item.customercode || "").trim().toLowerCase()));
+        // 같은 거래처명: 이미 등록된 거래처 · 파일 안 다른 행과 겹치면 그 행은 등록하지 않는다 (다시 올려 두 번 등록되는 것 방지)
+        const nameKey = (value) => String(value ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+        const existingNames = new Map((existingData.items || []).map((item) => [nameKey(item.customername), item.customercode]));
         const imported = rows
           .map((row, rowIndex) => {
             const customer = { ...emptyCustomer(), tradetype: "" };
@@ -1463,6 +1466,7 @@ export default function CustomerPage() {
         const failures = [];
         const validCustomers = [];
         const codesInFile = new Map();
+        const namesInFile = new Map();
         imported.forEach(({ customer, excelRow, bankError, openingError, creditError }) => {
           const rowErrors = [];
           const code = customer.customercode.trim();
@@ -1472,6 +1476,12 @@ export default function CustomerPage() {
             else codesInFile.set(code.toLowerCase(), excelRow);
           }
           if (!customer.customername) rowErrors.push("거래처명 필수");
+          else {
+            const name = nameKey(customer.customername);
+            if (existingNames.has(name)) rowErrors.push(`이미 등록된 거래처명(${customer.customername}, ${existingNames.get(name)})`);
+            if (namesInFile.has(name)) rowErrors.push(`${namesInFile.get(name)}행과 같은 거래처명`);
+            else namesInFile.set(name, excelRow);
+          }
           if (customer.customername.startsWith("(예시)")) rowErrors.push("예시 줄 (지우고 작성)");
           if (!customer.tradetype) customer.tradetype = "매입처";
           else if (!TRADETYPES.includes(customer.tradetype)) rowErrors.push(`거래구분은 ${TRADETYPES.join(" / ")}`);
@@ -1483,7 +1493,10 @@ export default function CustomerPage() {
           if (!useText || ["사용중", "Y"].includes(useText.toUpperCase())) customer.useryn = "Y";
           else if (["사용중지", "미사용", "N"].includes(useText.toUpperCase())) customer.useryn = "N";
           else rowErrors.push("사용여부는 사용중 / 사용중지");
-          if (customer.manager.length > 20) rowErrors.push("업체 담당자는 20자 이내");
+          // 칸 길이: DB 칸보다 길면 서버가 행 번호 없이 실패하므로 여기서 행 · 칸을 짚어 준다
+          CUSTOMER_EXCEL_COLUMNS.forEach(({ key, header, maxLength }) => {
+            if (maxLength && String(customer[key] ?? "").length > maxLength) rowErrors.push(`${header} ${maxLength}자 이내`);
+          });
           if (bankError) rowErrors.push("기본정보관리에 등록되지 않은 은행");
           if (creditError) rowErrors.push("여신한도는 0 이상 숫자");
           if (openingError) rowErrors.push("기초 미수금 / 기초 미지급금은 0 이상의 숫자");
@@ -1507,6 +1520,19 @@ export default function CustomerPage() {
             throw new Error(data.message || "일괄 등록에 실패했습니다.");
           if (isApprovalPending(data)) {
             notifyApprovalPending(data);
+            // 승인요청으로 넘어간 경우에도 등록하지 않은 행은 알려 준다
+            if (failures.length) notifications.show({
+              title: "일부 행 제외",
+              message: <div>
+                <div>{`아래 ${failures.length.toLocaleString()}건은 승인요청에 넣지 않았습니다.`}</div>
+                <div style={{ maxHeight: 220, overflowY: "auto", marginTop: 6, fontSize: 12, lineHeight: 1.5 }}>
+                  {failures.map((failure) => <div key={failure}>{failure}</div>)}
+                </div>
+              </div>,
+              color: "orange",
+              position: "bottom-right",
+              autoClose: false,
+            });
             return;
           }
           generatedCount = (data.generated_codes || []).length;
@@ -1517,7 +1543,9 @@ export default function CustomerPage() {
             ? validCustomers.length ? "일괄 등록 완료 (일부 제외)" : "일괄 등록 중단"
             : "일괄 등록 완료",
           message: <div>
-            <div>{validCustomers.length.toLocaleString()}건을 등록했습니다{generatedCount ? ` (코드 자동 부여 ${generatedCount}건)` : ""}.{failures.length ? ` ${failures.length.toLocaleString()}건 제외` : ""}</div>
+            <div>{validCustomers.length
+              ? `${validCustomers.length.toLocaleString()}건을 등록했습니다${generatedCount ? ` (코드 자동 부여 ${generatedCount.toLocaleString()}건)` : ""}.${failures.length ? ` 아래 ${failures.length.toLocaleString()}건은 등록하지 않았습니다.` : ""}`
+              : `아래 ${failures.length.toLocaleString()}건을 확인한 뒤 다시 올려 주세요.`}</div>
             {failures.length > 0 && <div style={{ maxHeight: 220, overflowY: "auto", marginTop: 6, fontSize: 12, lineHeight: 1.5 }}>
               {failures.map((failure) => <div key={failure}>{failure}</div>)}
             </div>}

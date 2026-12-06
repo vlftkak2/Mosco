@@ -1,4 +1,4 @@
-// 매출이익분석 (메뉴: GROSS_PROFIT)
+// 매출이익 현황 (메뉴: GROSS_PROFIT)
 // 출고(매출) 행마다 원가(매입가액·매입 부대비·가공비·가공 원재료비)와 매출비용을 붙여 이익·마진율을 보여 준다. 매출처별 그룹·소계·총계.
 // 계산식은 backend/services/outbound/GrossProfit.py 상단 설명 참고.
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -62,6 +62,8 @@ const COLUMNS = [
   { key: 'doc_kind', label: '전표구분', width: 82, align: 'center' },
 ];
 const DOC_KIND_LABELS = { SALES: '매출', SALES_RETURN: '매출반품', PURCHASE_RETURN: '매입반품' };
+// 매입반품 손실은 매출처 묶음과 따로 '매입반품 · 매입처' 묶음으로 맨 뒤에 둔다 (서버 group_kind, 12/06)
+const isReturnLoss = (entry) => entry.group_kind === 'PURCHASE_RETURN';
 // 행이 이보다 많으면 매출처별 소계만 먼저 보여 주고, 매출처를 눌러 펼친다 (수천 행을 한 번에 그리지 않도록)
 const AUTO_COLLAPSE_ROWS = 300;
 const TD = 'm_4e7aa4ef mantine-Table-td';
@@ -81,7 +83,7 @@ const authConfig = () => ({ headers: { Authorization: `Bearer ${localStorage.get
 const money = (value) => Math.round(Number(value || 0)).toLocaleString('ko-KR');
 const decimal = (value) => (value === null || value === undefined || value === '' ? '' : Number(value).toLocaleString('ko-KR', { maximumFractionDigits: 2 }));
 const marginText = (value) => (value === null || value === undefined ? '–' : Number(value).toFixed(2));
-const groupKey = (entry) => `${entry.customcode || ''}|${entry.customname || ''}`;
+const groupKey = (entry) => `${entry.group_kind || ''}|${entry.customcode || ''}|${entry.customname || ''}`;
 // 칼럼 정렬 (화면에 받은 행만 브라우저에서 정렬 → 서버 다시 조회 없음). 머리글 클릭: 오름차순 → 내림차순 → 기본 순서
 const NUMERIC_SORT = new Set(COLUMNS.filter((column) => column.type).map((column) => column.key));
 const textCollator = new Intl.Collator('ko', { numeric: true, sensitivity: 'base' });
@@ -152,8 +154,10 @@ const GroupBlock = memo(function GroupBlock({ group, rows, startIndex, collapsed
       <td className={TD} colSpan={COLUMNS.length} data-with-column-border="true">
         <span className={pageClasses.groupTitle}>
           {collapsed ? <IconChevronRight size={14} /> : <IconChevronDown size={14} />}
-          매출처 : <b>{group.customname || '(거래처 없음)'}</b>
-          <span className={pageClasses.groupMeta}>{Number(group.line_count).toLocaleString()}건 · 이익 {money(group.profit_amt)}원 · 마진 {group.margin_rate === null || group.margin_rate === undefined ? '–' : `${marginText(group.margin_rate)}%`}</span>
+          {isReturnLoss(group) ? '매입반품 · 매입처' : '매출처'} : <b>{group.customname || '(거래처 없음)'}</b>
+          {isReturnLoss(group)
+            ? <span className={pageClasses.groupMeta}>{Number(group.line_count).toLocaleString()}건 · 반품하면서 돌려받지 못한 운반비 등 {money(Math.abs(Number(group.profit_amt) || 0))}원</span>
+            : <span className={pageClasses.groupMeta}>{Number(group.line_count).toLocaleString()}건 · 이익 {money(group.profit_amt)}원 · 마진 {group.margin_rate === null || group.margin_rate === undefined ? '–' : `${marginText(group.margin_rate)}%`}</span>}
         </span>
       </td>
     </tr>
@@ -226,7 +230,7 @@ export default function GrossProfit() {
       setCollapsed(many ? new Set((response.data.groups || []).map(groupKey)) : new Set());
       setAutoCollapsed(many);
     } catch (error) {
-      if (id === requestId.current) notifications.show({ title: '매출이익분석 조회 실패', message: apiErrorMessage(error, '매출이익분석을 불러오지 못했습니다.'), color: 'red' });
+      if (id === requestId.current) notifications.show({ title: '매출이익 현황 조회 실패', message: apiErrorMessage(error, '매출이익 현황을 불러오지 못했습니다.'), color: 'red' });
     } finally {
       if (id === requestId.current) setLoading(false);
     }
@@ -256,7 +260,8 @@ export default function GrossProfit() {
     });
     const result = [];
     const compare = sort.key ? compareBy(sort.key, sort.dir) : null;
-    const groups = compare && GROUP_SORT_KEYS.has(sort.key) ? [...data.groups].sort(compare) : data.groups;
+    const groups = compare && GROUP_SORT_KEYS.has(sort.key)
+      ? [...data.groups].sort((a, b) => (isReturnLoss(a) - isReturnLoss(b)) || compare(a, b)) : data.groups;
     groups.forEach((group) => {
       const groupRows = byGroup.get(groupKey(group)) || [];
       const rows = compare ? [...groupRows].sort(compare) : groupRows;
@@ -290,7 +295,7 @@ export default function GrossProfit() {
     const sheetRows = [];
     blocks.forEach(({ group, rows, startIndex }) => {
       rows.forEach((row, offset) => sheetRows.push(toRow(row, startIndex + offset + 1)));
-      sheetRows.push(summaryRow(group, `소계 (${group.customname || ''})`));
+      sheetRows.push(summaryRow(group, `소계 (${isReturnLoss(group) ? '매입반품 · ' : ''}${group.customname || ''})`));
     });
     if (total) sheetRows.push(summaryRow(total, '합계'));
     const XLSX = await loadXLSXOrNotify();
@@ -298,8 +303,8 @@ export default function GrossProfit() {
     const workbook = XLSX.utils.book_new();
     const worksheet = XLSX.utils.json_to_sheet(sheetRows);
     applyExcelHeaderStyle(worksheet, COLUMNS.length);
-    XLSX.utils.book_append_sheet(workbook, worksheet, '매출이익분석');
-    XLSX.writeFile(workbook, `매출이익분석_${filters.date_from.replaceAll('-', '')}_${filters.date_to.replaceAll('-', '')}.xlsx`);
+    XLSX.utils.book_append_sheet(workbook, worksheet, '매출이익현황');
+    XLSX.writeFile(workbook, `매출이익현황_${filters.date_from.replaceAll('-', '')}_${filters.date_to.replaceAll('-', '')}.xlsx`);
   }, [blocks, data.items.length, filters, total]);
 
   // 리본: 최신 핸들러는 ref로, 엑셀 사용 가능 여부가 바뀔 때만 다시 등록

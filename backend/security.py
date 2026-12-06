@@ -58,7 +58,7 @@ def company_menuids(companyid: str, authority: str, menuids) -> frozenset:
 # 사업장의 MASTER(모스코 MASTER 를 추가한 경우)는 그 사업장 메뉴가 모두 열린다
 # (고객사등록 같은 모스코 전용 기능은 모스코로 전환해서 쓴다 — 회사 범위가 지금 사업장이므로).
 # 모스코(001)에는 사업장 계정을 두지 않는다 (플랫폼 권한 보호): 모스코 직원은 다른 사업장으로 가도 되지만 반대는 안 된다.
-SITE_DENIED_MESSAGE = "이 사업장에 들어갈 수 없습니다. 다시 로그인해 주세요."
+SITE_DENIED_MESSAGE = "이 사업장에 들어갈 수 없게 되었으니 다시 로그인해 주세요."
 
 
 def _load_sites(cursor, home: str, email: str) -> list[dict]:

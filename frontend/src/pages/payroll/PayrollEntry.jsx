@@ -191,7 +191,7 @@ export default function PayrollEntry() {
           gridPending.current.delete(email);
           setGridEdits((now) => (now[email] ? { ...now, [email]: { ...now[email], ...Object.fromEntries(DED_ITEMS.map((d) => [d.key, result[d.key]])) } } : now));
         } catch (error) {
-          notifications.show({ title: '공제 계산 실패', message: `${staffLabel(item)} 급여: ${apiErrorMessage(error, '공제를 계산하지 못했습니다.')}`, color: 'red' });
+          notifications.show({ title: '공제 계산 실패', message: `${staffLabel(item)}의 공제를 계산하지 못했습니다. ${apiErrorMessage(error, '')}`.trim(), color: 'red' });
         }
       }, 300);
       return { ...cur, [email]: row };
@@ -281,9 +281,9 @@ export default function PayrollEntry() {
         setDraft((cur) => (cur ? { ...cur, ...Object.fromEntries(DED_ITEMS.map((item) => [item.key, result[item.key]])) } : cur));
         if (notify) {
           notifications.show({
-            title: '공제 다시 계산',
+            title: result.pay_total > 0 ? '공제 계산 완료' : '공제 계산 확인',
             message: result.pay_total > 0
-              ? `공제 합계 ${won(result.ded_total)}원 · 실지급액 ${won(result.net_pay)}원 (과세 지급액 ${won(result.taxable)}원 기준)`
+              ? `공제 합계는 ${won(result.ded_total)}원, 실지급액은 ${won(result.net_pay)}원입니다 (과세 지급액 ${won(result.taxable)}원 기준).`
               : '지급항목이 없어 공제가 0원입니다. 기본급 등 지급항목을 먼저 입력해 주세요.',
             color: result.pay_total > 0 ? 'teal' : 'yellow',
           });
@@ -354,7 +354,7 @@ export default function PayrollEntry() {
   };
 
   const generate = () => {
-    if (!paydate) { notifications.show({ title: '전월 불러오기', message: '지급일을 먼저 입력해 주세요.', color: 'red' }); return; }
+    if (!paydate) { notifications.show({ title: '전월 불러오기 확인', message: '지급일을 먼저 입력해 주세요.', color: 'red' }); return; }
     withLeave(() => { void runGenerate(); });
   };
   const runGenerate = async () => {
@@ -362,8 +362,8 @@ export default function PayrollEntry() {
     try {
       const { data: result } = await axios.post('/api/payroll/generate', { payym, paydate }, authConfig());
       notifications.show({
-        title: '전월 불러오기',
-        message: result.created ? `${result.created}명의 급여를 만들었습니다 (지난달에서 복사 ${result.copied}명).` : '새로 만들 재직자가 없습니다.',
+        title: '전월 불러오기 완료',
+        message: result.created ? `${result.created}명의 급여를 만들었습니다 (지난달에서 복사 ${result.copied}명).` : '급여를 새로 만들 재직자가 없습니다.',
         color: 'teal',
       });
       setDirty(false);

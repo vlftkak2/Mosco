@@ -402,7 +402,7 @@ export default function MainLayout({ children }) {
   // 저장하지 않은 변경이 있는 탭을 닫을 때 확인 창 ({ kind: 'one', path } | { kind: 'all' })
   const [pendingClose, setPendingClose] = useState(null);
   // 사업장 전환: 새 토큰을 받아 그 사업장 홈으로 다시 연다 (열린 탭 · 화면은 모두 새로). 다른 탭은 sessionGuard 가 따라 다시 연다.
-  const switchSite = useCallback(async (companyid) => {
+  const switchSite = useCallback(async (companyid, next = '/HomePage') => {
     try {
       const { data } = await axios.post('/api/switch-site', { companyid }, { headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } });
       localStorage.setItem('access_token', data.access_token);
@@ -411,11 +411,23 @@ export default function MainLayout({ children }) {
       localStorage.setItem('user_authority', data.user_authority);   // 모스코 MASTER 는 다른 사업장에선 관리자(SUBMASTER)
       try { localStorage.setItem(`last_login_company:${String(data.user_email || '').toLowerCase()}`, data.user_company); } catch { /* 기억 못 해도 전환은 한다 */ }
       clearAllDirty();
-      window.location.assign('/HomePage');
+      window.location.assign(next);
     } catch (error) {
       notifications.show({ title: '사업장 전환 실패', message: error?.response?.data?.detail || '사업장을 전환하지 못했습니다.', color: 'red' });
     }
   }, []);
+  // 화면에서 사업장 전환을 요청할 때 (예: 다른 사업장에서 휴가신청서 → 소속 사업장으로 전환) — components/common/HomeSiteNote
+  //  헤더의 사업장 전환과 같이, 저장하지 않은 탭이 있으면 먼저 확인한다 (전환하면 열린 화면이 모두 새로 열린다)
+  useEffect(() => {
+    const onSwitch = (event) => {
+      const { companyid, next = '/HomePage' } = event.detail || {};
+      if (!companyid) return;
+      if (anyDirty(workTabs.map((tab) => tab.path))) { setPendingClose({ kind: 'site', companyid, next }); return; }
+      void switchSite(companyid, next);
+    };
+    window.addEventListener('erp:switch-site', onSwitch);
+    return () => window.removeEventListener('erp:switch-site', onSwitch);
+  }, [switchSite, workTabs]);
   const closePageTab = useCallback((event, path, force = false) => {
     event?.stopPropagation?.();
     if (!force && isDirty(path)) { setPendingClose({ kind: 'one', path }); return; }
@@ -993,7 +1005,7 @@ const menuAccessContextValue = useMemo(() => ({
             if (target?.kind === 'all') closeAllTabs(true);
             else if (target?.kind === 'others') closeOtherTabs(true);
             else if (target?.kind === 'refresh') { if (target.path === pathname) refreshCurrentTab(true); }
-            else if (target?.kind === 'site') void switchSite(target.companyid);
+            else if (target?.kind === 'site') void switchSite(target.companyid, target.next);
             else if (target?.path) closePageTab(null, target.path, true);
           }}
           target={pendingClose?.kind === 'one' || pendingClose?.kind === 'refresh' ? findMenuLabel(mockdata, pendingClose.path) : undefined} />
@@ -1004,8 +1016,8 @@ const menuAccessContextValue = useMemo(() => ({
             setApprovalNotice(null);
             navigate('/EApprovalMine', { state: { request: requestno ? { requestno } : null } });
           }}
-          icon={<IconHourglass size={24} stroke={1.8} />} title={`${approvalNotice?.label ? `${approvalNotice.label} ` : ''}승인을 요청했습니다`}
-          target={approvalNotice?.requestno} message={approvalNotice?.reason_text ? `${approvalNotice.reason_text} 승인 후 자동으로 반영됩니다.` : "승인 후 자동으로 반영됩니다."}
+          icon={<IconHourglass size={24} stroke={1.8} />} title={`${approvalNotice?.label ? `${approvalNotice.label} ` : ''}승인 요청 완료`}
+          target={approvalNotice?.requestno} message={`${approvalNotice?.reason_text ? `${approvalNotice.reason_text} ` : ''}승인을 요청했으며, 승인되면 자동으로 반영됩니다.`}
           note="진행 상황은 결재 › 보낸문서함에서 확인할 수 있습니다." cancelLabel="닫기" confirmLabel="내 요청 보기" />
 
         <Modal opened={pwModalOpened} onClose={closePwModal} centered size={380} withCloseButton={false} padding={0} radius={16}
@@ -1051,6 +1063,7 @@ const menuAccessContextValue = useMemo(() => ({
         </AppShell.Section>
         <AppShell.Section grow className={classes.navScroll}>
           <SidebarNav items={visibleMockdata} pathname={pathname} collapsed={sidebarCollapsed} onExpand={expandSidebar} query={menuQuery}
+            loaded={myPermissionsLoaded || isPlatformMaster}
             favoriteIds={favoriteIds} onToggleFavorite={toggleFavorite} onReorderFavorites={reorderFavorites} />
         </AppShell.Section>
       </AppShell.Navbar>
@@ -1175,8 +1188,8 @@ const TOAST_MS = 8000;
 const TOAST_BADGE = { todo: '결', rejected: '반', approved: '승' };
 const TOAST_HEAD = {
   todo: (n) => (n > 1 ? `새 결재 요청 ${n}건` : '새 결재 요청'),
-  rejected: (n) => (n > 1 ? `반려된 내 건 ${n}건` : '반려되었습니다'),
-  approved: (n) => (n > 1 ? `승인된 내 건 ${n}건` : '승인되었습니다'),
+  rejected: (n) => (n > 1 ? `결재 반려 ${n}건` : '결재 반려'),
+  approved: (n) => (n > 1 ? `결재 승인 ${n}건` : '결재 승인'),
 };
 function toastEvents(source, data) {
   if (!data) return null;

@@ -9,7 +9,7 @@ board_user = require_menu_access('CUSTOMER_SUPPORT')
 
 @router.get('')
 def list_posts(category: Board.Category = 'notice', keyword: str = Query('', max_length=200),
-               status: Board.Status = '', page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
+               status: Board.Status = '', page: int = Query(1, ge=1), page_size: int = Query(15, ge=1, le=200),
                user: dict = Depends(board_user)):
     return Board.list_posts(user, category, keyword.strip(), page, page_size, status)
 

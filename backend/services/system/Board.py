@@ -1,9 +1,9 @@
 """상담게시판. 회사 · 작성자는 항상 로그인 계정에서 정한다.
 
-탭: 공지사항(notice) · 재고문의(stock) · 고객문의(ai, 예전 이름 AI ERP문의) · 시스템문의(system)
-  - 공지사항   = 운영사(001)만 보고 등록 · 수정 · 삭제 · 상단 고정. 답글 없음.
-  - 고객문의 = 운영사(001)만 보고 답글 (홈페이지 문의가 들어올 탭, 지금은 운영사가 시험 등록 가능)
-  - 재고 · 시스템문의 = 각 회사가 자기 문의를 등록 · 관리, 운영사(001)는 전체 열람 · 답글 · 시험 등록
+운영사 = 모스코(001) + 모스코와 같은 법인 그룹 고객사(모스코 사업장). 지금 들어가 있는 사업장 기준.
+탭: 공지사항(notice) · 재고문의(stock) · 시스템문의(system)   (고객문의 탭은 12/06 삭제)
+  - 공지사항   = 운영사가 등록 · 수정 · 삭제 · 상단 고정, 모든 고객사가 본다. 답글 없음.
+  - 재고 · 시스템문의 = 각 회사가 자기 문의를 등록 · 관리, 운영사는 전체 열람 · 답글 · 시험 등록
 처리상태(답글이 있는 탭): 답글 없음 = waiting(답변대기), 마지막 답글이 운영사 = answered(답변완료),
                          마지막 답글이 문의 회사 = followup(추가문의)
 답글: 작성자만 수정, 작성자 · 운영사가 삭제.
@@ -14,15 +14,33 @@ from fastapi import HTTPException
 from psycopg2.extras import RealDictCursor
 from pydantic import BaseModel, ConfigDict, Field
 
+from time import monotonic
+
 from db import connect
 
-Category = Literal['notice', 'stock', 'ai', 'system']
+Category = Literal['notice', 'stock', 'system']
 Status = Literal['', 'waiting', 'followup', 'answered']
-CATEGORIES = ('notice', 'stock', 'ai', 'system')
+CATEGORIES = ('notice', 'stock', 'system')
 COMPANY_TABS = ('stock', 'system')  # 회사가 쓰는 문의 탭
-NO_REPLY = ('notice', 'ai')         # 답글 없는 탭
+NO_REPLY = ('notice',)              # 답글 없는 탭
 PINNABLE = ('notice',)              # 상단 고정할 수 있는 탭
 OPERATOR = '001'
+# 운영사 고객사: 모스코(001) + 모스코와 같은 법인 그룹(모스코 사업장). SQL 안에서 쓰는 목록 (답변완료 판단)
+OPERATOR_COMPANIES_SQL = """(SELECT oc.companyid FROM company01t oc
+    WHERE oc.companyid = '001'
+       OR (oc.company_group IS NOT NULL
+           AND oc.company_group = (SELECT og.company_group FROM company01t og WHERE og.companyid = '001')))"""
+_OPERATOR_CACHE = {'until': 0.0, 'ids': frozenset({OPERATOR})}
+
+
+def operator_companies() -> frozenset:
+    """운영사 고객사 코드 (10초 기억 — 고객사등록에서 법인 그룹을 바꾸면 곧 반영)."""
+    if monotonic() >= _OPERATOR_CACHE['until']:
+        with connect() as connection, connection.cursor() as cursor:
+            cursor.execute(OPERATOR_COMPANIES_SQL.strip()[1:-1])
+            _OPERATOR_CACHE['ids'] = frozenset(row[0] for row in cursor.fetchall()) | {OPERATOR}
+        _OPERATOR_CACHE['until'] = monotonic() + 10
+    return _OPERATOR_CACHE['ids']
 
 
 class PostInput(BaseModel):
@@ -40,7 +58,7 @@ class ReplyInput(BaseModel):
 
 
 def is_operator(user):
-    return user['companyid'] == OPERATOR
+    return user['companyid'] in operator_companies()
 
 
 def can_create(user, category):
@@ -48,13 +66,13 @@ def can_create(user, category):
 
 
 def visible_categories(user):
-    return CATEGORIES if is_operator(user) else COMPANY_TABS
+    return CATEGORIES   # 공지사항은 모든 고객사가 본다 (쓰기는 운영사만)
 
 
 def visibility(user):
     if is_operator(user):
         return 'TRUE', []
-    return "(category IN ('stock', 'system') AND companyid = %s)", [user['companyid']]
+    return "(category = 'notice' OR (category IN ('stock', 'system') AND companyid = %s))", [user['companyid']]
 
 
 def permissions(item, user):
@@ -64,14 +82,15 @@ def permissions(item, user):
         is_operator(user) or item['companyid'] == user['companyid']
     )
     item['can_pin'] = is_operator(user) and item['category'] in PINNABLE
+    item['operator'] = item['companyid'] in operator_companies()   # 운영사가 쓴 글 (화면 '운영사' 표시)
     return item
 
 
 # 목록 · 상세 공통: 답글 수 · 마지막 답글 회사 · 처리상태
 _STATUS_SQL = """
-    CASE WHEN b.category IN ('notice', 'ai') THEN b.category
+    CASE WHEN b.category = 'notice' THEN b.category
          WHEN lr.last_company IS NULL THEN 'waiting'
-         WHEN lr.last_company = '001' THEN 'answered'
+         WHEN lr.last_company IN """ + OPERATOR_COMPANIES_SQL + """ THEN 'answered'
          ELSE 'followup' END
 """
 _LATEST_REPLY_JOIN = """
@@ -141,12 +160,14 @@ def with_replies(cursor, item, user=None):
     cursor.execute('''SELECT id, companyid, companyname, created_name, created_by, content, created_at, updated_at, updated_name
                       FROM boardreply01t WHERE board_id=%s ORDER BY created_at, id''', (item['id'],))
     replies = cursor.fetchall()
+    operators = operator_companies()
+    replies = [dict(reply, operator=reply.get('companyid') in operators) for reply in replies]
     if user is not None:
         replies = [dict(reply, can_edit=reply_can_edit(reply, user), can_delete=reply_can_delete(reply, user)) for reply in replies]
     item['replies'] = replies
     last = replies[-1] if replies else None
     item['status'] = (item['category'] if item['category'] in NO_REPLY else 'waiting' if not last
-                      else 'answered' if last.get('companyid') == OPERATOR else 'followup')
+                      else 'answered' if last.get('companyid') in operators else 'followup')
     return item
 
 

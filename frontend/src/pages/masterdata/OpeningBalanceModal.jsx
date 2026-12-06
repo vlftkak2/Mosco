@@ -90,8 +90,11 @@ export default function OpeningBalanceModal({ opened, onClose, canEdit, onApplie
       const codeIndex = findColumn(headers, 'customercode');
       const recvIndex = findColumn(headers, 'openingreceivable');
       const payIndex = findColumn(headers, 'openingpayable');
-      if (codeIndex < 0 || (recvIndex < 0 && payIndex < 0)) {
-        throw new Error('첫 줄에 "거래처코드"와 "기초 미수금"·"기초 미지급금" 제목이 있어야 합니다. [양식 받기]로 받은 파일을 사용해 주세요.');
+      // 세 칸이 모두 있어야 한다: 한 칸이라도 없으면 그 금액이 모든 거래처에서 0원으로 바뀌므로 막는다
+      const missing = [[codeIndex, '거래처코드'], [recvIndex, '기초 미수금'], [payIndex, '기초 미지급금']]
+        .filter(([index]) => index < 0).map(([, label]) => `"${label}"`);
+      if (missing.length) {
+        throw new Error(`첫 줄에 ${missing.join('·')} 제목이 없습니다. [양식 받기]로 받은 파일에서 금액만 고쳐 올려 주세요.`);
       }
       parsed = [];
       table.slice(1).forEach((cells, index) => {
@@ -99,8 +102,8 @@ export default function OpeningBalanceModal({ opened, onClose, canEdit, onApplie
         if (!code) return;
         parsed.push({
           rowno: index + 2, customercode: code,
-          openingreceivable: recvIndex >= 0 ? String(cells[recvIndex] ?? '') : '',
-          openingpayable: payIndex >= 0 ? String(cells[payIndex] ?? '') : '',
+          openingreceivable: String(cells[recvIndex] ?? ''),
+          openingpayable: String(cells[payIndex] ?? ''),
         });
       });
       if (!parsed.length) throw new Error('거래처코드가 있는 행이 없습니다.');
@@ -127,7 +130,7 @@ export default function OpeningBalanceModal({ opened, onClose, canEdit, onApplie
   };
 
   const apply = async () => {
-    if (!preview?.changed_count) return;
+    if (!preview?.changed_count || preview.pending_count > 0) return;
     setBusy('apply');
     try {
       const { data } = await send(rows, false);
@@ -158,12 +161,13 @@ export default function OpeningBalanceModal({ opened, onClose, canEdit, onApplie
       {preview && <div className={pickerClasses.criteria}>
         <span><b>변경</b>{preview.changed_count.toLocaleString()}곳</span>
         <span><b>그대로</b>{preview.unchanged_count.toLocaleString()}곳</span>
+        {preview.pending_count > 0 && <span style={{ color: 'var(--dk-tx-c92a2a, #c92a2a)' }}><b>승인 대기</b>{preview.pending_count.toLocaleString()}곳 — 이 거래처들은 승인 대기 중인 요청이 처리된 뒤 반영할 수 있습니다. 파일에서 원래 금액으로 되돌리면 나머지는 반영됩니다.</span>}
         <span style={preview.missing_count ? { color: 'var(--dk-tx-c2561b, #c2561b)' } : undefined}><b>코드 없음</b>{preview.missing_count.toLocaleString()}곳{preview.missing_count ? ` (${preview.missing.slice(0, 5).map((item) => `${item.rowno}행 ${item.customercode}`).join(', ')}${preview.missing_count > 5 ? ' …' : ''}) — 반영하지 않습니다` : ''}</span>
       </div>}
     </>}
     listTitle="바뀌는 거래처" count={preview ? preview.changed_count : 0} listHint={preview ? '반영 전 금액 → 반영 후 금액' : '엑셀을 올리면 바뀌는 거래처가 여기에 나옵니다'}
     selectedCount={preview?.changed_count || 0} selectionLabel="바뀜"
-    onApply={apply} applyLabel="반영" applying={busy === 'apply'} applyDisabled={!canEdit || !preview?.changed_count || Boolean(busy)}>
+    onApply={apply} applyLabel="반영" applying={busy === 'apply'} applyDisabled={!canEdit || !preview?.changed_count || preview?.pending_count > 0 || Boolean(busy)}>
     <table className={pickerClasses.table} style={{ width: '100%', minWidth: 760 }} aria-label="바뀌는 거래처">
       <colgroup><col style={{ width: 60 }} /><col style={{ width: 120 }} /><col /><col style={{ width: 220 }} /><col style={{ width: 220 }} /></colgroup>
       <thead><tr><th className={pickerClasses.center}>엑셀 행</th><th>거래처코드</th><th>거래처명</th><th className={pickerClasses.right}>기초 미수금</th><th className={pickerClasses.right}>기초 미지급금</th></tr></thead>
@@ -171,7 +175,10 @@ export default function OpeningBalanceModal({ opened, onClose, canEdit, onApplie
         {changed.map((item) => <tr key={item.customercode} style={{ cursor: 'default' }}>
           <td className={pickerClasses.center}>{item.rowno}</td>
           <td>{item.customercode}</td>
-          <td title={item.customername}>{item.customername}</td>
+          <td title={item.pending_requestno ? `승인 대기 중인 요청 ${item.pending_requestno}이 있어 반영할 수 없습니다` : item.customername}>
+            {item.pending_requestno && <Text span size="xs" fw={700} c="red" mr={6}>승인 대기 {item.pending_requestno}</Text>}
+            {item.customername}
+          </td>
           <td className={pickerClasses.right}>{won(item.before_receivable)} → <b>{won(item.after_receivable)}</b></td>
           <td className={pickerClasses.right}>{won(item.before_payable)} → <b>{won(item.after_payable)}</b></td>
         </tr>)}

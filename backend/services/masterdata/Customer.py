@@ -1,3 +1,4 @@
+import re
 import db as _shared_db
 from psycopg2.extras import execute_values
 from config import DB_CONFIG
@@ -362,6 +363,57 @@ def CustomerCreate(item: CustomModifyRequest, actor: str | None = None):
             conn.close() 
 
 
+def _name_key(value) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip().lower()
+
+
+_NAME_SQL = r"LOWER(BTRIM(REGEXP_REPLACE({}, '\s+', ' ', 'g')))"
+
+
+def bulk_name_conflict(cursor, companyid: str, items, include_pending: bool = False) -> str | None:
+    """엑셀 일괄등록: 같은 거래처명이 파일 안 · 이미 등록된 거래처 · (선택) 승인 대기 중인 등록 요청에 있으면 알릴 문장.
+    같은 파일을 다시 올려 같은 거래처가 두 번 등록되는 것을 막는다. 없으면 None."""
+    keys, seen, repeated = [], set(), []
+    for item in items:
+        key = _name_key(item.customername)
+        if key in seen and item.customername not in repeated:
+            repeated.append(item.customername)
+        seen.add(key)
+        keys.append(key)
+    if repeated:
+        return f"파일 안에 같은 거래처명이 두 번 이상 있습니다: {', '.join(repeated[:10])}"
+    cursor.execute(
+        f"SELECT customername, customercode FROM customer01t WHERE companyid = %s AND {_NAME_SQL.format('customername')} = ANY(%s) ORDER BY customercode",
+        (companyid, keys),
+    )
+    taken = [f"{name} ({code})" for name, code in cursor.fetchall()]
+    if taken:
+        return f"이미 등록된 거래처명이 있습니다: {', '.join(taken[:10])}{' 외' if len(taken) > 10 else ''}"
+    if include_pending:
+        cursor.execute(
+            f"""SELECT q.requestno, x->>'customername'
+                FROM approval_request01t q
+                CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN q.op = 'bulk_create' THEN COALESCE(q.payload#>'{{data,items}}', '[]'::jsonb)
+                                                            ELSE jsonb_build_array(q.payload#>'{{data,item}}') END) x
+                WHERE q.companyid = %s AND q.target = 'CUSTOMER' AND q.op IN ('create', 'bulk_create')
+                  AND q.status IN ('PENDING', 'PROCESSING') AND {_NAME_SQL.format("x->>'customername'")} = ANY(%s)
+                ORDER BY q.requestno""",
+            (companyid, keys),
+        )
+        waiting = [f"{name} ({requestno})" for requestno, name in cursor.fetchall()]
+        if waiting:
+            return f"승인 대기 중인 등록 요청에 같은 거래처명이 있습니다: {', '.join(waiting[:10])}{' 외' if len(waiting) > 10 else ''}"
+    return None
+
+
+def ensure_bulk_names_free(companyid: str, items) -> None:
+    """승인요청을 만들기 전 검사: 같은 거래처명이 있으면 ValueError."""
+    with _shared_db.connect() as connection, connection.cursor() as cursor:
+        message = bulk_name_conflict(cursor, companyid, items, include_pending=True)
+    if message:
+        raise ValueError(message + ". 해당 행을 지우고 다시 올려 주세요.")
+
+
 def CustomerBulkCreate(items: List[CustomModifyRequest], actor: str | None = None):
     """Insert a customer batch in one database operation and one transaction."""
     if not items:
@@ -384,6 +436,9 @@ def CustomerBulkCreate(items: List[CustomModifyRequest], actor: str | None = Non
             requested_codes = [(item.customercode or "").strip() for item in items]
             if any(not (item.customername or "").strip() for item in items):
                 return {"success": False, "message": "엑셀 일괄등록은 거래처명이 필수입니다."}
+            name_conflict = bulk_name_conflict(cursor, companyid, items)
+            if name_conflict:
+                return {"success": False, "message": name_conflict + ". 해당 행을 지우고 다시 올려 주세요."}
             normalized_codes = [code.casefold() for code in requested_codes if code]
             if len(normalized_codes) != len(set(normalized_codes)):
                 return {"success": False, "message": "업로드 파일에 중복된 거래처코드가 있습니다."}
@@ -738,6 +793,31 @@ def OpeningBalanceApply(companyid: str, rows: List[OpeningBalanceRow], dry_run: 
                 "before_payable": pay, "after_payable": row.openingpayable,
             })
 
+        # 승인 대기 중인 거래처 요청: 금액이 실제로 바뀌는 거래처만 본다.
+        # (대기 요청이 나중에 승인되면 새 기초잔액을 옛 값으로 덮어쓸 수 있으므로 막는다. 금액을 고치지 않은 거래처는 상관없다.)
+        pending = []
+        if changed:
+            cursor.execute(
+                """SELECT DISTINCT ON (LOWER(ref_no)) LOWER(ref_no), requestno FROM approval_request01t
+                   WHERE companyid = %s AND target = 'CUSTOMER' AND status IN ('PENDING', 'PROCESSING')
+                     AND LOWER(ref_no) = ANY(%s)
+                   ORDER BY LOWER(ref_no), createdat""",
+                (companyid, [item["customercode"].lower() for item in changed]),
+            )
+            waiting = dict(cursor.fetchall())
+            for item in changed:
+                requestno = waiting.get(item["customercode"].lower())
+                if requestno:
+                    item["pending_requestno"] = requestno
+                    pending.append({"rowno": item["rowno"], "customercode": item["customercode"],
+                                    "customername": item["customername"], "requestno": requestno})
+        if not dry_run and pending:
+            names = ", ".join(f"{item['customercode']} ({item['requestno']})" for item in pending[:5])
+            return {"success": False, "pending": True,
+                    "message": f"승인 대기 중인 요청이 있는 거래처는 기초잔액을 바꿀 수 없습니다: {names}"
+                               f"{f' 외 {len(pending) - 5}곳' if len(pending) > 5 else ''}. "
+                               "요청이 처리된 뒤 다시 반영하거나, 그 거래처 줄을 파일에서 원래 금액으로 되돌려 주세요."}
+
         if not dry_run and changed:
             _ensure_opening_editable(cursor, companyid)
             for start in range(0, len(changed), 500):
@@ -757,5 +837,7 @@ def OpeningBalanceApply(companyid: str, rows: List[OpeningBalanceRow], dry_run: 
         "success": True,
         "applied": not dry_run,
         "changed_count": len(changed), "unchanged_count": len(unchanged), "missing_count": len(missing),
-        "changed": changed[:300], "missing": missing[:100],
+        # 승인 대기 거래처를 목록 앞에 둔다 (300곳 넘게 바뀌어도 화면에 보이게)
+        "changed": sorted(changed, key=lambda item: not item.get("pending_requestno"))[:300], "missing": missing[:100],
+        "pending_count": len(pending), "pending": pending[:100],
     }

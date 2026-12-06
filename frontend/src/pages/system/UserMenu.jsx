@@ -55,7 +55,7 @@ const MENU_SECTIONS = [
     menuids: ['AI_ORDER_RECOGNITION', 'AI_ORDER_MANAGEMENT', 'AI_OPTIMIZATION', 'ITEM_PROCESS_REGISTER', 'ITEM_PROCESS_SEARCH', 'ITEM_PROCESS_MASTER'],
   },
   { label: '재고', menuids: ['STOCK_CURRENT', 'STOCK_HISTORY', 'STOCK_INITIAL', 'INOUTMOVE_REGISTER', 'INOUTMOVE_SEARCH'] },
-  { label: '자금', menuids: ['RECEIPT_PAYMENT', 'RECEIPT_PAYMENT_SEARCH', 'INSTRUMENT_STATUS', 'CUSTOMER_LEDGER', 'CUSTOMER_BALANCE_DASHBOARD'] },
+  { label: '자금', menuids: ['RECEIPT_PAYMENT', 'RECEIPT_PAYMENT_SEARCH', 'INSTRUMENT_STATUS', 'CUSTOMER_LEDGER', 'CUSTOMER_BALANCE_DASHBOARD', 'TAX_INVOICE'] },
   // 메뉴(화면) 하나에 권한 하나 (0028). 결재설정만 구역이 둘이라 권한도 둘 (전자결재 · 승인 통제)
   {
     label: '인사',
@@ -474,7 +474,7 @@ export default function UserMenu() {
                             : !companyid
                               ? '고객사를 선택해 주세요.'
                               : isPlatformMaster && companyid === '001'
-                                ? '최종관리자 말고는 등록된 모스코 계정이 없습니다. 최종관리자는 모든 메뉴를 쓸 수 있어 설정하지 않습니다.'
+                                ? '플랫폼 관리자는 모든 메뉴를 쓰므로 설정할 모스코 계정이 없습니다.'
                                 : isPlatformMaster
                                   ? '선택한 고객사에 메뉴 권한을 관리할 계정이 없습니다.'
                                   : '등록된 계정이 없습니다. 고객사관리에서 계정을 추가해 주세요.'}

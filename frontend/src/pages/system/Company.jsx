@@ -386,6 +386,7 @@ export default function Company() {
       setDraft(normalizeCompany({ ...draft, ...data.item }));
       setIsNew(false);
       notifications.show({ title: creating ? '등록 완료' : '수정 완료', message: '고객사 정보를 저장했습니다.', color: 'teal' });
+      window.dispatchEvent(new Event('menu-permissions-changed'));   // 상단 사업장 전환 목록 · 내 메뉴를 바로 다시 읽는다
       await loadCompanies();
     } catch (error) {
       const message = errorMessage(error, '고객사 정보를 저장하지 못했습니다.');
@@ -408,6 +409,7 @@ export default function Company() {
     try {
       await axios.delete(`/api/companies/${encodeURIComponent(selectedId)}`, authConfig());
       notifications.show({ title: '삭제 완료', message: `${draft.companyname || selectedId} 고객사를 삭제했습니다.`, color: 'teal' });
+      window.dispatchEvent(new Event('menu-permissions-changed'));   // 상단 사업장 전환 목록 · 내 메뉴를 바로 다시 읽는다
       setDeleteOpen(false);
       selectedIdRef.current = '';
       setSelectedId('');

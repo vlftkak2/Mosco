@@ -137,7 +137,7 @@ def _connect():
 
 def _validate_authority_company(companyid: str, authority: str):
     if authority == "MASTER" and companyid != "001":
-        raise ValueError("최종관리자 권한은 모스코 계정에만 줄 수 있습니다.")
+        raise ValueError("플랫폼 관리자 권한은 모스코 계정에만 줄 수 있습니다.")
     if authority == "SUBMASTER" and companyid == "001":
         raise ValueError("고객사 관리자 권한은 고객사 계정에만 줄 수 있습니다.")
 
@@ -229,7 +229,7 @@ def _lock_active_company(cursor, companyid: str):
     return companyname, int(licensed_seats or 0)
 
 
-SITE_ACCOUNT_PASSWORD_MESSAGE = "사업장 계정의 비밀번호는 원래 계정에서 바꿉니다."
+SITE_ACCOUNT_PASSWORD_MESSAGE = "사업장 계정의 비밀번호는 로그인하는 고객사의 계정에서 바꿔 주세요."
 
 
 def _site_link_home(cursor, companyid: str, email: str) -> dict | None:
@@ -237,7 +237,7 @@ def _site_link_home(cursor, companyid: str, email: str) -> dict | None:
     if companyid == "001":
         return None
     cursor.execute(
-        """SELECT u.companyid, u.email, c.companyname, UPPER(COALESCE(u.authority, 'USER')) AS authority
+        """SELECT u.companyid, u.email, c.companyname, UPPER(COALESCE(u.authority, 'USER')) AS authority, u.username
            FROM user01t u
            JOIN company01t c ON c.companyid = u.companyid
            JOIN company01t t ON t.companyid = %s
@@ -248,6 +248,25 @@ def _site_link_home(cursor, companyid: str, email: str) -> dict | None:
     )
     row = cursor.fetchone()
     return dict(row) if row else None
+
+
+def check_new_email(companyid: str, email: str) -> dict:
+    """새 계정 화면에서 이메일을 넣었을 때 어떻게 등록될지 미리 알려 준다 (저장 규칙은 create_user 와 같다).
+    new = 새 로그인 계정(비밀번호 필요) · site = 같은 법인 그룹 로그인 계정 → 사업장 계정(비밀번호 없음, 이름 · 권한은 원래 계정 것)
+    exists = 이 고객사에 이미 있음 · taken = 다른 곳에서 쓰는 이메일(어느 회사인지는 알려 주지 않는다)"""
+    email = str(email or "").strip()
+    with _connect() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+        cursor.execute("SELECT 1 FROM user01t WHERE companyid = %s AND LOWER(email) = LOWER(%s) LIMIT 1", (companyid, email))
+        if cursor.fetchone():
+            return {"status": "exists"}
+        cursor.execute("SELECT 1 FROM user01t WHERE LOWER(email) = LOWER(%s) AND home_companyid IS NULL LIMIT 1", (email,))
+        if not cursor.fetchone():
+            return {"status": "new"}
+        home = _site_link_home(cursor, companyid, email)
+        if not home:
+            return {"status": "taken"}
+        return {"status": "site", "home_companyid": home["companyid"], "home_companyname": home["companyname"],
+                "username": home["username"] or "", "authority": home["authority"]}
 
 
 def _has_site_accounts(cursor, companyid: str, email: str) -> bool:
@@ -447,7 +466,7 @@ def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email
                 raise ValueError(SITE_ACCOUNT_PASSWORD_MESSAGE)
             # 사업장 계정의 MASTER 는 모스코(001) 로그인 계정을 추가한 경우에만 (다른 회사 직원을 플랫폼 관리자로 올리지 않는다)
             if data.authority == "MASTER" and current["home_companyid"] != "001":
-                raise ValueError("최종관리자 권한은 모스코 계정에만 줄 수 있습니다.")
+                raise ValueError("플랫폼 관리자 권한은 모스코 계정에만 줄 수 있습니다.")
 
         current_useyn = str(current["useyn"] or "N").upper()
         current_authority = str(current["authority"] or "USER").upper()
@@ -467,7 +486,7 @@ def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email
             # 계정 탈취 방지: 남의 비밀번호는 같은 고객사(모스코 제외)의 관리자만 바꿀 수 있다.
             # 다른 회사 계정 · 모스코(001) 직원 계정의 비밀번호는 모스코 최종관리자(MASTER)만 바꾼다.
             if data.password and not is_self and (data.companyid != actor_companyid or actor_companyid == "001"):
-                raise PermissionError("이 계정의 비밀번호는 모스코 최종관리자만 바꿀 수 있습니다.")
+                raise PermissionError("이 계정의 비밀번호는 모스코 플랫폼 관리자만 바꿀 수 있습니다.")
         if not current["home_companyid"]:
             _validate_authority_company(data.companyid, data.authority)
         next_useyn = data.useyn
@@ -492,7 +511,7 @@ def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email
                 (data.original_email,),
             )
             if cursor.fetchone()["master_count"] == 0:
-                raise ValueError("최종관리자 계정은 한 개 이상 사용 상태로 남아 있어야 합니다.")
+                raise ValueError("플랫폼 관리자 계정은 한 개 이상 사용 상태로 남아 있어야 합니다.")
         if next_useyn == "Y" and current_useyn != "Y":
             cursor.execute("SELECT retiredate FROM user01t WHERE companyid = %s AND LOWER(email) = LOWER(%s)",
                            (data.companyid, data.original_email))
@@ -523,8 +542,7 @@ def update_user(data: UserUpdateInput, *, actor: dict | None = None, actor_email
             if cursor.fetchone():
                 raise ValueError("이미 등록된 이메일입니다.")
             if _has_site_accounts(cursor, data.companyid, data.original_email):
-                raise ValueError("다른 사업장에 사업장 계정이 있는 계정은 이메일을 바꿀 수 없습니다. "
-                                 "사업장 계정을 먼저 지운 뒤 바꿔 주세요.")
+                raise ValueError("다른 고객사에 사업장 계정이 있어 이메일을 바꿀 수 없으니, 사업장 계정을 먼저 지운 뒤 바꿔 주세요.")
         # 결재자의 이메일(로그인 ID)을 바꾸면 결재선 · 대기 중인 결재가 옛 이메일을 가리켜 멈추고 통제가 꺼진다 → 막는다
         if data.email.strip().lower() != data.original_email.strip().lower():
             approver_refs = _approver_references(cursor, data.companyid, data.original_email)
@@ -653,8 +671,7 @@ def delete_user(companyid: str, email: str, *, actor: dict | None = None):
         if not target:
             raise LookupError("삭제할 사용자 계정을 찾을 수 없습니다.")
         if not target["home_companyid"] and _has_site_accounts(cursor, companyid, email):
-            raise ValueError(f"{target['username'] or email} 계정은 다른 사업장에 사업장 계정이 있어 삭제할 수 없습니다. "
-                             "사업장 계정을 먼저 지우거나 사용중지로 바꿔 주세요.")
+            raise ValueError(f"{target['username'] or email} 계정은 다른 고객사에 사업장 계정이 있으니, 사업장 계정을 먼저 지우거나 사용중지로 바꿔 주세요.")
 
         if actor:   # 모스코 MASTER 가 아닌 관리자
             actor_companyid = str(actor.get("companyid") or "")
@@ -679,7 +696,7 @@ def delete_user(companyid: str, email: str, *, actor: dict | None = None):
                 (email,),
             )
             if cursor.fetchone()["master_count"] == 0:
-                raise ValueError("최종관리자 계정은 한 개 이상 사용 상태로 남아 있어야 합니다.")
+                raise ValueError("플랫폼 관리자 계정은 한 개 이상 사용 상태로 남아 있어야 합니다.")
 
         if (
             companyid != "001"

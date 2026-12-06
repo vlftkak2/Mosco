@@ -15,7 +15,8 @@ VIEWER = "ll.viewer@mosco-test.local"     # 휴가현황만
 SETTER = "ll.setter@mosco-test.local"     # 휴가설정만
 EMP = "ll.emp@mosco-test.local"           # 재직 직원
 GONE = "ll.gone@mosco-test.local"         # 2025-06-30 퇴사
-EMAILS = [VIEWER, SETTER, EMP, GONE]
+SITE = "ll.site@mosco-test.local"         # 다른 법인 직원의 사업장 계정 (빠져야 함)
+EMAILS = [VIEWER, SETTER, EMP, GONE, SITE]
 DOC_PREFIX = "LLT"
 
 
@@ -45,6 +46,8 @@ def call(api):
                 (C, email, email.split("@")[0], "N" if retired else "Y", f"LL{i}", sids[email], f"LL{i}", retired))
         if menu:
             execute("INSERT INTO usermenupermission01t (companyid, useremail, menuid, useyn, createdby) VALUES (%s, %s, %s, 'Y', 'pytest')", (C, email, menu))
+    execute("""INSERT INTO user01t (companyid, email, username, password, authority, useyn, usercode, home_companyid)
+               VALUES (%s, %s, 'site', NULL, 'USER', 'Y', 'LLS', 'T02')""", (C, SITE))
     execute("INSERT INTO eappr_leave01t (companyid, companyname, useremail, leaveyear, granted_days, created_by) VALUES (%s, 'T', %s, 2025, 15, 'pytest')", (C, EMP))
     _doc(1, EMP, "APPROVED", "ANNUAL", "2025-01-30", "2025-02-04", 4)      # 1월 2일(목·금) + 2월 2일(월·화)
     _doc(2, EMP, "APPROVED", "HALF_AM", "2025-03-05", "2025-03-05", 0.5)
@@ -83,3 +86,19 @@ def test_numbers_and_months(call):
 def test_retired_left_out_after_their_year(call):
     emails = {r["useremail"] for r in call(VIEWER, 2026).json()["items"]}
     assert EMP in emails and GONE not in emails
+
+
+def test_site_accounts_left_out(call):
+    emails = {r["useremail"] for r in call(VIEWER, 2025).json()["items"]}
+    assert SITE not in emails and EMP in emails
+
+
+def test_my_leave_remain_matches_ledger(call):
+    """나의 휴가 잔여 = 발생 − 사용 − 결재중 (휴가현황 · 휴가설정 · 휴가신청서와 같은 계산, 12/06)."""
+    from services.eapproval import EApproval as eappr
+    mine = eappr.my_leave({"companyid": C, "email": EMP, "menuids": ("EAPPROVAL_LEAVE",)}, 2025)["current"]
+    ledger = next(r for r in call(VIEWER, 2025).json()["items"] if r["useremail"] == EMP)
+    assert (mine["granted"], mine["used"], mine["pending"], mine["remain"]) == (15, 7.5, 1, 6.5)
+    assert mine["remain"] == ledger["remain"]
+    status = eappr.leave_status({"companyid": C, "email": EMP}, 2025)
+    assert status["remain"] == mine["remain"]

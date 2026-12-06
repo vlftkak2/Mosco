@@ -313,7 +313,7 @@ export default function CodeMasterPage() {
       });
       setSelectedRows([]);
     } catch (error) {
-      if (requestId === loadRequestRef.current) notifications.show({ title: 'Unable to load code groups', message: errorMessage(error), color: 'red' });
+      if (requestId === loadRequestRef.current) notifications.show({ title: '기초코드 조회 실패', message: errorMessage(error), color: 'red' });
     } finally {
       if (requestId === loadRequestRef.current) {
         setLoading(false);
@@ -491,6 +491,13 @@ export default function CodeMasterPage() {
         group.groupcode,
         new Set((group.rows || []).map((item) => String(item.code || '').trim())),
       ]));
+      // 같은 그룹에 같은 코드명: 이미 등록된 것 · 파일 안 다른 행과 겹치면 막는다 (코드를 비운 파일을 다시 올려 두 번 등록되는 것 방지)
+      const nameKey = (value) => String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const existingNamesByGroup = new Map(groups.map((group) => [
+        group.groupcode,
+        new Map((group.rows || []).map((item) => [nameKey(item.name), String(item.code || '').trim()])),
+      ]));
+      const namesInFile = new Map();
       let excludedCount = 0;
       normalizedRows.forEach((row) => {
         const rowErrors = [];
@@ -502,6 +509,14 @@ export default function CodeMasterPage() {
         const key = row.code ? `${row.groupcode}:${row.code}` : '';
         if (key && seen.has(key)) rowErrors.push('엑셀 파일 안에 코드 중복');
         if (row.code && existingCodesByGroup.get(row.groupcode)?.has(row.code)) rowErrors.push('이미 등록된 코드');
+        if (row.codename) {
+          const name = nameKey(row.codename);
+          const existingCode = existingNamesByGroup.get(row.groupcode)?.get(name);
+          if (existingCode !== undefined) rowErrors.push(`이미 등록된 코드명(${row.codename}${existingCode ? `, ${existingCode}` : ''})`);
+          const nameKeyInFile = `${row.groupcode}:${name}`;
+          if (namesInFile.has(nameKeyInFile)) rowErrors.push(`${namesInFile.get(nameKeyInFile)}행과 같은 코드명`);
+          else namesInFile.set(nameKeyInFile, row.excelRow);
+        }
         if (rowErrors.length) {
           excludedCount += 1;
           failures.push(`${row.excelRow}행: ${rowErrors.join(', ')}`);
@@ -515,7 +530,7 @@ export default function CodeMasterPage() {
       if (failures.length) {
         notifications.show({
           title: '일괄 등록 중단',
-          message: `오류 ${failures.length}건이 있어 등록하지 않았습니다: ${failures.slice(0, 5).join(' / ')}`,
+          message: `확인이 필요한 행이 ${failures.length}건 있어 등록하지 않았습니다. ${failures.slice(0, 5).join(' / ')}${failures.length > 5 ? ` 외 ${failures.length - 5}건` : ''}`,
           color: 'red',
           position: 'bottom-right',
           autoClose: 9000,
@@ -836,8 +851,8 @@ export default function CodeMasterPage() {
   const rowToggleSelection = useStableCallback(toggleRowSelection);
   const rowPasteRange = useStableCallback(pasteRange);
   // 행 그리기: 그룹 객체 대신 제목 글자만 쓴다 — 글자를 칠 때마다 그룹 객체가 새로 만들어져도 모든 행을 다시 그리지 않게
-  const groupCodeLabel = selectedGroup?.codeLabel || '??';
-  const groupNameLabel = selectedGroup?.nameLabel || '???';
+  const groupCodeLabel = selectedGroup?.codeLabel || '코드';
+  const groupNameLabel = selectedGroup?.nameLabel || '코드명';
   const groupPropertyLabel = (selectedGroup?.propertyLabels || [])[0] || '';
   const groupPropertyChoices = selectedGroup?.groupcode === 'PRICE_UNIT' ? PRICE_BASIS_LABELS : null;
   const renderCodeCells = useCallback((index, row) => (

@@ -142,15 +142,23 @@ export default function UserInfo() {
     event.currentTarget.value = '';
     if (!file) return;
     if (!['image/jpeg', 'image/png'].includes(file.type)) {
-      notifications.show({ title: '사진 등록', message: 'jpg, png 파일만 등록할 수 있습니다.', color: 'red' });
+      notifications.show({ title: '사진 등록 불가', message: 'JPG나 PNG 사진 파일만 올릴 수 있습니다.', color: 'red' });
       return;
     }
     if (file.size > PHOTO_MAX_BYTES) {
-      notifications.show({ title: '사진 등록', message: '사진은 500KB 이하로 올려 주세요.', color: 'red' });
+      notifications.show({ title: '사진 등록 불가', message: '사진은 500KB 이하로 올려 주세요.', color: 'red' });
       return;
     }
     const reader = new FileReader();
-    reader.onload = () => { setDraft((current) => ({ ...current, photo: String(reader.result || '') })); setPhotoChanged(true); };
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      // 이름만 .jpg · .png 인 파일 거르기: 실제로 그림으로 열리는지 확인한다 (저장할 때 서버도 다시 확인)
+      const image = new Image();
+      image.onload = () => { setDraft((current) => ({ ...current, photo: dataUrl })); setPhotoChanged(true); };
+      image.onerror = () => notifications.show({ title: '사진 등록 불가', message: '선택한 파일이 이미지가 아닙니다. JPG나 PNG 사진 파일을 선택해 주세요.', color: 'red' });
+      image.src = dataUrl;
+    };
+    reader.onerror = () => notifications.show({ title: '사진 등록 불가', message: '사진 파일을 읽지 못했습니다. 다른 파일로 다시 시도해 주세요.', color: 'red' });
     reader.readAsDataURL(file);
   };
   const removePhoto = () => { setDraft((current) => ({ ...current, photo: '' })); setPhotoChanged(true); };
@@ -376,7 +384,7 @@ export default function UserInfo() {
         title="퇴직 처리" icon={<IconUserOff size={24} stroke={1.8} />}
         target={detail ? `${detail.username} (${detail.email})` : ''} confirmLabel="퇴직 처리" cancelLabel="취소"
         message={<>{retireConfirm?.message}{(retireConfirm?.items || []).map((line) => <span key={line} style={{ display: 'block', marginTop: 6, textAlign: 'left' }}>· {line}</span>)}</>}
-        note="되살리기: 퇴사일 삭제 → 관리 › 계정관리 '사용'" />
+        note="되살리려면 퇴사일을 지운 뒤 관리 › 계정관리에서 '사용'으로 바꿔 주세요." />
     </Box>
   );
 }

@@ -19,6 +19,7 @@ from psycopg2.extras import RealDictCursor
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 import db
+from services.masterdata.Workplace import _detect_image_mime
 from validation_messages import josa
 
 PLATFORM_COMPANY = "001"
@@ -81,7 +82,7 @@ class UserInfoInput(BaseModel):
         if self.hiredate and self.retiredate and self.retiredate < self.hiredate:
             raise ValueError("퇴사일은 입사일보다 빠를 수 없습니다.")
         if self.birthdate and self.birthdate > date.today():
-            raise ValueError("생년월일이 오늘보다 늦습니다.")
+            raise ValueError("생년월일이 오늘보다 늦습니다. 날짜를 확인해 주세요.")
         return self
 
 
@@ -96,16 +97,20 @@ def can_use_menu(user: dict) -> bool:
 def _decode_photo(value: str) -> tuple[bytes, str]:
     match = _DATA_URL.match(value)
     if not match:
-        raise ValueError("사진은 JPG · PNG 이미지만 올릴 수 있습니다.")
+        raise ValueError("사진은 JPG나 PNG 이미지로 올려 주세요.")
     try:
         content = base64.b64decode(match.group(2), validate=True)
     except (binascii.Error, ValueError) as error:
-        raise ValueError("사진 파일을 읽지 못했습니다.") from error
+        raise ValueError("사진 파일을 읽지 못했습니다. 다른 파일로 다시 시도해 주세요.") from error
     if not content:
-        raise ValueError("빈 파일입니다.")
+        raise ValueError("빈 파일은 올릴 수 없습니다. 다른 사진을 선택해 주세요.")
     if len(content) > PHOTO_MAX_BYTES:
         raise ValueError("사진은 500KB 이하로 올려 주세요.")
-    return content, match.group(1)
+    # 파일 이름(형식 표시)은 바꿔 보낼 수 있으므로 실제 내용으로 다시 확인한다 (사업장관리 이미지와 같은 검사)
+    actual_mime = _detect_image_mime(content)
+    if actual_mime not in ("image/png", "image/jpeg"):
+        raise ValueError("선택한 파일이 이미지가 아닙니다. JPG나 PNG 사진 파일을 선택해 주세요.")
+    return content, actual_mime
 
 
 def list_users(user: dict, keyword: str = "", useyn: str = ""):

@@ -17,6 +17,7 @@ import { applyExcelHeaderStyle } from '../../utils/excelHeaderStyle';
 import { INSTRUMENT_OPTIONS_BY_FIELD, INSTRUMENT_TYPE_OPTIONS, instrumentLabel } from '../../utils/instrumentCodes';
 import { cachedDateFormat, kstDate } from '../../utils/dateFormat';
 import { apiErrorMessage } from '../../utils/apiError';
+import { fetchAllPages } from '../../utils/masterCache';
 
 const PAGE_SIZE_OPTIONS = [15, 50, 100, 200].map((value) => ({ value: String(value), label: `${value}개씩` }));
 const COLUMNS = [
@@ -233,8 +234,15 @@ export default function ReceiptPaymentSearch() {
     if (!items.length || exporting) return;
     setExporting(true);
     try {
-      const rows = items.map((item, index) => Object.fromEntries(COLUMNS.map((column) => [column.label, (() => {
-        if (column.key === 'no') return (page - 1) * pageSize + index + 1;
+      // 지금 조회한 조건(기간 등) 전체를 받아 저장한다 (보이는 페이지만이 아니라)
+      const allItems = total > items.length ? await fetchAllPages(async (pageNumber) => {
+        const params = { page: pageNumber, page_size: 200 };
+        Object.entries(filters).forEach(([key, value]) => { if (String(value || '').trim()) params[key] = String(value).trim(); });
+        const { data } = await axios.get('/api/receipt-payment-search/details', { ...authConfig(), params });
+        return { total: data.total, items: data.items || [] };
+      }, 200, 500) : items;
+      const rows = allItems.map((item, index) => Object.fromEntries(COLUMNS.map((column) => [column.label, (() => {
+        if (column.key === 'no') return index + 1;
         if (column.key === 'transactiontype') return item.transactiontype === 'PAYMENT' ? '지급' : '수금';
         if (DATE_COLUMNS.includes(column.key)) return displayDate(item[column.key]);
         if (['header_created_at', 'header_updated_at', 'created_at', 'updated_at'].includes(column.key)) return displayDateTime(item[column.key]);
@@ -255,7 +263,7 @@ export default function ReceiptPaymentSearch() {
     } catch {
       notifications.show({ title: '엑셀 다운로드 실패', message: '현재 조회한 내역을 파일로 저장하지 못했습니다.', color: 'red' });
     } finally { setExporting(false); }
-  }, [items, exporting, page, pageSize]);
+  }, [items, exporting, total, filters]);
 
   // 리본: 최신 핸들러는 ref로 호출 → 페이지 이동·조회 중 표시 때문에 리본(레이아웃 전체)을 다시 등록하지 않는다.
   const ribbonActions = useRef({});

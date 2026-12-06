@@ -1872,6 +1872,27 @@ export default function ReceiptPayment() {
   }, [deleteSelected, header.receiptno]);
 
   const exportExcel = useCallback(async () => {
+    // 목록: 지금 조회한 조건(기간 등) 전체를 받아 저장한다 (보이는 페이지만이 아니라)
+    let listRows = documents;
+    if (!header.receiptno && totalRows > documents.length) {
+      try {
+        listRows = await fetchAllPages(async (pageNumber) => {
+          const { data } = await axios.get('/api/receipt-payment/documents', {
+            ...authConfig(),
+            params: {
+              page: pageNumber, page_size: 200,
+              date_from: filters.date_from || undefined, date_to: filters.date_to || undefined,
+              transactiontype: filters.transactiontype || undefined, customer: filters.customer || undefined,
+              receiptno: filters.receiptno || undefined,
+            },
+          });
+          return { total: data.total, items: data.documents || [] };
+        }, 200, 500);
+      } catch (error) {
+        notifications.show({ title: '엑셀 다운로드 실패', message: errorText(error), color: 'red' });
+        return;
+      }
+    }
     const documentRows = header.receiptno
       ? (cashHasInput ? [{ ...makeDetail(cashForm), cashamt: cashForm.cashamt }] : items)
       : [];
@@ -1891,7 +1912,7 @@ export default function ReceiptPayment() {
         등록자: row.created_by || '', 수정자: row.updated_by || '',
         ...(header.transactiontype === 'PAYMENT' ? { '수금 원천 전표': sourceText(row) } : {}),
       }))
-      : documents.map((row) => ({
+      : listRows.map((row) => ({
         '수금/지급일': dateOnly(row.receiptdate), 구분: typeName(row.transactiontype), 거래처: row.customname, 담당자: row.manager || '',
         현금: numeric(row.cashamt), '수표/어음': numeric(row.instrumentamt), '자금 합계': numeric(row.totalamt),
         상계: numeric(row.offsetamt), 잡손실: numeric(row.lossamt), 잡이익: numeric(row.chargeamt), 비고: row.description || '',
@@ -1909,7 +1930,7 @@ export default function ReceiptPayment() {
     applyExcelHeaderStyle(worksheet, Object.keys(rows[0] || {}).length);
     XLSX.utils.book_append_sheet(workbook, worksheet, '수금지급');
     XLSX.writeFile(workbook, `수금지급_${todayString()}.xlsx`);
-  }, [documents, header, items, cashForm, cashHasInput]);
+  }, [documents, totalRows, filters, header, items, cashForm, cashHasInput]);
 
   // 리본 버튼은 ref를 통해 최신 핸들러를 호출 → 행 추가처럼 핸들러만 바뀔 때는 리본(레이아웃 전체)을 다시 등록하지 않는다.
   const ribbonActions = useRef({});

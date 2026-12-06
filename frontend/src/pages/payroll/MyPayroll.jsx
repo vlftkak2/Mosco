@@ -16,6 +16,7 @@ import classes from '../../styles/pages/User.module.css';
 import pc from '../../styles/pages/Payroll.module.css';
 import PayTrendChart from './PayTrendChart';
 import { DED_ITEMS, authConfig, payItemsFrom, printPayslip, won, ymLabel } from './payrollCommon';
+import { HomeSiteNote } from '../../components/common/HomeSiteNote';
 
 const sum = (rows, key) => rows.reduce((s, r) => s + Number(r[key] || 0), 0);
 
@@ -24,6 +25,7 @@ export default function MyPayroll() {
   const [payItems, setPayItems] = useState(() => payItemsFrom(null));   // 회사 지급항목 (삭제된 항목 포함 — 지난 명세서 이름)
   const [year, setYear] = useState(null);
   const [picked, setPicked] = useState('');   // 고른 귀속월
+  const [home, setHome] = useState(null);   // 소속 사업장 (다른 사업장에 들어가 있으면 안내)
   const seq = useRef(0);
 
   const load = useCallback(async () => {
@@ -32,6 +34,7 @@ export default function MyPayroll() {
       const { data } = await axios.get('/api/payroll/my', authConfig());
       if (my !== seq.current) return;
       setItems(data.items);
+      setHome(data.home || null);
       setPayItems(payItemsFrom(data.pay_items));
       const latest = data.items[0]?.payym || '';
       setYear((cur) => (cur && data.items.some((i) => i.payym.startsWith(String(cur))) ? cur : latest ? Number(latest.slice(0, 4)) : null));
@@ -61,7 +64,7 @@ export default function MyPayroll() {
     setPicked(rows[0]?.payym || '');   // 그해 가장 최근 달 (목록이 최근 순)
   };
   const print = useCallback(() => {
-    if (slip && !printPayslip(slip, '', payItems)) notifications.show({ title: '인쇄', message: '팝업이 막혀 있습니다. 브라우저에서 팝업을 허용해 주세요.', color: 'red' });
+    if (slip && !printPayslip(slip, '', payItems)) notifications.show({ title: '인쇄 실패', message: '팝업이 막혀 있습니다. 브라우저에서 팝업을 허용해 주세요.', color: 'red' });
   }, [slip, payItems]);
   useErpPageRibbon({ onSearch: () => { void load(); }, onPrint: slip ? print : undefined });
 
@@ -89,6 +92,7 @@ export default function MyPayroll() {
       <Text component="span" className={classes.breadcrumbParent}>인사</Text>
       <Text component="span" className={classes.breadcrumbChevron}>›</Text>
       <Text component="span" className={classes.breadcrumbCurrent}>나의 급여</Text>
+      <HomeSiteNote home={home} kind="pay" />
     </Box>
 
     {!items ? <div className={pc.placeholder}><Loader size="sm" color="red" /></div>

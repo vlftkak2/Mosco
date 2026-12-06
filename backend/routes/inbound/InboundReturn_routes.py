@@ -24,11 +24,14 @@ def _dates(date_from, date_to):
 def get_returns(page: int = Query(default=1, ge=1), page_size: int = Query(default=50, ge=1, le=200),
                 q: str = Query(default="", max_length=150), date_from: date | None = Query(default=None),
                 date_to: date | None = Query(default=None), focus_receiptno: str = Query(default="", max_length=100),
+                receiptno: str = Query(default="", max_length=100), customer: str = Query(default="", max_length=100),
+                warehouse: str = Query(default="", max_length=100), orgreceiptno: str = Query(default="", max_length=100),
                 user: dict = Depends(security_module.get_current_user)):
     _dates(date_from, date_to)
     try:
         return {"success": True, **return_module.list_returns(user["companyid"], page, page_size, q, date_from, date_to,
-                                                              focus_receiptno=focus_receiptno)}
+                                                              focus_receiptno=focus_receiptno, receiptno=receiptno,
+                                                              customer=customer, warehouse=warehouse, orgreceiptno=orgreceiptno)}
     except Exception as error:
         raise HTTPException(status_code=500, detail="매입반품 목록을 조회하지 못했습니다.") from error
 

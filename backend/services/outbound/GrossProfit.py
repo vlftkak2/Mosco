@@ -39,6 +39,8 @@ PROFIT_FILTERS = ("GAIN", "LOSS")
 AMOUNT_FIELDS = ("sales_amt", "sales_plus", "purchase_amt", "purchase_cost", "process_amt", "material_amt",
                  "sales_minus", "profit_amt")
 ZERO = Decimal("0")
+# 묶음 구분: 매출(매출 · 매출반품)은 매출처별, 매입반품 손실은 따로 (SALES > PURCHASE_RETURN 이라 DESC 정렬이면 매출이 앞)
+_GROUP_KIND = "CASE WHEN doc_kind = 'PURCHASE_RETURN' THEN 'PURCHASE_RETURN' ELSE 'SALES' END"
 
 
 # ---------------------------------------------------------------------------
@@ -72,7 +74,8 @@ def _build_query(filters: dict, cursor):
         params["customer"] = f"%{filters['customer']}%"
 
     # 줄 단위 조건은 비용 배분이 끝난 뒤 적용한다 (배분은 출고 전표의 모든 행 기준)
-    line_where = ["TRUE"]
+    # 매입반품 줄은 손익이 있을 때만 (돌려받지 못한 매입 부대비가 없는 0원 줄은 보이지 않는다, 12/06)
+    line_where = ["NOT (r.doc_kind = 'PURCHASE_RETURN' AND r.profit_amt = 0)"]
     if filters.get("keyword"):
         line_where.append("(r.itemname ILIKE %(keyword)s OR r.productname ILIKE %(keyword)s OR r.itemcode ILIKE %(keyword)s OR r.receiptno ILIKE %(keyword)s)")
         params["keyword"] = f"%{filters['keyword']}%"
@@ -332,10 +335,14 @@ amounts AS (
            ROUND(c.doc_cost_plus * c.frac_cum) - ROUND(c.doc_cost_plus * c.frac_prev) AS sales_plus
     FROM calc c
 ),
-filtered AS (
+result AS (
     SELECT a.*,
            a.sales_amt + a.sales_plus - a.purchase_amt - a.purchase_cost - a.process_amt - a.material_amt - a.sales_minus AS profit_amt
     FROM amounts a
+),
+filtered AS (
+    -- 매입반품 0원 줄은 뺀다 (매출이익분석과 같은 기준)
+    SELECT r.* FROM result r WHERE NOT (r.doc_kind = 'PURCHASE_RETURN' AND r.profit_amt = 0)
 )
 """
     return sql, params
@@ -372,14 +379,14 @@ def analyze(companyid: str, date_from: date, date_to: date, customer: str = "", 
     with _connect() as connection, connection.cursor() as cursor:
         table = materialize(cursor, filters)
         cursor.execute(
-            f"""SELECT doc_kind, receiptno, lineno, receptdate, customcode, customname, manager,
+            f"""SELECT doc_kind, {_GROUP_KIND} AS group_kind, receiptno, lineno, receptdate, customcode, customname, manager,
                    itemcode, itemname, productname, materialname, surfacename, myrtle,
                    thickness, width, length, qty, weight, unit, unitprice AS sales_price,
                    purchase_price, costprice, cost_unit, ROUND(cost_qty, 3) AS cost_qty,
                    warehousecodename, origin_kind, origin_no,
                    {", ".join(AMOUNT_FIELDS)}
             FROM {table}
-            ORDER BY customname, customcode, receptdate, receiptno, lineno
+            ORDER BY group_kind DESC, customname, customcode, receptdate, receiptno, lineno
             LIMIT %(row_limit)s""",
             {"row_limit": MAX_ROWS + 1},
         )
@@ -389,11 +396,12 @@ def analyze(companyid: str, date_from: date, date_to: date, customer: str = "", 
         rows = rows[:MAX_ROWS]
 
         # 매출처 소계 + 총계 (화면 행 수 제한과 상관없이 조건 전체 기준)
+        # 매입반품 손실은 매출처와 따로 묶는다 (같은 거래처라도 '매입반품 손실' 묶음으로, 맨 뒤에)
         cursor.execute(
-            f"""SELECT customcode, customname, GROUPING(customcode) AS is_total,
+            f"""SELECT {_GROUP_KIND} AS group_kind, customcode, customname, GROUPING(customcode) AS is_total,
                    COUNT(*) AS line_count, COALESCE(SUM(qty), 0) AS qty, COALESCE(SUM(weight), 0) AS weight, {sums}
             FROM {table}
-            GROUP BY GROUPING SETS ((customcode, customname), ())"""
+            GROUP BY GROUPING SETS (({_GROUP_KIND}, customcode, customname), ())"""
         )
         columns = [column[0] for column in cursor.description]
         aggregates = [dict(zip(columns, row)) for row in cursor.fetchall()]
@@ -405,7 +413,7 @@ def analyze(companyid: str, date_from: date, date_to: date, customer: str = "", 
         return entry
 
     groups = [with_margin(entry) for entry in aggregates if not entry["is_total"]]
-    groups.sort(key=lambda entry: (entry["customname"] or "", entry["customcode"] or ""))
+    groups.sort(key=lambda entry: (entry["group_kind"] == "PURCHASE_RETURN", entry["customname"] or "", entry["customcode"] or ""))
     total = next((with_margin(entry) for entry in aggregates if entry["is_total"]), None) or with_margin(
         {"line_count": 0, "qty": 0, "weight": 0, **{field: 0 for field in AMOUNT_FIELDS}})
     for row in rows:

@@ -441,6 +441,9 @@ def _insert_inbound_expenses(cursor, companyid: str, companyname: str, receiptno
             customname = actual_name
         elif customname:
             raise ValueError(f"{index}행 기타비용 거래처는 자동완성 목록에서 선택해 주세요.")
+        else:
+            # 화면과 같은 규칙: 매입 기타비용은 거래처가 필수 (매입처 부담이면 매입처를 선택, 12/06)
+            raise ValueError(f"기타비용 {index}행의 거래처를 입력해 주세요.")
 
         supplyamt = Decimal(str(expense.get("supplyamt") or 0))
         vat = Decimal(str(expense.get("vat") or 0))

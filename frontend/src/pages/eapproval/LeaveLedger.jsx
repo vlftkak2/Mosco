@@ -108,7 +108,7 @@ export default function LeaveLedger() {
   const lines = useMemo(() => {
     if (!byTeam) return rows.map((row) => ({ type: 'row', row }));
     const groups = new Map();
-    rows.forEach((row) => { const key = row.team || '(부서 없음)'; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(row); });
+    rows.forEach((row) => { const key = row.team || '부서 미지정'; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(row); });
     return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b, 'ko')).flatMap(([team, list]) => [
       ...list.map((row) => ({ type: 'row', row })),
       { type: 'sub', key: team, label: `${team} 소계`, count: list.length, row: addUp(list) },
@@ -133,7 +133,7 @@ export default function LeaveLedger() {
       const mod = await import('xlsx-js-style');
       XLSX = mod.default || mod;
     } catch {
-      notifications.show({ title: '엑셀 기능을 불러오지 못했습니다', message: '네트워크를 확인한 뒤 다시 시도해 주세요.', color: 'red' });
+      notifications.show({ title: '엑셀 저장 실패', message: '엑셀 기능을 불러오지 못했습니다. 네트워크를 확인한 뒤 다시 시도해 주세요.', color: 'red' });
       return;
     }
     const textCols = [...FIXED_COLUMNS, ...INFO_COLUMNS];
@@ -157,7 +157,7 @@ export default function LeaveLedger() {
       const { r, c } = XLSX.utils.decode_cell(ref);
       if (r === 0) sheet[ref].s = { font: { bold: true, sz: 14 } };
       else if (r === 2 || r === 3) sheet[ref].s = { font: { bold: true }, fill: { fgColor: { rgb: 'F3F4F6' } }, alignment: { horizontal: 'center' } };
-      else if (c >= dayStart && typeof sheet[ref].v === 'number') sheet[ref].z = c === rateCol ? '0"%"' : '#,##0.##';
+      else if (c >= dayStart && typeof sheet[ref].v === 'number') sheet[ref].z = c === rateCol ? '0"%"' : 'General';   // '#,##0.##' 는 엑셀에서 15. 처럼 점이 붙는다
     });
     sheet['!cols'] = header1.map((_, i) => ({ wch: i < dayStart ? 11 : 8 }));
     // 머리칸 병합: 묶음(소진 · 월별 사용)은 가로로, 나머지는 두 줄을 세로로
@@ -193,7 +193,7 @@ export default function LeaveLedger() {
   const dayCells = (row, person = false) => [GRANTED, ...SPENT, ...AFTER, ...MONTH_COLUMNS].map((c) => {
     const value = Number(row[c.key] || 0);
     if (person && !row.registered) {   // 연차 미등록: 부여는 '미등록', 잔여 · 사용률은 기준이 없어 '-'
-      if (c.key === 'granted') return <td key={c.key} className={`${pc.num} ${pc.lgMuted}`} title="휴가설정에서 연차 발생 일수를 등록해 주세요">미등록</td>;
+      if (c.key === 'granted') return <td key={c.key} className={`${pc.num} ${pc.lgMuted}`} title="휴가설정에서 이 직원의 연차 발생 일수를 등록해 주세요.">미등록</td>;
       if (c.key === 'remain' || c.key === 'rate') return <td key={c.key} className={`${pc.num} ${pc.lgMuted}`}>-</td>;
     }
     if (c.key === 'rate') return <td key={c.key} className={pc.num}>{value}%</td>;
@@ -268,7 +268,7 @@ export default function LeaveLedger() {
                 {dayCells(line.row, true)}
               </tr>))}
             {!rows.length && <tr><td colSpan={columns.length} className={pc.emptyCell}>
-              {loading ? '조회 중...' : keyword || status ? '검색 결과가 없습니다.' : '이 해에 재직한 직원이 없습니다.'}
+              {loading ? '조회 중...' : keyword || status ? '검색 결과가 없습니다.' : `${year}년에 재직한 직원이 없습니다.`}
             </td></tr>}
           </tbody>
           {rows.length > 0 && <tfoot><tr>

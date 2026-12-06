@@ -240,9 +240,11 @@ def _gross_profit(user: dict, args: dict) -> dict:
     return {
         "period": to_jsonable(data.get("period")),
         "note": "매출이익 현황과 같은 계산. 공급가(부가세 제외) 기준. 매출 = 매출금액+매출비용(+), 비용 = 매입원가+판매비용, "
-                "순이익(profit) = 매출 − 비용, margin_rate(%) = 순이익 ÷ 매출 × 100, weight 는 kg, *_per_ton 은 원/톤",
+                "순이익(profit) = 매출 − 비용, margin_rate(%) = 순이익 ÷ 매출 × 100, weight 는 kg, *_per_ton 은 원/톤, "
+                "purchase_return_profit = 매입반품에서 돌려받지 못한 매입 부대비 손익(순이익에는 포함, 거래처별 목록 · 손해 본 거래처에는 없음)",
         "total": {**pick(total), "customer_count": total.get("customer_count"),
-                  "loss_customer_count": total.get("loss_customer_count"), "loss_amount": _num(total.get("loss_amount"))},
+                  "loss_customer_count": total.get("loss_customer_count"), "loss_amount": _num(total.get("loss_amount")),
+                  "purchase_return_profit": _num(total.get("purchase_return_profit"))},
         "prev_total": pick(data.get("prev_total") or {}),
         "yoy_total": pick(data.get("yoy_total") or {}),
         "customer_filter": customer,

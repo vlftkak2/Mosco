@@ -179,7 +179,7 @@ export default function PayrollLedger() {
       const mod = await import('xlsx-js-style');
       XLSX = mod.default || mod;
     } catch {
-      notifications.show({ title: '엑셀 기능을 불러오지 못했습니다', message: '네트워크를 확인한 뒤 다시 시도해 주세요.', color: 'red' });
+      notifications.show({ title: '엑셀 저장 실패', message: '엑셀 기능을 불러오지 못했습니다. 네트워크를 확인한 뒤 다시 시도해 주세요.', color: 'red' });
       return;
     }
     const moneyCols = [...SUM_COLUMNS, ...payCols, ...dedCols];
@@ -210,7 +210,7 @@ export default function PayrollLedger() {
       : `급여대장_${payym.replace('-', '')}.xlsx`);
   };
   const printSlip = (row) => {
-    if (!printPayslip(row, '', payItems)) notifications.show({ title: '명세서 인쇄', message: '팝업이 막혀 있습니다. 브라우저에서 팝업을 허용해 주세요.', color: 'red' });
+    if (!printPayslip(row, '', payItems)) notifications.show({ title: '명세서 인쇄 실패', message: '팝업이 막혀 있습니다. 브라우저에서 팝업을 허용해 주세요.', color: 'red' });
   };
 
   useErpPageRibbon({ onSearch: () => (isPeriod ? searchPeriod() : reload()), onExcel: rows.length ? exportExcel : undefined, showExcel: true });

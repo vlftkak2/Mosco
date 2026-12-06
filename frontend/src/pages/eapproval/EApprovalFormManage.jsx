@@ -140,7 +140,7 @@ export default function EApprovalFormManage() {
       setPreviewValues({});
       setDirty(false);
     } catch (error) {
-      if (seq === loadSeq.current) notifications.show({ title: '양식을 불러오지 못했습니다', message: apiErrorMessage(error, '양식을 불러오지 못했습니다.'), color: 'red' });
+      if (seq === loadSeq.current) notifications.show({ title: '양식 조회 실패', message: apiErrorMessage(error, '양식을 불러오지 못했습니다.'), color: 'red' });
     } finally { if (seq === loadSeq.current) setLoading(false); }
   }, []);
   useEffect(() => { void load(); }, [load]);
@@ -228,13 +228,13 @@ export default function EApprovalFormManage() {
       const { data: result } = adding
         ? await axios.post('/api/eapproval/admin/forms', body, authConfig())
         : await axios.put(`/api/eapproval/admin/forms/${encodeURIComponent(selected)}`, body, authConfig());
-      notifications.show({ title: adding ? '양식을 추가했습니다' : '저장했습니다', color: 'teal',
+      notifications.show({ title: adding ? '추가 완료' : '저장 완료', color: 'teal',
         message: adding ? `${body.formname} 양식을 추가했습니다. 결재설정에서 결재선을 지정하고 사용을 켜면 문서작성에 표시됩니다.` : `${body.formname} 양식을 저장했습니다.` });
-      if (result.problems?.length) notifications.show({ title: 'HTML 서식 확인', color: 'yellow', message: `항목에 없는 이름이 있습니다: ${result.problems.map((p) => `{{${p}}}`).join(', ')}` });
+      if (result.problems?.length) notifications.show({ title: 'HTML 서식 확인', color: 'yellow', message: `항목에 없는 이름이 있습니다 (${result.problems.map((p) => `{{${p}}}`).join(', ')}). 항목 이름과 같게 고쳐 주세요.` });
       setDirty(false);
       await load(result.formcode);
     } catch (error) {
-      notifications.show({ title: '저장하지 못했습니다', message: apiErrorMessage(error, '양식을 저장하지 못했습니다.'), color: 'red' });
+      notifications.show({ title: '저장 실패', message: apiErrorMessage(error, '양식을 저장하지 못했습니다.'), color: 'red' });
     } finally { setSaving(false); }
   }, [adding, canSave, defaultCategory, draft, htmlOn, load, saving, selected]);
 
@@ -244,9 +244,9 @@ export default function EApprovalFormManage() {
     try {
       await axios.put(`/api/eapproval/admin/forms/${encodeURIComponent(selected)}/category`, { category }, authConfig());
       setData((cur) => ({ ...cur, forms: cur.forms.map((f) => (f.formcode === selected ? { ...f, category } : f)) }));
-      notifications.show({ title: '분류를 저장했습니다', message: `${current?.formname || ''} → ${categoryName(category)}`, color: 'teal' });
+      notifications.show({ title: '분류 저장 완료', message: `${current?.formname || ''} 양식의 분류를 바꿨습니다 (${categoryName(category)}).`, color: 'teal' });
     } catch (error) {
-      notifications.show({ title: '분류를 저장하지 못했습니다', message: apiErrorMessage(error, '분류를 저장하지 못했습니다.'), color: 'red' });
+      notifications.show({ title: '분류 저장 실패', message: apiErrorMessage(error, '분류를 저장하지 못했습니다.'), color: 'red' });
     }
   };
   // 분류 관리: 이름 · 순서 · 추가 · 삭제(쓰는 양식이 있으면 서버가 막는다)
@@ -263,7 +263,7 @@ export default function EApprovalFormManage() {
     setCatSaving(true);
     try {
       await axios.put('/api/eapproval/admin/categories', { items: catEdit.map((c) => ({ code: c.code || undefined, name: c.name.trim() })) }, authConfig());
-      notifications.show({ title: '분류를 저장했습니다', message: `분류 ${catEdit.length}개를 저장했습니다.`, color: 'teal' });
+      notifications.show({ title: '분류 저장 완료', message: `분류 ${catEdit.length}개를 저장했습니다.`, color: 'teal' });
       setCatEdit(null);
       if (dirty) {   // 고치던 양식은 그대로 두고 분류 목록만 새로
         const { data: result } = await axios.get('/api/eapproval/admin', authConfig());
@@ -272,19 +272,19 @@ export default function EApprovalFormManage() {
         await load(adding ? null : selected || null);
       }
     } catch (error) {
-      notifications.show({ title: '분류를 저장하지 못했습니다', message: apiErrorMessage(error, '분류를 저장하지 못했습니다.'), color: 'red' });
+      notifications.show({ title: '분류 저장 실패', message: apiErrorMessage(error, '분류를 저장하지 못했습니다.'), color: 'red' });
     } finally { setCatSaving(false); }
   };
   const remove = async () => {
     setSaving(true);
     try {
       await axios.delete(`/api/eapproval/admin/forms/${encodeURIComponent(selected)}`, authConfig());
-      notifications.show({ title: '삭제했습니다', message: `${current?.formname || ''} 양식을 삭제했습니다.`, color: 'teal' });
+      notifications.show({ title: '삭제 완료', message: `${current?.formname || ''} 양식을 삭제했습니다.`, color: 'teal' });
       setDeleteOpen(false);
       setDirty(false);
       await load();
     } catch (error) {
-      notifications.show({ title: '삭제하지 못했습니다', message: apiErrorMessage(error, '양식을 삭제하지 못했습니다.'), color: 'red' });
+      notifications.show({ title: '삭제 실패', message: apiErrorMessage(error, '양식을 삭제하지 못했습니다.'), color: 'red' });
     } finally { setSaving(false); }
   };
   const cancel = () => withLeave(() => (adding ? reset(forms.find((f) => f.custom) || forms[0]) : reset(current)));

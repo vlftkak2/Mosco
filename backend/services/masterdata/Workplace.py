@@ -4,8 +4,8 @@
 요금제(plan_code) · 이용상태(company_status) · 허용계정(licensed_seats)은 플랫폼 관리자 전용이라 여기서 다루지 않는다.
 시스템 시작일 = ledgerstartdate (거래처원장 시작일과 같은 칸): 이 날짜 이전은 전기이월(거래처 기초잔액)로 본다.
 회사명(companyname)은 고객사등록에서 정한 값을 그대로 보여주기만 하고 여기서는 고치지 않는다.
-직인 · 회사 로고 · 사업자등록증은 company01t 의 BYTEA 칸에 저장하고 화면에는 data URL 과 파일 이름으로 내려준다.
-(직인 · 로고 500KB, 사업자등록증 2MB 이하 · JPG · PNG)
+증명서 도장 · 회사로고 · 사업자등록증은 company01t 의 BYTEA 칸에 저장하고 화면에는 data URL 과 파일 이름으로 내려준다.
+(증명서 도장 · 회사로고 500KB, 사업자등록증 2MB 이하 · JPG · PNG)
 """
 import base64
 import re
@@ -52,8 +52,8 @@ def _format(value: str, cuts: tuple[int, ...]) -> str:
 IMAGE_TYPES = {"image/png", "image/jpeg"}
 # 종류: (이미지 칸, 형식 칸, 파일 이름 칸, 화면 이름, 최대 크기)
 IMAGE_KINDS = {
-    "stamp": ("stampimage", "stampmime", "stampname", "직인", 500 * 1024),
-    "logo": ("logoimage", "logomime", "logoname", "회사 로고", 500 * 1024),
+    "stamp": ("stampimage", "stampmime", "stampname", "증명서 도장", 500 * 1024),
+    "logo": ("logoimage", "logomime", "logoname", "회사로고", 500 * 1024),
     "bizcert": ("bizcertimage", "bizcertmime", "bizcertname", "사업자등록증", 2 * 1024 * 1024),
 }
 IMAGE_MAX_BYTES = max(kind[4] for kind in IMAGE_KINDS.values())
@@ -214,16 +214,16 @@ def set_image(companyid: str, kind: str, content: bytes, mime: str, actor: str |
     image_column, mime_column, name_column, label, max_bytes = IMAGE_KINDS[kind]
     mime = (mime or "").lower()
     if mime not in IMAGE_TYPES:
-        raise ValueError(f"{josa(label, '은는')} JPG · PNG 이미지만 올릴 수 있습니다.")
+        raise ValueError(f"{josa(label, '은는')} JPG나 PNG 이미지로 올려 주세요.")
     if not content:
-        raise ValueError("빈 파일입니다.")
+        raise ValueError("빈 파일은 올릴 수 없습니다. 다른 파일을 선택해 주세요.")
     if len(content) > max_bytes:
         raise ValueError(f"{label} 이미지는 {max_bytes // 1024 // 1024}MB 이하로 올려 주세요." if max_bytes >= 1024 * 1024
                          else f"{label} 이미지는 {max_bytes // 1024}KB 이하로 올려 주세요.")
     # 브라우저가 보낸 형식(Content-Type)은 바꿔 보낼 수 있으므로 실제 파일 내용으로 다시 확인한다
     actual_mime = _detect_image_mime(content)
     if actual_mime not in IMAGE_TYPES:
-        raise ValueError(f"{label} 파일이 이미지가 아닙니다. JPG · PNG 이미지만 올릴 수 있습니다.")
+        raise ValueError(f"선택한 파일이 이미지가 아닙니다. {josa(label, '은는')} JPG나 PNG 이미지로 올려 주세요.")
     mime = actual_mime
     name = (filename or "").rsplit("/", 1)[-1].rsplit("\\", 1)[-1][:255]
     with _db.connect() as connection, connection.cursor() as cursor:

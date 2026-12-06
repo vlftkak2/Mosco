@@ -353,7 +353,11 @@ def _gross_profit_violations(companyid: str) -> list[str]:
                       (SELECT COALESCE(SUM(supplyamt), 0) FROM outbound03t WHERE companyid = %(c)s AND purchaseyn <> 'Y'),
                       (SELECT COUNT(*) FROM outbound02t WHERE companyid = %(c)s)
                     + (SELECT COUNT(*) FROM outboundreturn02t WHERE companyid = %(c)s)
-                    + (SELECT COUNT(*) FROM inboundreturn02t WHERE companyid = %(c)s)""",
+                    -- 매입반품은 손익(빠진 재고원가 ≠ 돌려받은 공급가)이 있는 줄만 매출이익 화면에 나온다 (12/06)
+                    + (SELECT COUNT(*) FROM inboundreturn02t d
+                       LEFT JOIN iniop01t i ON i.companyid = d.companyid AND i.iniokind = 'PUR_RET'
+                                           AND i.receiptno = d.receiptno AND i.lineno = d.lineno
+                       WHERE d.companyid = %(c)s AND COALESCE(i.costamt, 0) <> COALESCE(d.supplyamt, 0))""",
             {"c": companyid},
         )
         sales, cost, minus, plus, lines = cursor.fetchone()

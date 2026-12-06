@@ -166,7 +166,7 @@ function PendingTab({ reloadKey, kind = 'doc' }) {
       setData(result);
       setPage(targetPage);
     } catch (error) {
-      if (mySeq === seq.current) notifications.show({ title: '진행 문서를 불러오지 못했습니다', message: errorText(error), color: 'red' });
+      if (mySeq === seq.current) notifications.show({ title: '진행 문서 조회 실패', message: errorText(error), color: 'red' });
     } finally { if (mySeq === seq.current) setLoading(false); }
   }, [cfg]);
   const runLoad = useEffectEvent((targetPage) => { void load(targetPage, query); });
@@ -183,12 +183,12 @@ function PendingTab({ reloadKey, kind = 'doc' }) {
     setBusy(true);
     try {
       await axios.post(cfg.changeUrl(encodeURIComponent(change.doc.docno)), { step: change.step, approver: change.approver }, authConfig());
-      notifications.show({ title: '결재자를 변경했습니다', message: change.doc.docno, color: 'teal' });
+      notifications.show({ title: '결재자 변경 완료', message: `${change.doc.docno} 문서의 결재자를 변경했습니다.`, color: 'teal' });
       setChange(null);
       window.dispatchEvent(new Event(cfg.event));
       await reload();
     } catch (error) {
-      notifications.show({ title: '결재자를 변경하지 못했습니다', message: errorText(error), color: 'red' });
+      notifications.show({ title: '결재자 변경 실패', message: errorText(error), color: 'red' });
     } finally { setBusy(false); }
   };
   const saveReject = async () => {
@@ -196,12 +196,12 @@ function PendingTab({ reloadKey, kind = 'doc' }) {
     setBusy(true);
     try {
       await axios.post(cfg.rejectUrl(encodeURIComponent(reject.doc.docno)), cfg.rejectBody(reject.reason), authConfig());
-      notifications.show({ title: '반려했습니다', message: reject.doc.docno, color: 'teal' });
+      notifications.show({ title: '반려 완료', message: `${reject.doc.docno} 문서를 반려했습니다.`, color: 'teal' });
       setReject(null);
       window.dispatchEvent(new Event(cfg.event));
       await reload();
     } catch (error) {
-      notifications.show({ title: '반려하지 못했습니다', message: errorText(error), color: 'red' });
+      notifications.show({ title: '반려 실패', message: errorText(error), color: 'red' });
     } finally { setBusy(false); }
   };
 
@@ -374,7 +374,7 @@ export default function EApprovalForm({ screen = 'approval' }) {
       setData(result);
       setFormsBase(formsKey(result.forms));
     } catch (error) {
-      notifications.show({ title: '설정을 불러오지 못했습니다', message: errorText(error), color: 'red' });
+      notifications.show({ title: '설정 조회 실패', message: errorText(error), color: 'red' });
     }
   }, []);
   // 양식·결재선 권한(EAPPROVAL_FORM)이 없으면(통제 설정만) 전자결재 설정은 읽지 않는다
@@ -390,7 +390,7 @@ export default function EApprovalForm({ screen = 'approval' }) {
       const doForms = canForm && data && formsDirty;
       const doControl = canControl && controlDirtyRef.current;
       if (!doForms && !doControl) {
-        notifications.show({ title: '변경 사항이 없습니다', message: '저장할 내용이 없습니다.', color: 'gray' });
+        notifications.show({ title: '변경 사항 없음', message: '저장할 변경 내용이 없습니다.', color: 'gray' });
         return;
       }
       setSaving(true);
@@ -402,9 +402,9 @@ export default function EApprovalForm({ screen = 'approval' }) {
               { forms: data.forms.map((f) => ({ formcode: f.formcode, useyn: f.useyn, line: f.line })) }, authConfig());
             setData(result);
             setFormsBase(formsKey(result.forms));
-            notifications.show({ title: '전자결재 양식을 저장했습니다', message: '양식 사용 여부와 결재선이 적용되었습니다.', color: 'teal' });
+            notifications.show({ title: '저장 완료', message: '전자결재 양식의 사용 여부와 결재선을 저장했습니다.', color: 'teal' });
           } catch (error) {
-            notifications.show({ title: '전자결재 양식을 저장하지 못했습니다', message: errorText(error), color: 'red', autoClose: 9000 });
+            notifications.show({ title: '저장 실패', message: errorText(error), color: 'red', autoClose: 9000 });
           }
         }
       } finally { setSaving(false); }
@@ -414,12 +414,12 @@ export default function EApprovalForm({ screen = 'approval' }) {
     setSaving(true);
     try {
       const body = tab === 'times' ? { times: data.leave_times }
-        : { year, leaves: data.users.map((u) => ({ email: u.email, granted: u.granted ?? '' })) };
+        : { year, leaves: data.users.filter((u) => !u.site).map((u) => ({ email: u.email, granted: u.granted ?? '' })) };   // 사업장 계정은 소속 사업장에서
       const { data: result } = await axios.put('/api/eapproval/admin', body, authConfig());
       setData(result);
-      notifications.show({ title: '저장했습니다', message: tab === 'times' ? '휴가 시간대를 저장했습니다.' : `${year}년 연차를 저장했습니다.`, color: 'teal' });
+      notifications.show({ title: '저장 완료', message: tab === 'times' ? '휴가 시간대를 저장했습니다.' : `${year}년 연차를 저장했습니다.`, color: 'teal' });
     } catch (error) {
-      notifications.show({ title: '저장하지 못했습니다', message: errorText(error), color: 'red' });
+      notifications.show({ title: '저장 실패', message: errorText(error), color: 'red' });
     } finally { setSaving(false); }
   }, [canControl, canForm, data, formsDirty, saving, tab, year]);
   const saveRef = useRef(save);
@@ -574,7 +574,8 @@ const LeaveSection = memo(function LeaveSection({ users, year, setYear, setData 
     </div>
     <div className={own.tableWrap} style={{ maxWidth: 1080 }}>
       <GridTable columns={LEAVE_COLUMNS} className={own.table}>
-          {users.map((u) => <tr key={u.email}>
+          {/* 사업장 계정(다른 사업장 소속)은 결재선 후보로만 쓰고, 연차는 소속 사업장에서 관리한다 */}
+          {users.filter((u) => !u.site).map((u) => <tr key={u.email}>
             <td><b>{u.username}</b></td>
             <td className={own.ellipsis}>{[u.team, u.position].filter(Boolean).join(' · ')}</td>
             <td className={`${own.mono} ${own.center}`}>{u.hiredate ? String(u.hiredate).slice(0, 10) : ''}</td>

@@ -213,10 +213,27 @@ def test_8_adding_site_accounts(ss):
     assert ss.delete("/api/company-users", T01_MASTER, params={"companyid": "T01", "email": NEW}).status_code == 200
 
 
+def test_8b_email_check_before_adding(ss):
+    """새 계정 화면 이메일 미리 확인: new · site(이름 · 권한 채움) · exists · taken(어느 회사인지 안 알려 줌) · 다른 회사 조회 막힘"""
+    def chk(token, companyid, email):
+        return ss.get("/api/company-users/email-check", token, params={"companyid": companyid, "email": email})
+    assert chk(T02_MASTER, "T02", "nobody.here@mosco-test.local").json()["status"] == "new"
+    r = chk(T02_MASTER, "T02", USER.upper()).json()          # T02 에 이미 사업장 계정이 있음
+    assert r["status"] == "exists"
+    execute("DELETE FROM usermenupermission01t WHERE companyid = 'T02' AND LOWER(useremail) = LOWER(%s)", (USER,))
+    execute("DELETE FROM user01t WHERE companyid = 'T02' AND LOWER(email) = LOWER(%s)", (USER,))
+    r = chk(T02_MASTER, "T02", USER).json()
+    assert r["status"] == "site" and r["home_companyid"] == "T01" and r["username"] == "사업장사용자" and r["authority"] == "USER"
+    execute("UPDATE company01t SET company_group = NULL WHERE companyid = 'T02'")
+    r = chk(T02_MASTER, "T02", USER).json()
+    assert r == {"success": True, "status": "taken"}            # 그룹 밖: 어느 회사 계정인지 알려 주지 않음
+    assert chk(T02_MASTER, "T01", USER).status_code == 403    # 다른 회사는 조회 불가
+
+
 def test_9_group_change_guard(ss):
     with db.connect() as connection, connection.cursor() as cursor:
         for companyid, group in (("T02", "OTHER"), ("T02", ""), ("T01", "OTHER")):
-            with pytest.raises(ValueError, match="그룹이 달라져"):
+            with pytest.raises(ValueError, match="그룹이 달라지니"):
                 company_module._check_company_group(cursor, companyid, group)
         company_module._check_company_group(cursor, "T03", "")
         company_module._check_company_group(cursor, "001", "TGRP")      # 모스코도 그룹을 둘 수 있다
@@ -232,7 +249,7 @@ def test_9b_group_head_one_per_group(ss):
     execute("UPDATE company01t SET group_head_yn = 'Y' WHERE companyid = 'T01'")
     head = company_module.CompanyInput(**{**base, "company_group": "TGRP", "group_head_yn": "Y"})
     with db.connect() as connection, connection.cursor() as cursor:
-        with pytest.raises(ValueError, match="본사는 이미"):
+        with pytest.raises(ValueError, match="이미 본사"):
             company_module._check_group_head(cursor, "T02", head)
         company_module._check_group_head(cursor, "T01", head)            # 자기 자신은 그대로 본사
     execute("UPDATE company01t SET group_head_yn = 'N' WHERE companyid = 'T01'")

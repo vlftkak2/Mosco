@@ -255,7 +255,7 @@ def test_25_trial_run_failure_and_policy_change(api):
     assert response.status_code == 400 and a in response.json()["detail"], response.text
     #  ④ 엑셀 일괄 등록 요청의 코드도 단건 등록을 막음
     settings(api, policies=only(CUSTOMER={"on_create": True}))
-    bulk = pending(ok(api.post("/api/bulk-create", REQ, json={"customers": [customer_body("D010", "일괄1"), customer_body("D011", "일괄2")]})))
+    bulk = pending(ok(api.post("/api/bulk-create", REQ, json={"customers": [customer_body("D010", "일괄10"), customer_body("D011", "일괄11")]})))
     response = api.post("/api/create", REQ2, json=customer_body("D011", "단건"))
     assert response.status_code == 400 and bulk in response.json()["detail"], response.text
     #  ⑤ 처리되면(승인 · 반려 · 취소) 다시 쓸 수 있음: 승인된 코드는 이미 등록이라 막히고, 취소된 코드는 다시 요청 가능

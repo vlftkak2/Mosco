@@ -350,7 +350,7 @@ def _outbound_reservations(cursor, companyid: str, item: dict) -> list[dict]:
             raise ValueError(f"재고 {key[1]} / 순번 {josa(key[2], '은는')} 승인 대기 중인 요청({taken[key]})에 예약되어 있어 선택할 수 없습니다.")
         free_weight, free_qty = stock_weight + own_weight, stock_qty + own_qty
         if weight > free_weight + tolerance or (qty > free_qty + tolerance and free_qty > 0):
-            raise ValueError(f"재고 {key[1]} / 순번 {key[2]}: 남은 재고가 부족합니다 (선택할 수 있는 중량 {max(free_weight, ZERO):,.3f}kg).")
+            raise ValueError(f"재고 {key[1]} 순번 {key[2]}의 남은 재고가 부족합니다 (선택할 수 있는 중량 {max(free_weight, ZERO):,.3f}kg).")
         extra_qty, extra_weight = max(qty - own_qty, ZERO), max(weight - own_weight, ZERO)
         if extra_qty > 0 or extra_weight > 0:
             result.append({"sourcetype": key[0], "sourceno": key[1], "sourceline": key[2],
@@ -954,7 +954,7 @@ def _return_reservations(cursor, companyid: str, target: str, op: str, data: dic
     for key, (qty, weight) in need.items():
         have_qty, have_weight = stock.get(key, (ZERO, ZERO))
         if qty > have_qty or weight > have_weight:
-            raise ValueError(f"재고 {key[1]} / 순번 {key[2]}: 남은 재고가 부족합니다 (수량 {have_qty:,} · 중량 {have_weight:,}kg).")
+            raise ValueError(f"재고 {key[1]} 순번 {key[2]}의 남은 재고가 부족합니다 (수량 {have_qty:,} · 중량 {have_weight:,}kg).")
     return [{"sourcetype": k[0], "sourceno": k[1], "sourceline": k[2], "qty": str(need[k][0]), "weight": str(need[k][1])}
             for k in keys]
 
@@ -1332,7 +1332,7 @@ def change_step_approver(user: dict, requestno: str, step_no: int, approver: str
         if approver == email:   # 결재선을 건너뛰고 본인이 직접 승인하는 길을 막는다
             raise ValueError("본인을 결재자로 지정할 수 없습니다. 다른 직원을 선택해 주세요.")
         if any(s is not step and s.get("approver") == approver and s.get("status") == "WAIT" for s in steps):
-            raise ValueError("이미 이 요청의 다른 단계 결재자입니다.")
+            raise ValueError("선택한 직원은 이미 이 요청의 다른 단계 결재자입니다.")
         # 이미 앞 단계를 승인한 사람을 다음 단계에 다시 넣으면 한 사람이 두 번 승인하게 된다 (2026-12-05 C7)
         if any(s.get("status") == "APPROVED" and approver in (s.get("approver"), s.get("acted_by")) for s in steps):
             raise ValueError("이미 이 요청을 승인한 직원은 다른 단계 결재자로 지정할 수 없습니다.")
@@ -1575,7 +1575,7 @@ def list_requests(user: dict, scope: str = "inbox", status: str = "", target: st
         if not can_manage(user):
             with _db.connect() as connection, connection.cursor() as cursor:
                 if not _is_approver(cursor, companyid, email):
-                    raise PermissionError("결재함의 통제 건은 결재선에 지정된 직원만 볼 수 있습니다.")
+                    raise PermissionError("결재함의 통제 요청은 결재선에 지정된 직원만 볼 수 있습니다.")
         where.append("q.steps @> %s::jsonb")
         params.append(json.dumps([{"approver": email}]))
     if status:
@@ -1885,7 +1885,7 @@ def _save_lines(cursor, companyid: str, lines: dict, actor: str | None):
             raise ValueError(f"{label} 결재선에 같은 직원이 두 번 들어 있습니다.")
         inactive = [e for e in emails if e not in _active_users(cursor, companyid, emails)]
         if inactive:
-            raise ValueError(f"{label} 결재선에 사용 중이 아닌 직원이 있습니다: {', '.join(inactive)}")
+            raise ValueError(f"{label} 결재선에 사용중지된 직원({', '.join(inactive)})이 있습니다. 결재선에서 제외해 주세요.")
         if _line(cursor, companyid, target) == emails:
             continue
         cursor.execute("DELETE FROM control_line01t WHERE companyid = %s AND target = %s", (companyid, target))
@@ -1949,5 +1949,5 @@ def save_settings(user: dict, policies: list[dict], lines: dict | None = None, c
         missing = [row[0] for row in cursor.fetchall()]
         if missing:
             names = ", ".join("여신 통제(매출등록 결재선)" if t == "CREDIT" else dict(TARGETS).get(t, t) for t in missing)
-            raise ValueError(f"결재선을 지정해 주세요: {names}")
+            raise ValueError(f"결재선이 없는 통제 대상({names})이 있습니다. 결재선을 지정해 주세요.")
     return get_settings(user)

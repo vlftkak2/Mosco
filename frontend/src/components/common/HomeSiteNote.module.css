@@ -1,0 +1,9 @@
+/* 소속 사업장 안내 — 빨강 포인트 · 아이콘 없음 (단순 디자인) */
+.note { margin-left: 12px; color: var(--dk-tx-777777, #777); font-size: 12.5px; }
+.note b { color: var(--dk-tx-222222, #222); font-weight: 600; }
+.box { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; max-width: 600px; margin: 28px auto; padding: 22px 24px; border: 1px solid var(--dk-ln-e1e5ea, #e1e5ea); border-top: 2px solid #e0434b; border-radius: 6px; background: var(--dk-bg-ffffff, #fff); }
+.box h3 { margin: 0; color: var(--dk-tx-222222, #222); font-size: 16px; font-weight: 700; letter-spacing: -.3px; }
+.box p { margin: 0; color: var(--dk-tx-555555, #555); font-size: 13px; line-height: 1.7; }
+.box p b { color: var(--dk-tx-222222, #222); }
+.btn { height: 32px; margin-top: 4px; padding: 0 14px; border: 0; border-radius: 4px; background: #e0434b; color: #fff; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.btn:hover { background: #c9363e; }

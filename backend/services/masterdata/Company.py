@@ -269,8 +269,7 @@ def _check_group_head(cursor, companyid: str, data: CompanyInput) -> None:
     row = cursor.fetchone()
     if row:
         row = dict(row) if isinstance(row, dict) else {"companyid": row[0], "companyname": row[1]}
-        raise ValueError(f"법인 그룹 {data.company_group}의 본사는 이미 {row['companyname'] or row['companyid']}입니다. "
-                         "그 고객사에서 본사를 먼저 풀어 주세요.")
+        raise ValueError(f"법인 그룹 {data.company_group}에는 이미 본사({row['companyname'] or row['companyid']})가 있으니, 그 고객사를 먼저 사업장으로 바꿔 주세요.")
 
 
 def _check_company_group(cursor, companyid: str, group: str) -> None:
@@ -292,8 +291,7 @@ def _check_company_group(cursor, companyid: str, group: str) -> None:
     apart = [row for row in rows if not group or row["company_group"] != group]
     if apart:
         names = ", ".join(row["companyname"] or row["companyid"] for row in apart)
-        raise ValueError(f"사업장으로 함께 쓰는 고객사({names})와 그룹이 달라져 저장할 수 없습니다. "
-                         "계정관리에서 사업장 계정을 먼저 지우거나 같은 그룹으로 정해 주세요.")
+        raise ValueError(f"사업장 계정으로 연결된 고객사({names})와 그룹이 달라지니, 계정관리에서 사업장 계정을 먼저 지우거나 같은 그룹으로 정해 주세요.")
 
 
 def _save_ai_limit(cursor, companyid: str, monthly_limit: int | None, actor: str | None) -> None:

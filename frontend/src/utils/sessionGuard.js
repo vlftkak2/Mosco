@@ -6,7 +6,7 @@ export const SESSION_REPLACED_MESSAGE = '다른 곳에서 같은 계정으로 �
 export const SESSION_ENDED_MESSAGE = '접속이 종료되었습니다. 다시 로그인해 주세요.';
 export const SESSION_EXPIRED_MESSAGE = '로그인이 만료되었습니다. 다시 로그인해 주세요.';
 export const SESSION_RETIRED_PREFIX = '퇴직 처리된 계정입니다';   // 서버 security.RETIRED_PREFIX
-export const SITE_DENIED_MESSAGE = '이 사업장에 들어갈 수 없습니다. 다시 로그인해 주세요.';   // 서버 security.SITE_DENIED_MESSAGE (사업장 체크 해제 · 그룹 해제)
+export const SITE_DENIED_MESSAGE = '이 사업장에 들어갈 수 없게 되었으니 다시 로그인해 주세요.';   // 서버 security.SITE_DENIED_MESSAGE (사업장 체크 해제 · 그룹 해제)
 export const LOGIN_NOTICE_KEY = 'login_notice';
 
 export const AUTH_KEYS = ['access_token', 'user_name', 'user_email', 'user_company', 'user_companyname', 'user_authority'];

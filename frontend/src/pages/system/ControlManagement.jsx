@@ -220,7 +220,7 @@ function RequestDetail({ preview }) {
       const data = await fetchDetail(requestno);
       if (currentNo.current === requestno) setItem(data);   // 그새 다른 요청을 골랐으면 버린다
     } catch (error) {
-      if (currentNo.current === requestno) notifications.show({ title: '요청을 불러오지 못했습니다', message: errorText(error), color: 'red' });
+      if (currentNo.current === requestno) notifications.show({ title: '요청 조회 실패', message: errorText(error), color: 'red' });
     }
   }, [requestno]);
   const runLoad = useEffectEvent((force) => { void load(force); });
@@ -233,10 +233,11 @@ function RequestDetail({ preview }) {
       const body = kind === 'reject' ? { reason } : kind === 'approve' ? { comment } : {};
       const { data } = await axios.post(`/api/control/requests/${encodeURIComponent(requestno)}/${kind}`, body, authConfig());
       const nextName = data.next_step ? (item?.steps || []).find((s) => s.step === data.next_step)?.name : '';
-      const title = kind === 'approve' ? (data.status === 'PENDING' ? '승인했습니다' : '최종 승인했습니다') : kind === 'reject' ? '반려했습니다' : '회수했습니다';
+      const title = kind === 'approve' ? (data.status === 'PENDING' ? '승인 완료' : '최종 승인 완료') : kind === 'reject' ? '반려 완료' : '회수 완료';
       const text = kind === 'approve'
-        ? (data.status === 'PENDING' ? `${requestno} · 다음 결재자: ${data.next_step}차 ${nextName || ''}`.trim() : `${requestno} · 요청 내용이 반영되었습니다.${data.result_no ? ` (${data.result_no})` : ''}`)
-        : kind === 'reject' ? requestno : `${requestno} · 요청이 취소되어 저장되지 않습니다.`;
+        ? (data.status === 'PENDING' ? `${requestno} 요청을 승인했습니다. 다음 결재자는 ${data.next_step}차${nextName ? ` ${nextName}` : ''}입니다.`
+          : `${requestno} 요청을 최종 승인해 내용을 반영했습니다.${data.result_no ? ` (${data.result_no})` : ''}`)
+        : kind === 'reject' ? `${requestno} 요청을 반려했습니다.` : `${requestno} 요청을 회수했습니다. 요청 내용은 저장되지 않습니다.`;
       notifications.show({ title, message: text, color: 'teal' });
       DETAIL_CACHE.delete(requestno);
       setRejecting(false); setReason(''); setComment('');
@@ -445,7 +446,7 @@ function SettingsTab({ reloadKey, saveRef, onDirty, bare = false }) {
       setSettings(data);
       setSavedKey(JSON.stringify(settingsBody(data)));
     } catch (error) {
-      notifications.show({ title: '설정을 불러오지 못했습니다', message: errorText(error), color: 'red' });
+      notifications.show({ title: '설정 조회 실패', message: errorText(error), color: 'red' });
     }
   }, []);
   const runLoad = useEffectEvent(() => { void load(); });
@@ -458,12 +459,12 @@ function SettingsTab({ reloadKey, saveRef, onDirty, bare = false }) {
     const missing = settings.policies.filter((policy) => (policy.on_create || policy.on_update || policy.on_delete) && !activeLine(policy)).map((policy) => policy.label);
     if (settings.credit?.on && !activeLine(settings.policies.find((policy) => policy.target === 'OUTBOUND'))) missing.push('여신 통제(매출 결재선)');
     if (missing.length) {
-      notifications.show({ title: '결재선을 지정해 주세요', message: `승인 통제를 켰지만 결재선이 없는 대상이 있습니다 (${missing.join(', ')}).`, color: 'red' });
+      notifications.show({ title: '결재선 미지정', message: `승인 통제를 켠 대상 중 결재선이 없는 대상이 있습니다 (${missing.join(', ')}). 결재선을 지정해 주세요.`, color: 'red' });
       return;
     }
     const inactive = settings.policies.flatMap((policy) => (policy.line || []).filter((member) => member.active === false).map((member) => `${policy.label} ${member.name}`));
     if (inactive.length) {
-      notifications.show({ title: '결재선에 사용중지된 직원이 있습니다', message: `${inactive.join(', ')} 직원을 결재선에서 제외해 주세요.`, color: 'red' });
+      notifications.show({ title: '사용중지 직원 포함', message: `결재선에 사용중지된 직원이 있습니다. ${inactive.join(', ')} 직원을 결재선에서 제외해 주세요.`, color: 'red' });
       return;
     }
     setSaving(true);
@@ -472,9 +473,9 @@ function SettingsTab({ reloadKey, saveRef, onDirty, bare = false }) {
       setSettings(data);
       setSavedKey(JSON.stringify(settingsBody(data)));
       window.dispatchEvent(new Event('approval-changed'));
-      notifications.show({ title: '승인 통제를 저장했습니다', message: '통제 대상과 결재선이 적용되었습니다.', color: 'teal' });
+      notifications.show({ title: '저장 완료', message: '승인 통제 대상과 결재선을 저장했습니다.', color: 'teal' });
     } catch (error) {
-      notifications.show({ title: '승인 통제를 저장하지 못했습니다', message: errorText(error), color: 'red', autoClose: 9000 });
+      notifications.show({ title: '저장 실패', message: errorText(error), color: 'red', autoClose: 9000 });
     } finally { setSaving(false); }
   }, [settings, saving]);
   const dirty = Boolean(settings) && JSON.stringify(settingsBody(settings)) !== savedKey;

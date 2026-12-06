@@ -37,7 +37,7 @@ def _parse_category(category: str) -> tuple[bool, bool, str, str]:
 def list_box(user: dict, box: str = "todo", status: str = "", category: str = "", q: str = "",
              date_from=None, date_to=None, page: int = 1, page_size: int = 30) -> dict:
     if box not in BOXES:
-        raise ValueError("목록 구분이 올바르지 않습니다.")
+        raise ValueError("목록 구분을 다시 선택해 주세요.")
     status = str(status or "").upper()
     if status and status not in STATUSES:
         raise ValueError("상태를 다시 선택해 주세요.")

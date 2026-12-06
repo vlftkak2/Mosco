@@ -464,6 +464,45 @@ def test_c2_opening_balance_bulk_blocked_when_customer_update_controlled(api):
         settings(api)
 
 
+def test_c2_opening_balance_pending_checks_only_changed_customers(api):
+    """2026-12-06: 승인 대기 검사는 금액이 실제로 바뀌는 거래처만 (양식 파일엔 모든 거래처가 들어 있음).
+    금액을 고치지 않은 거래처에 대기 요청이 있어도 반영되고, 고친 거래처에 대기 요청이 있으면 막는다 (요청번호를 알려 줌)."""
+    amounts = lambda code: one("SELECT openingreceivable AS r, openingpayable AS p FROM customer01t WHERE companyid = %s AND customercode = %s", (C, code))  # noqa: E731
+    c002 = one("SELECT customername FROM customer01t WHERE companyid = %s AND customercode = 'C002'", (C,))["customername"]
+    original = {code: amounts(code) for code in ("C001", "C002")}   # 끝나면 원래 값으로 (뒤 테스트가 C002 잔액을 씀)
+    settings(api, policies=[{"target": t, "on_update": t == "CUSTOMER"} for t in TARGETS])
+    body = {"companyid": "", "companyname": "", "customercode": "C002", "customername": c002, "tradetype": "매출처",
+            "ownertype": "CORP", "useryn": "Y", "ceoname": "대기중"}
+    requestno = ok(api.post("/api/update", REQ, json=body))["requestno"]
+    settings(api)   # 통제를 꺼도 대기 요청은 남아 있다
+    try:
+        before = amounts("C002")
+        same = {"customercode": "C002", "openingreceivable": str(before["r"]), "openingpayable": str(before["p"])}
+        rows_ = lambda amount, c002_row: {"rows": [{"customercode": "C001", "openingreceivable": str(amount), "openingpayable": "0"}, c002_row]}  # noqa: E731
+        # ① C002 는 그대로(대기 요청 있음) · C001 만 바뀜 → 반영됨
+        preview = ok(api.post("/api/opening-balances", REQ, json={**rows_(2468, same), "dry_run": True}))
+        assert preview["changed_count"] == 1 and preview["pending_count"] == 0, preview
+        ok(api.post("/api/opening-balances", REQ, json={**rows_(2468, same), "dry_run": False}))
+        assert _opening("C001") == 2468 and amounts("C002") == before
+        # ② C002 금액도 고침 → 미리보기에 대기 표시, 반영은 409 (C001 도 바뀌지 않음 = 전부 취소)
+        changed = {**same, "openingreceivable": str(before["r"] + 1000)}
+        preview = ok(api.post("/api/opening-balances", REQ, json={**rows_(1357, changed), "dry_run": True}))
+        assert preview["pending_count"] == 1 and preview["pending"][0]["requestno"] == requestno, preview
+        assert preview["changed"][0]["customercode"] == "C002" and preview["changed"][0]["pending_requestno"] == requestno, preview
+        response = api.post("/api/opening-balances", REQ, json={**rows_(1357, changed), "dry_run": False})
+        assert response.status_code == 409 and requestno in response.json()["detail"] and "C002" in response.json()["detail"], response.text
+        assert _opening("C001") == 2468 and amounts("C002") == before
+        # ③ 요청이 처리(취소)되면 반영됨
+        ok(api.post(f"/api/control/requests/{requestno}/cancel", REQ))
+        ok(api.post("/api/opening-balances", REQ, json={**rows_(1357, changed), "dry_run": False}))
+        assert _opening("C001") == 1357 and amounts("C002")["r"] == before["r"] + 1000
+    finally:
+        execute("UPDATE approval_request01t SET status = 'CANCELED' WHERE companyid = %s AND requestno = %s AND status = 'PENDING'", (C, requestno))
+        for code, value in original.items():
+            execute("UPDATE customer01t SET openingreceivable = %s, openingpayable = %s WHERE companyid = %s AND customercode = %s", (value["r"], value["p"], C, code))
+        settings(api)
+
+
 def test_c2_opening_balance_bulk_allowed_when_control_off(api):
     settings(api)   # 모두 끔
     # 다른 대상(매출)의 통제만 켜져 있어도 거래처 일괄반영은 허용

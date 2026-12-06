@@ -263,6 +263,30 @@ export default function User() {
     setDraft((current) => ({ ...current, [field]: value }));
   }, [canCreateUser, companyid]);
 
+  // 새 계정: 이메일을 넣으면 어떻게 등록될지 서버에 미리 확인 (new · site · exists · taken)
+  //  site = 같은 법인 그룹 다른 고객사의 로그인 계정 → 사업장 계정(비밀번호 없음, 이름 · 권한은 원래 계정 것으로 채움)
+  const [emailCheck, setEmailCheck] = useState(null);
+  const checkEmail = useCallback(async (targetEmail) => {
+    const { data } = await axios.get('/api/company-users/email-check', { ...authConfig(), params: { companyid, email: targetEmail } });
+    const result = { ...data, email: targetEmail.toLowerCase() };
+    setEmailCheck(result);
+    if (result.status === 'site') {
+      setDraft((current) => ({ ...current, username: current.username || result.username, authority: result.authority, password: '' }));
+    }
+    return result;
+  }, [companyid]);
+  const draftEmail = String(draft.email ?? '').trim();
+  useEffect(() => {
+    setEmailCheck(null);
+    if (!isNew || !companyid || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(draftEmail)) return undefined;
+    const timer = window.setTimeout(() => { checkEmail(draftEmail).catch(() => setEmailCheck(null)); }, 400);
+    return () => window.clearTimeout(timer);
+  }, [checkEmail, companyid, draftEmail, isNew]);
+  const checked = emailCheck && emailCheck.email === draftEmail.toLowerCase() ? emailCheck : null;
+  const addingSite = isNew && checked?.status === 'site';
+  const emailError = isNew && checked?.status === 'exists' ? '이 고객사에 이미 있는 계정입니다.'
+    : isNew && checked?.status === 'taken' ? '이미 등록된 이메일입니다.' : null;
+
   const generateTemporaryPassword = useCallback(() => {
     const bytes = new Uint8Array(12);
     window.crypto.getRandomValues(bytes);
@@ -286,8 +310,24 @@ export default function User() {
     const username = String(draft.username ?? '').trim();
     const email = String(draft.email ?? '').trim();
     const password = String(draft.password ?? '');
-    // 법인 그룹이 있는 고객사: 같은 그룹 다른 고객사 계정의 이메일이면 비밀번호 없이 사업장 계정으로 추가된다 (서버가 판단)
-    if (!companyid || !username || !email || (isNew && !password && !companyInfo?.company_group)) {
+    // 새 계정은 저장 전에 이메일을 한 번 더 확인한다 (입력 직후 바로 저장해 확인 전인 경우 · 비밀번호를 넣었는데 사업장 계정인 경우)
+    let site = addingSite;
+    if (isNew && email) {
+      let result = checked;
+      if (!result) {
+        try { result = await checkEmail(email); } catch { result = null; }
+      }
+      if (result?.status === 'exists' || result?.status === 'taken') {
+        notifications.show({ title: '이메일 확인', message: result.status === 'exists' ? '이 고객사에 이미 있는 계정입니다.' : '이미 등록된 이메일입니다.', color: 'orange' });
+        return;
+      }
+      if (result?.status === 'site' && !addingSite) {
+        notifications.show({ title: '사업장 계정', message: `${result.home_companyname} 계정이라 사업장 계정으로 채웠으니, 내용을 확인하고 다시 저장해 주세요.`, color: 'blue' });
+        return;
+      }
+      site = result?.status === 'site';
+    }
+    if (!companyid || !username || !email || (isNew && !password && !site)) {
       notifications.show({ title: '필수값 확인', message: '고객사, 사용자명, 이메일과 신규 계정 비밀번호를 입력해 주세요.', color: 'red' });
       return;
     }
@@ -306,7 +346,7 @@ export default function User() {
         email,
         authority: draft.authority || 'USER',
         useyn: isSubmaster && isNew ? 'Y' : draft.useyn || 'Y',
-        password,
+        password: site ? '' : password,
         ...(confirmDeactivate ? { confirm_approver_deactivate: true } : {}),
       };
       const { data } = isNew
@@ -345,6 +385,7 @@ export default function User() {
         color: 'teal',
         autoClose: isNew ? 7000 : undefined,
       });
+      window.dispatchEvent(new Event('menu-permissions-changed'));   // 사업장 계정을 추가 · 사용중지하면 상단 사업장 전환 목록이 바뀐다
       await Promise.all([loadUsers(companyid, data.item.email, true), loadCompanies()]);
     } catch (error) {
       const detail = error?.response?.data?.detail;
@@ -357,7 +398,7 @@ export default function User() {
       saveInProgressRef.current = false;
       setSaving(false);
     }
-  }, [canCreateUser, companyid, currentEmail, draft, companyInfo, isNew, isSubmaster, loadCompanies, loadUsers, navigate, readOnlyExisting, selectedEmail]);
+  }, [addingSite, canCreateUser, checkEmail, checked, companyid, currentEmail, draft, isNew, isSubmaster, loadCompanies, loadUsers, navigate, readOnlyExisting, selectedEmail]);
 
   const handleDelete = useCallback(() => {
     if (!companyid || !selectedEmail || isNew) return;
@@ -388,6 +429,7 @@ export default function User() {
       setDraft({ ...emptyUser(), companyid });
       setDeleteTarget(null);
       notifications.show({ title: '계정 삭제 완료', message: `${target.username} 계정을 삭제했습니다.`, color: 'teal' });
+      window.dispatchEvent(new Event('menu-permissions-changed'));   // 상단 사업장 전환 목록 · 내 메뉴를 바로 다시 읽는다
       await Promise.all([loadUsers(companyid, ''), loadCompanies()]);
     } catch (error) {
       setDeleteTarget(null);
@@ -638,11 +680,13 @@ export default function User() {
                   <TextInput label="사용자 코드" value={draft.usercode || ''} placeholder="저장 시 자동 부여" readOnly disabled />
                   <TextInput label="사용자명" withAsterisk value={draft.username} onChange={(event) => updateDraft('username', event.currentTarget.value)} maxLength={20} disabled={readOnlyExisting} />
                   <TextInput label="이메일" withAsterisk type="email" value={draft.email} onChange={(event) => updateDraft('email', event.currentTarget.value)} maxLength={50}
-                    disabled={readOnlyExisting || Boolean(draft.home_companyid)} />
+                    error={emailError} disabled={readOnlyExisting || Boolean(draft.home_companyid)} />
                   <Select
                     label="권한"
                     withAsterisk
-                    data={draft.home_companyid
+                    data={addingSite
+                      ? [{ value: checked.authority, label: AUTHORITY_LABELS[checked.authority] || checked.authority }]   // 추가할 때는 원래 계정 등급 그대로 (저장 뒤 수정)
+                      : draft.home_companyid
                       ? [   // 사업장 계정: 추가할 때 원래 계정 등급을 복사, 이후 여기서 바꿈 (플랫폼 관리자는 모스코 계정을 추가한 경우만)
                         ...(draft.home_companyid === '001' && (isPlatformMaster || draft.authority === 'MASTER') ? [{ value: 'MASTER', label: '플랫폼 관리자' }] : []),
                         { value: 'SUBMASTER', label: '고객사 관리자' },
@@ -660,7 +704,7 @@ export default function User() {
                     value={draft.authority || 'USER'}
                     onChange={(value) => updateDraft('authority', value || 'USER')}
                     allowDeselect={false}
-                    disabled={readOnlyExisting}
+                    disabled={readOnlyExisting || addingSite}
                   />
                   <Select
                     label="사용여부"
@@ -682,13 +726,21 @@ export default function User() {
                   </Text>
                 </section>
               )}
-              {isNew && companyInfo?.company_group && (
+              {addingSite && (
+                <section className={classes.formSection}>
+                  <div className={classes.formSectionHead}><IconBuilding size={15} />사업장 계정</div>
+                  <Text size="xs" c="dimmed">
+                    {checked.home_companyname} 계정을 이 고객사에서도 쓰도록 추가합니다. 비밀번호는 필요 없고, 권한 · 메뉴는 {checked.home_companyname} 계정 것으로 시작합니다.
+                  </Text>
+                </section>
+              )}
+              {isNew && !addingSite && companyInfo?.company_group && (
                 <Text size="xs" c="dimmed" px={4}>
-                  같은 법인 그룹 다른 고객사 계정의 이메일을 넣으면 비밀번호 없이 사업장 계정으로 추가되고, 권한 · 메뉴는 원래 계정 것으로 시작합니다.
+                  같은 법인 그룹 다른 고객사 계정의 이메일이면 사업장 계정으로 추가됩니다.
                 </Text>
               )}
 
-              {!draft.home_companyid && (isNew || (draft.email && (isPlatformMaster || (isSubmaster && !readOnlyExisting)))) && (
+              {!draft.home_companyid && !addingSite && (isNew || (draft.email && (isPlatformMaster || (isSubmaster && !readOnlyExisting)))) && (
                 <section className={classes.formSection}>
                   <div className={classes.formSectionHead}><IconLock size={15} />비밀번호</div>
                   <div className={classes.formGrid}>
@@ -701,8 +753,8 @@ export default function User() {
                       <PasswordInput
                         style={{ flex: 1 }}
                         label={isNew ? '초기 비밀번호' : '새 비밀번호 / 관리자 재설정'}
-                        withAsterisk={isNew && !companyInfo?.company_group}
-                        description={isNew ? (companyInfo?.company_group ? '새 계정이면 입력해 주세요. 사업장 계정으로 추가할 때는 비워 두세요.' : '초기 비밀번호를 입력해 주세요.') : <>변경할 때만 입력 후 저장해 주세요.<br />비워두면 기존 비밀번호를 유지합니다.</>}
+                        withAsterisk={isNew}
+                        description={isNew ? '초기 비밀번호를 입력해 주세요.' : <>변경할 때만 입력 후 저장해 주세요.<br />비워두면 기존 비밀번호를 유지합니다.</>}
                         value={draft.password}
                         onChange={(event) => updateDraft('password', event.currentTarget.value)}
                         autoComplete="new-password"

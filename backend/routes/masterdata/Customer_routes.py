@@ -88,6 +88,10 @@ def bulk_create_customers(
         customer.companyid = user["companyid"]
         customer.companyname = companyname
     first = data.customers[0].customername if data.customers else ""
+    try:   # 같은 거래처명 (이미 등록 · 승인 대기 · 파일 안): 승인요청을 만들기 전에 막는다
+        customer_module.ensure_bulk_names_free(user["companyid"], data.customers)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     pending = _intercept(user, "CUSTOMER", "CREATE", "bulk_create",
                                         {"items": [customer.model_dump(mode="json") for customer in data.customers]},
                                         f"엑셀 일괄 등록 {len(data.customers)}건 ({first}{' 외' if len(data.customers) > 1 else ''})")
@@ -201,8 +205,7 @@ def get_opening_balances(user: dict = Depends(require_customer_master)):
 @router.post("/opening-balances")
 def apply_opening_balances(data: OpeningBalanceApplyRequest, user: dict = Depends(require_customer_master)):
     if not data.dry_run:
-        try:   # 승인 대기 중인 거래처 수정 요청이 있으면 반영하지 않는다 (승인 때 덮어쓰기 방지)
-            approval_module.assert_no_pending(user, "CUSTOMER", [row.customercode for row in data.rows])
+        try:   # 승인 대기 중인 요청 검사는 OpeningBalanceApply 가 금액이 바뀌는 거래처만 골라서 한다 (파일 전체가 아니라)
             # 거래처 '수정' 통제가 켜져 있으면 일괄반영은 승인을 우회하므로 막는다 (개별 수정은 승인요청으로)
             approval_module.ensure_bulk_allowed(user, "CUSTOMER", "UPDATE", "기초잔액 일괄반영")
         except ValueError as error:
@@ -212,5 +215,5 @@ def apply_opening_balances(data: OpeningBalanceApplyRequest, user: dict = Depend
     except Exception as error:
         raise HTTPException(status_code=500, detail="기초잔액을 반영하지 못했습니다. 변경 사항은 모두 취소했습니다.") from error
     if not result.get("success"):
-        raise HTTPException(status_code=422, detail=result.get("message") or "업로드 파일을 확인해 주세요.")
+        raise HTTPException(status_code=409 if result.get("pending") else 422, detail=result.get("message") or "업로드 파일을 확인해 주세요.")
     return result

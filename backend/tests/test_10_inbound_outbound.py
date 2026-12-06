@@ -37,7 +37,7 @@ def assert_list_totals(api, user=T01_MASTER):
 def test_inbound_outbound_full_lifecycle(api):
     # 1) 매입 등록 (기타비용 운반비 포함)
     receiptno, lots = create_inbound(api, "2026-11-02", lines=[inbound_line(qty="10", weight="1000", unitprice="1000")],
-                                     expenses=[{"costcode": "49", "costname": "운반비", "supplyamt": "30000", "vat": "3000"}])
+                                     expenses=[{"costcode": "49", "costname": "운반비", "supplyamt": "30000", "vat": "3000", "customcode": "V001"}])
     assert len(lots) == 1
     key = lots[0]
     stock = lot(C, key)
@@ -190,7 +190,7 @@ def test_outbound_with_expenses_and_ledger(api):
         {"costcode": "49", "costname": "운반비", "supplyamt": "5000", "vat": "500", "customcode": "", "customname": "", "purchaseyn": "N"},
     ])
     exp = rows("SELECT customcode, purchaseyn, supplyamt FROM outbound03t WHERE companyid = %s AND receiptno = %s ORDER BY lineno", (C, outno))
-    assert [(e["customcode"], e["purchaseyn"]) for e in exp] == [("X001", "Y"), ("", "N")], exp   # N = 매출처 부담 (거래처 칸은 비움)
+    assert [(e["customcode"], e["purchaseyn"]) for e in exp] == [("X001", "Y"), ("C001", "N")], exp   # N = 매출처 부담 → 화면과 같이 매출처로 저장 (12/06)
     assert_consistent(C, "outbound with expenses")   # includes independent ledger check (X001 payable 20,000; C001 +5,000)
     ok(api.delete(f"/api/outbound-register/receipts/{outno}"))
     assert not rows("SELECT 1 FROM outbound03t WHERE companyid = %s AND receiptno = %s", (C, outno))
@@ -217,7 +217,7 @@ def test_inbound_expense_customer_ledger(api):
     receiptno, (key,) = create_inbound(api, "2026-11-04", lines=[inbound_line(qty="10", weight="1000", unitprice="1000")], expenses=[
         {"costcode": "49", "costname": "운반비", "supplyamt": "40000", "vat": "4000", "customcode": "X001", "customname": "운송사A"},
         {"costcode": "49", "costname": "운반비", "supplyamt": "7000", "vat": "700", "customcode": "V001", "customname": "매입처A"},
-        {"costcode": "49", "costname": "운반비", "supplyamt": "3000", "vat": "300"},
+        {"costcode": "49", "costname": "운반비", "supplyamt": "3000", "vat": "300", "customcode": "V001"},
     ])
     assert lot(C, key)["costamt"] == D("1050000.00"), "원가 = 공급가 + 기타비용 전부 (거래처와 무관)"
 

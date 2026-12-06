@@ -637,12 +637,15 @@ const plainAmountText = (value) => {
   const amount = Number(String(value).replace(/,/g, ''));
   return Number.isFinite(amount) ? String(Math.round((amount + Number.EPSILON) * 100) / 100) : '';
 };
+// 재고구분 이름: 화면 · 복사 · 엑셀이 같게
+const SOURCE_TYPE_NAMES = { OPENING: '기초', INBOUND: '입고', PROCESS: '가공' };
+const sourceTypeName = (row) => SOURCE_TYPE_NAMES[row.sourcetype] || SOURCE_TYPE_NAMES[row.stocksourcetype] || '';
+
 // 복사(Ctrl+C) 글자: 화면 값과 같게, 숫자는 쉼표 없이 (엑셀에 그대로 붙여넣기)
 const detailCopyText = (row, field, unitOptions) => {
   let value;
   if (field === 'sourcetype') {
-    const type = row.sourcetype || row.stocksourcetype;
-    value = type === 'OPENING' ? '기초' : type === 'INBOUND' ? '입고' : type === 'PROCESS' ? '가공' : '';
+    value = sourceTypeName(row);
   } else if (field === 'stocksourceno') value = row.stocksourceno || row.sourceno || '';
   else if (field === 'stocksourceline') value = row.stocksourceline ?? row.sourceline ?? '';
   else if (field === 'receiptdate') value = String(row.receiptdate || '').slice(0, 10);
@@ -1179,7 +1182,7 @@ const CustomerAutocompleteInput = memo(function CustomerAutocompleteInput({ row,
 
 const DetailCells = memo(function DetailCells({ row, index, selected, disabled, managerEditable, priceEditable, saved, unitOptions, onSelect, onChange, onPaste, registerCodeInput, registerCellInput, onFindItem, onFindMaster, onFindCustomer, onFocusCell }) {
   const displayValue = (key) => {
-    if (key === 'sourcetype') return row.sourcetype === 'OPENING' || row.stocksourcetype === 'OPENING' ? '기초' : row.sourcetype === 'INBOUND' || row.stocksourcetype === 'INBOUND' ? '입고' : row.sourcetype === 'PROCESS' || row.stocksourcetype === 'PROCESS' ? '가공' : '';
+    if (key === 'sourcetype') return sourceTypeName(row);
     if (key === 'stocksourceno') return row.stocksourceno || row.sourceno || '';
     if (key === 'stocksourceline') return row.stocksourceline ?? row.sourceline ?? '';
     if (key === 'sourcecustomname') return row.sourcecustomname || '';
@@ -2925,7 +2928,8 @@ export default function OutboundRegisterPage() {
         ...DETAIL_FIELDS.filter(({ key }) => !['current_qty', 'current_weight', 'warehousecodename'].includes(key)).map(({ key, label }) => [
           label,
           (row) => {
-            const value = key === 'supplyamt' ? amountOf(row, unitOptions.priceAll)
+            const value = key === 'sourcetype' ? sourceTypeName(row)
+              : key === 'supplyamt' ? amountOf(row, unitOptions.priceAll)
               : key === 'totalweight' ? totalWeightOf(row)
                 : key === 'adjweight' ? signedNumber(row.adjweight)
                   : key === 'vat' ? vatAmountOf(row, unitOptions.priceAll)

@@ -1,18 +1,17 @@
 // 상담게시판 (메뉴: CUSTOMER_SUPPORT, 메뉴 권한 받은 계정) — 왼쪽 목록 · 오른쪽 상세 + 대화형 답글.
 // 탭 순서: 공지사항 › 재고문의 › 시스템문의 › 고객문의. 공지사항(답글 없음) · 고객문의 = 운영사(001)만 보고 관리, 재고 · 시스템문의 = 각 회사가 등록 · 관리(운영사도 시험 등록 가능).
 // 처리상태: 답변대기(답글 없음) · 답변완료(운영사가 마지막) · 추가문의(회사가 마지막). 서버: backend/services/system/Board.py
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
-import { Checkbox, Loader, Modal, Pagination, Textarea, TextInput } from '@mantine/core';
+import { Checkbox, Loader, Modal, Pagination, Select, Textarea, TextInput } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import {
   IconCheck, IconInbox, IconLock, IconMessageCircle, IconMessages, IconPackage, IconPencil, IconPhone, IconPin,
-  IconPinnedOff, IconSearch, IconSend, IconSettings, IconSparkles, IconSpeakerphone, IconTrash, IconX,
+  IconPinnedOff, IconSearch, IconSend, IconSettings, IconSpeakerphone, IconTrash, IconX,
 } from '@tabler/icons-react';
 import ErpBreadcrumb from '../../components/common/ErpBreadcrumb';
 import useErpPageRibbon from '../../components/common/useErpPageRibbon';
 import usePageReactivated from '../../components/common/usePageReactivated';
-import { MenuAccessContext } from '../../components/layout/MainLayout';
 import shared from '../../styles/pages/ManagementShared.module.css';
 import { ColumnResizeHandle, pickerClasses, useResizableColumns } from '../../components/common/PickerModal';
 import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
@@ -23,21 +22,19 @@ import { cachedDateFormat } from '../../utils/dateFormat';
 import { apiErrorMessage } from '../../utils/apiError';
 
 const TABS = [
-  { key: 'notice', label: '공지사항', icon: IconSpeakerphone, operatorOnly: true, noReply: true, hint: '운영사 공지 (운영사만 보고 씀)' },
+  // 공지사항: 운영사(모스코 · 모스코 사업장)가 쓰고 모든 고객사가 본다
+  { key: 'notice', label: '공지사항', icon: IconSpeakerphone, noReply: true, everyone: true, hint: '운영사 공지 (모든 고객사가 봄)' },
   { key: 'stock', label: '재고문의', icon: IconPackage, hint: '재고 · 납기 문의' },
   { key: 'system', label: '시스템문의', icon: IconSettings, hint: '시스템 이용 문의' },
-  // 고객문의 (내부 키는 예전 그대로 'ai' → 저장된 글 그대로 보임)
-  { key: 'ai', label: '고객문의', icon: IconSparkles, operatorOnly: true, noReply: true, hint: '홈페이지로 들어오는 고객 문의 (운영사만 봄)' },
 ];
 const STATUS = {
   waiting: { label: '답변대기', tone: 'waiting' },
   followup: { label: '추가문의', tone: 'followup' },
   answered: { label: '답변완료', tone: 'answered' },
   notice: { label: '안내', tone: 'notice' },
-  ai: { label: '접수', tone: 'notice' },
 };
 const STATUS_FILTERS = [['', '전체'], ['waiting', '답변대기'], ['followup', '추가문의'], ['answered', '답변완료']];
-const PAGE_SIZE = 20;
+const PAGE_SIZE_OPTIONS = [{ value: '15', label: '15개씩' }, { value: '50', label: '50개씩' }, { value: '100', label: '100개씩' }, { value: '200', label: '200개씩' }];   // 매입등록과 같음
 
 const auth = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } });
 const errorText = (error) => apiErrorMessage(error, '요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.');
@@ -74,17 +71,15 @@ const LIST_COLUMNS = [
 
 export default function Board() {
   const listCols = useResizableColumns(LIST_COLUMNS);
-  const access = useContext(MenuAccessContext);
-  const operator = String(access?.companyid || '') === '001';
-  // 다른 회사에는 재고 · 시스템문의 탭만 보인다
-  const tabs = useMemo(() => TABS.filter((item) => operator || !item.operatorOnly), [operator]);
-  const [category, setCategory] = useState(() => (operator ? 'notice' : 'stock'));
+  // 탭은 모두 같다 (공지사항은 모든 고객사가 봄). 운영사인지(글쓰기 · 답글 범위)는 서버가 알려 준다 (result.is_operator)
+  const tabs = TABS;
+  const [category, setCategory] = useState('notice');
   const [statusFilter, setStatusFilter] = useState('');
   const [search, setSearch] = useState('');
   const [keyword, setKeyword] = useState('');
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
   const [result, setResult] = useState({ items: [], total: 0, can_create: false, is_operator: false });
-  const [summary, setSummary] = useState({});
   const [listLoading, setListLoading] = useState(true);
   const [selectedId, setSelectedId] = useState(null);
   const [detail, setDetail] = useState(null);
@@ -95,6 +90,9 @@ export default function Board() {
   const [editing, setEditing] = useState(null);
   const [confirm, setConfirm] = useState(null);
   const listRequest = useRef(0);
+  const listScrollRef = useRef(null);
+  // 탭 · 페이지 · 표시 건수 · 검색이 바뀌면 목록을 맨 위부터 보여 준다
+  useEffect(() => { listScrollRef.current?.scrollTo({ top: 0 }); }, [category, page, pageSize, keyword, statusFilter]);
   const detailRequest = useRef(0);
   const threadEnd = useRef(null);
 
@@ -103,18 +101,11 @@ export default function Board() {
   const isNotice = tab?.key === 'notice';
   const operatorName = result.management_company_name || '운영사';
 
-  const loadSummary = useCallback(async () => {
-    try {
-      const { data } = await axios.get('/api/board/summary', auth());
-      setSummary(data.categories || {});
-    } catch { /* 건수는 없어도 화면은 쓸 수 있다 */ }
-  }, []);
-
   const loadList = useCallback(async () => {
     const id = ++listRequest.current;
     setListLoading(true);
     try {
-      const { data } = await axios.get('/api/board', { ...auth(), params: { category, keyword, status: noReply ? '' : statusFilter, page, page_size: PAGE_SIZE } });
+      const { data } = await axios.get('/api/board', { ...auth(), params: { category, keyword, status: noReply ? '' : statusFilter, page, page_size: pageSize } });
       if (id !== listRequest.current) return;
       if (page > 1 && !data.items.length) { setPage(page - 1); return; }
       setResult(data);
@@ -123,7 +114,7 @@ export default function Board() {
     } finally {
       if (id === listRequest.current) setListLoading(false);
     }
-  }, [category, keyword, statusFilter, noReply, page]);
+  }, [category, keyword, statusFilter, noReply, page, pageSize]);
 
   const loadDetail = useCallback(async (postId) => {
     const id = ++detailRequest.current;
@@ -139,8 +130,7 @@ export default function Board() {
   }, []);
 
   useEffect(() => { void loadList(); }, [loadList]);
-  useEffect(() => { void loadSummary(); }, [loadSummary]);
-  const refreshAll = useCallback(() => { void loadList(); void loadSummary(); if (selectedId) void loadDetail(selectedId); }, [loadList, loadSummary, loadDetail, selectedId]);
+  const refreshAll = useCallback(() => { void loadList(); if (selectedId) void loadDetail(selectedId); }, [loadList, loadDetail, selectedId]);
   usePageReactivated(() => { if (!busy && !draft) refreshAll(); });
 
   // 답글이 늘면 대화 끝으로
@@ -175,7 +165,7 @@ export default function Board() {
   const applyItem = (item, title, message) => {
     setDetail(item); setSelectedId(item.id);
     if (title) toast(title, message);
-    void loadList(); void loadSummary();
+    void loadList();
   };
   const run = async (action) => {
     if (busy) return;
@@ -217,7 +207,7 @@ export default function Board() {
       await axios.delete(`/api/board/${detail.id}`, auth());
       setConfirm(null); setDetail(null); setSelectedId(null);
       toast('게시글 삭제 완료', '게시글을 삭제했습니다.');
-      void loadList(); void loadSummary();
+      void loadList();
     } else {
       const { data } = await axios.delete(`/api/board/${detail.id}/replies/${confirm.replyId}`, auth());
       setConfirm(null);
@@ -225,8 +215,7 @@ export default function Board() {
     }
   });
 
-  const counts = useMemo(() => Object.fromEntries(tabs.map(({ key }) => [key, summary[key] || { total: 0, pending: 0 }])), [summary, tabs]);
-  const pages = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
+  const pages = Math.max(1, Math.ceil(result.total / pageSize));
 
   return <div className={`${simpleTheme.simple} ${shared.pageShell} ${searchClasses.page} ${classes.page}`}>
     <ErpBreadcrumb parent="소통" current="상담게시판" />
@@ -235,13 +224,9 @@ export default function Board() {
       {/* ── 목록 ── */}
       <section className={classes.listPanel}>
         <div className={classes.tabs} role="tablist" aria-label="상담 분류">
-          {tabs.map(({ key, label }) => {
-            const count = counts[key];
-            return <button key={key} type="button" role="tab" aria-selected={category === key} className={`${classes.tab} ${category === key ? classes.tabOn : ''}`} onClick={() => changeTab(key)}>
-              <span>{label}</span>
-              {count.pending > 0 ? <b className={classes.tabPending} title="답변을 기다리는 문의">{count.pending}</b> : <i className={classes.tabCount}>{count.total}</i>}
-            </button>;
-          })}
+          {tabs.map(({ key, label }) => <button key={key} type="button" role="tab" aria-selected={category === key} className={`${classes.tab} ${category === key ? classes.tabOn : ''}`} onClick={() => changeTab(key)}>
+            <span>{label}</span>
+          </button>)}
         </div>
 
         <div className={classes.toolbar}>
@@ -257,7 +242,7 @@ export default function Board() {
           {result.can_create && <button type="button" className={classes.writeButton} onClick={startNew} disabled={busy}><IconPencil size={15} stroke={2} />{isNotice ? '공지 등록' : '문의 등록'}</button>}
         </div>
 
-        <div className={classes.listScroll} aria-busy={listLoading}>
+        <div ref={listScrollRef} className={classes.listScroll} aria-busy={listLoading}>
           <table className={classes.table} style={{ width: `max(100%, ${listCols.tableWidth}px)` }}>
             <colgroup>{LIST_COLUMNS.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: listCols.widthOf(column) }} />)}</colgroup>
             <thead><tr>{LIST_COLUMNS.map((column) => <th key={column.key} className={pickerClasses.resizableHead}>{column.label}<ColumnResizeHandle column={column} columns={listCols} /></th>)}</tr></thead>
@@ -287,8 +272,12 @@ export default function Board() {
         </div>
 
         <footer className={classes.listFooter}>
-          <span>전체 <b>{result.total.toLocaleString()}</b>건 · {tab?.operatorOnly ? '운영사만 볼 수 있습니다' : `작성 회사와 ${operatorName}만 볼 수 있습니다`}</span>
-          <Pagination size="sm" color="red" total={pages} value={page} onChange={setPage} disabled={listLoading} />
+          <div className={classes.footerLeft}>
+            <Select aria-label="페이지당 표시 건수" data={PAGE_SIZE_OPTIONS} value={String(pageSize)} w={100} size="xs" allowDeselect={false}
+              onChange={(value) => { if (value) { setPageSize(Number(value)); setPage(1); } }} />
+            <span title={tab?.everyone ? '모든 고객사가 볼 수 있습니다' : `작성 회사와 ${operatorName}만 볼 수 있습니다`}>전체 <b>{result.total.toLocaleString()}</b>건 · {tab?.everyone ? '모든 고객사가 볼 수 있습니다' : `작성 회사와 ${operatorName}만 볼 수 있습니다`}</span>
+          </div>
+          <Pagination size="sm" color="red" total={pages} value={page} onChange={setPage} withEdges disabled={listLoading || !result.total} />
         </footer>
       </section>
 
@@ -319,7 +308,7 @@ export default function Board() {
             <h2 className={classes.detailTitle}>{detail.title}</h2>
             <div className={classes.author}>
               <b>{detail.created_name || detail.created_by}</b>
-              {detail.companyid === '001' ? <span className={classes.operatorTag}>운영사</span> : <span className={classes.commentCompany}>{detail.companyname}</span>}
+              {detail.operator ? <span className={classes.operatorTag}>운영사</span> : <span className={classes.commentCompany}>{detail.companyname}</span>}
               <time dateTime={detail.created_at}>{fullDate(detail.created_at)}</time>
               {detail.updated_at && detail.updated_at !== detail.created_at && detail.updated_name ? <span className={classes.edited}>최종 수정 {detail.updated_name}</span> : null}
               {detail.phone && <a className={classes.phone} href={`tel:${detail.phone}`}><IconPhone size={13} />{detail.phone}</a>}
@@ -329,7 +318,7 @@ export default function Board() {
             {!detailNoReply && <div className={classes.threadHead}><IconMessages size={15} />답글 <b>{replyCount}</b></div>}
             {detailNoReply ? null : replyCount ? <ol className={classes.thread}>
               {detail.replies.map((reply) => {
-                const operator = reply.companyid === '001';
+                const operator = Boolean(reply.operator);   // 운영사(모스코 · 모스코 사업장) 답글
                 return <li key={reply.id} className={`${classes.comment} ${operator ? classes.commentOperator : ''}`}>
                   <div className={classes.commentMeta}>
                     <b>{reply.created_name || reply.created_by}</b>
@@ -398,7 +387,7 @@ const PostForm = memo(function PostForm({ initial, busy, isOperator, operatorNam
   return <form className={classes.form} onSubmit={(event) => { event.preventDefault(); onSubmit(form); }}>
     <div className={classes.formTarget}>
       <span className={classes.categoryTag}>{tabInfo?.label}</span>
-      <span>{tabInfo?.operatorOnly ? '운영사만 볼 수 있습니다.' : `작성 회사와 ${operatorName}만 볼 수 있습니다.`}</span>
+      <span>{tabInfo?.everyone ? '모든 고객사가 볼 수 있습니다.' : `작성 회사와 ${operatorName}만 볼 수 있습니다.`}</span>
     </div>
     <TextInput label="제목" required data-autofocus maxLength={200} value={form.title} placeholder={notice ? '공지할 내용을 한 줄로' : '문의 내용을 한 줄로 요약해 주세요'}
       onChange={set('title')} description={`${form.title.length} / 200`} disabled={busy} />

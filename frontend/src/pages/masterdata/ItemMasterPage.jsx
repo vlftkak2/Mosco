@@ -132,7 +132,10 @@ const normalizeImportedRow = (raw) => {
     const match = names.find((name) => source[normalize(name)] !== undefined);
     if (match) item[field] = String(source[normalize(match)] ?? '').trim();
   }
-  item.use_yn = item.use_yn.trim().toUpperCase();
+  // 사용여부: 비우면 사용(Y) (거래처 업로드와 같은 규칙), 사용 · 사용중 / 미사용 · 사용중지도 받는다
+  const useText = item.use_yn.trim().toUpperCase();
+  item.use_yn = !useText || ['Y', '사용', '사용중'].includes(useText) ? 'Y'
+    : ['N', '미사용', '사용중지'].includes(useText) ? 'N' : useText;
   return item;
 };
 
@@ -870,7 +873,6 @@ export default function ItemMaster() {
         itemcode: ['itemcode', '품목코드'],
         itemname: ['itemname', '품목명'],
         itemtypecode: ['itemtypecode', '형태구분'],
-        use_yn: ['useyn', '사용여부'],
       };
       const unmappedHeaders = Object.entries(requiredHeaderAliases)
         .filter(([, aliases]) => !aliases.some((alias) => normalizedHeaders.has(normalizeHeader(alias))))
@@ -903,8 +905,7 @@ export default function ItemMaster() {
         if (!item.itemcode) errors.push('품목코드 누락');
         if (!item.itemname) errors.push('품목명 누락');
         if (!item.itemtypecode) errors.push('형태구분 누락');
-        if (!item.use_yn) errors.push('사용여부 누락');
-        else if (!['Y', 'N'].includes(item.use_yn)) errors.push('사용여부는 Y/N 입력');
+        if (!['Y', 'N'].includes(item.use_yn)) errors.push('사용여부는 Y 또는 N');
         return errors.length ? [`${index + 2}행 ${errors.join(', ')}`] : [];
       });
       if (invalid.length) throw new Error('입력값을 확인해 주세요: ' + invalid.slice(0, 5).join(' / '));

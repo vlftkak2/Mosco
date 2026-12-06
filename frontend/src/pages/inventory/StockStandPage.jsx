@@ -2091,15 +2091,49 @@ export default function StockStandPage() {
         if (!row.warehousecode) rowErrors.push('창고코드/창고명 확인 필요');
         if (!row.unit) rowErrors.push('단가기준 확인 필요');
         for (const key of ['myrtle', 'thickness', 'width', 'length']) {
-          if (row[key] !== '' && (!Number.isFinite(row[key]) || row[key] < 0)) rowErrors.push('??/???? 0 ?? ??');
+          if (row[key] !== '' && (!Number.isFinite(row[key]) || row[key] < 0)) { rowErrors.push('도금량·두께·폭·길이는 0 이상의 숫자'); break; }
         }
         for (const key of ['unitprice', 'supplyamt', 'vat']) {
-          if (row[key] !== '' && (!Number.isFinite(row[key]) || row[key] < 0)) rowErrors.push('????/???/???? 0 ?? ??');
+          if (row[key] !== '' && (!Number.isFinite(row[key]) || row[key] < 0)) { rowErrors.push('기초단가·공급가·부가세는 0 이상의 숫자'); break; }
         }
         if (rowErrors.length) errors.push(`${row.excelRow}행: ${rowErrors.join(', ')}`);
       });
+      // 같은 재고를 두 번 올리지 않게: 제품번호가 같거나(제품번호가 없으면 모든 값이 같으면) 이미 등록된 것 · 파일 안 다른 행과 겹치면 막는다
+      if (!errors.length) {
+        let savedRows = rows;
+        if (hasSavedStock && (rows.length < totalRows || query)) {
+          savedRows = [];
+          let cursor = 0;
+          let hasMore = true;
+          while (hasMore) {
+            const { data } = await axios.get('/api/stock-stand/items', { ...authConfig(), params: { standdate, cursor, limit: 1000, include_metadata: false } });
+            const pageRows = (data.items || []).map((item) => makeRow(item));
+            savedRows.push(...pageRows);
+            cursor = Number(data.next_cursor) || cursor;
+            hasMore = Boolean(data.has_more);
+            if (!pageRows.length) break;
+          }
+        }
+        const numberKey = (value) => (value === '' || value == null ? '' : String(Number(String(value).replace(/,/g, ''))));
+        const stockKey = (row) => {
+          const product = String(row.productname || '').trim().toLowerCase();
+          if (product) return `제품번호 ${product}`;   // 대소문자만 다른 제품번호도 같은 것으로 본다
+          return ['itemcode', 'customcode', 'materialcode', 'surfacecode', 'warehousecode', 'qtyunit', 'unit'].map((key) => String(row[key] || '').trim().toLowerCase())
+            .concat(['myrtle', 'thickness', 'width', 'length', 'qty', 'weight', 'unitprice'].map((key) => numberKey(row[key])))
+            .concat(String(row.standdate || '')).join('|');
+        };
+        const savedKeys = new Set(savedRows.filter((row) => row.lineno).map(stockKey));
+        const fileKeys = new Map();
+        parsedRows.forEach((row) => {
+          const key = stockKey(row);
+          const label = key.startsWith('제품번호 ') ? `제품번호 ${String(row.productname).trim()}` : '같은 내용';
+          if (savedKeys.has(key)) errors.push(`${row.excelRow}행: 이미 등록된 기초재고(${label})`);
+          else if (fileKeys.has(key)) errors.push(`${row.excelRow}행: ${fileKeys.get(key)}행과 같은 기초재고(${label})`);
+          else fileKeys.set(key, row.excelRow);
+        });
+      }
       if (errors.length) {
-        notifications.show({ title: '엑셀 등록 중단', message: `${errors.length}개 행을 확인해 주세요. ${errors.slice(0, 5).join(' / ')}`, color: 'red', autoClose: 9000 });
+        notifications.show({ title: '엑셀 등록 중단', message: `확인이 필요한 행이 ${errors.length}개 있어 등록하지 않았습니다. ${errors.slice(0, 5).join(' / ')}${errors.length > 5 ? ` 외 ${errors.length - 5}개` : ''}`, color: 'red', autoClose: 9000 });
         return;
       }
 
@@ -2112,7 +2146,7 @@ export default function StockStandPage() {
     } catch (error) {
       notifications.show({ title: '엑셀 업로드 실패', message: errorText(error), color: 'red' });
     } finally { setUploading(false); }
-  }, [hasChanges, masters]);
+  }, [hasChanges, masters, rows, hasSavedStock, totalRows, query, standdate]);
 
   const save = async () => {
     let newRows = rows.filter((row) => !row.lineno && hasRowInput(row));

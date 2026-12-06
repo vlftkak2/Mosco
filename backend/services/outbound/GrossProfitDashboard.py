@@ -7,6 +7,8 @@
   순이익 = 매출 − 비용   (= 매출이익분석의 이익금액)
   마진율 = 순이익 ÷ 매출 × 100
   톤당 매출/이익 = 매출(순이익) ÷ 중량(kg) × 1000  (원/톤, 중량 0 이면 없음)
+매입반품 손익 = 매입반품에서 돌려받지 못한 매입 부대비(운반비 등). 합계(순이익)에는 들어가지만
+               거래처별 손익 · 손해 본 거래처에는 넣지 않고 purchase_return_profit 으로 따로 준다 (매입처는 매출 거래처가 아니므로, 12/06).
 비교: 전월 = 같은 기간을 한 달 앞으로, 전년 동월 = 같은 기간을 12개월 앞으로.
 추이: 조회 종료월까지 최근 12개월 + 각 달의 전년 같은 달.
 """
@@ -57,6 +59,8 @@ def _finish(entry: dict) -> dict:
     return out
 
 
+_IS_PR = "(doc_kind = 'PURCHASE_RETURN')"   # 매입반품 줄 (매출 거래처 묶음에서 뺀다)
+
 _EMPTY = {"sales": 0, "profit": 0, "cost_of_goods": 0, "selling_cost": 0, "weight": 0, "line_count": 0}
 
 
@@ -88,16 +92,16 @@ def dashboard(companyid: str, date_from: date, date_to: date, customcode: str | 
             return [dict(zip(columns, row)) for row in cursor.fetchall()]
 
         period = "receptdate BETWEEN %(start)s AND %(end)s AND (%(cust)s::varchar IS NULL OR customcode = %(cust)s::varchar)"
-        # 현재 기간: 거래처 / 전체 (한 번에)
+        # 현재 기간: 거래처 / 매입반품 / 전체 (한 번에)
         current = fetch(f"""
-            SELECT CASE WHEN GROUPING(customcode) = 0 THEN 'customer' ELSE 'total' END AS dim,
+            SELECT CASE WHEN GROUPING(customcode) = 1 THEN 'total' WHEN {_IS_PR} THEN 'purchase_return' ELSE 'customer' END AS dim,
                    customcode, customname, COUNT(DISTINCT receiptno) AS doc_count, {_MEASURES}
-            FROM {table} WHERE {period} GROUP BY GROUPING SETS ((customcode, customname), ())""", date_from, date_to)
-        # 전월: 거래처 / 전체
+            FROM {table} WHERE {period} GROUP BY GROUPING SETS (({_IS_PR}, customcode, customname), ())""", date_from, date_to)
+        # 전월: 거래처 / 매입반품 / 전체
         previous = fetch(f"""
-            SELECT CASE WHEN GROUPING(customcode) = 0 THEN 'customer' ELSE 'total' END AS dim,
+            SELECT CASE WHEN GROUPING(customcode) = 1 THEN 'total' WHEN {_IS_PR} THEN 'purchase_return' ELSE 'customer' END AS dim,
                    customcode, customname, {_MEASURES}
-            FROM {table} WHERE {period} GROUP BY GROUPING SETS ((customcode, customname), ())""", prev_from, prev_to)
+            FROM {table} WHERE {period} GROUP BY GROUPING SETS (({_IS_PR}, customcode, customname), ())""", prev_from, prev_to)
         # 전년 동월: 전체만
         yoy = fetch(f"SELECT {_MEASURES} FROM {table} WHERE {period}", yoy_from, yoy_to) if include_last_year else []
         # 최근 12개월 + 그 전년 12개월 (월별)
@@ -135,6 +139,7 @@ def dashboard(companyid: str, date_from: date, date_to: date, customcode: str | 
         row["ly_profit"] = prev_row["profit"] if prev_row else 0
         months.append(row)
 
+    total["purchase_return_profit"] = sum(row["profit"] for row in pick(current, "purchase_return"))
     total["customer_count"] = len(customers)
     total["loss_customer_count"] = sum(1 for row in customers if row["profit"] < 0)
     total["loss_amount"] = sum(row["profit"] for row in customers if row["profit"] < 0)

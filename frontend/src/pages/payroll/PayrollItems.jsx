@@ -121,7 +121,7 @@ export default function PayrollItems() {
   });
   const add = useCallback(() => {
     if (list.filter((r) => !r.builtin).length >= MAX_CUSTOM) {
-      notifications.show({ title: '항목 추가', message: `추가 항목은 ${MAX_CUSTOM}개까지 쓸 수 있습니다.`, color: 'red' });
+      notifications.show({ title: '항목 추가 불가', message: `추가 항목은 ${MAX_CUSTOM}개까지 쓸 수 있습니다.`, color: 'red' });
       return;
     }
     tempSeq += 1;
@@ -164,10 +164,10 @@ export default function PayrollItems() {
       const { data } = await axios.put('/api/payroll/items', { items: payload(list) }, authConfig());
       const keepKey = current?.key || data.pay_items.find((d) => d.use && d.label === current?.label?.trim())?.key || '';
       apply(data.pay_items, keepKey);
-      const parts = [`사용 중 ${data.pay_items.filter((d) => d.use).length}개`];
-      if (data.hidden) parts.push(`삭제 ${data.hidden}개 (지난 급여 금액은 그대로 보입니다)`);
-      if (data.removed) parts.push(`쓰지 않은 항목 ${data.removed}개 정리`);
-      notifications.show({ title: '지급항목 저장 완료', message: `지급항목을 저장했습니다. ${parts.join(' · ')}`, color: 'teal' });
+      const parts = [`지급항목을 저장했습니다. 사용 중인 항목은 ${data.pay_items.filter((d) => d.use).length}개입니다.`];
+      if (data.hidden) parts.push(`삭제한 항목 ${data.hidden}개는 지난 급여에 금액이 그대로 보입니다.`);
+      if (data.removed) parts.push(`쓰지 않은 항목 ${data.removed}개를 정리했습니다.`);
+      notifications.show({ title: '지급항목 저장 완료', message: parts.join(' '), color: 'teal' });
     } catch (error) {
       notifications.show({ title: '지급항목 저장 실패', message: apiErrorMessage(error, '지급항목을 저장하지 못했습니다.'), color: 'red' });
     } finally { setSaving(false); }

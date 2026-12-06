@@ -19,6 +19,7 @@ import ea from '../../styles/pages/EApproval.module.css';
 import { apiErrorMessage } from '../../utils/apiError';
 import { CustomFields, CustomRead } from './CustomFormView';
 import StampGrid from './StampGrid';
+import { LeaveHomeOnly } from '../../components/common/HomeSiteNote';
 import { MenuAccessContext } from '../../components/layout/MainLayout';
 import { ControlRequestDetail } from '../system/ControlManagement';
 
@@ -225,11 +226,11 @@ function WriteTab({ setup, draft, onSaved, onBack }) {
     setBusy(true);
     try {
       const { data } = await axios.post(`/api/eapproval/docs/${kind}`, { formcode, content, docno }, authConfig());
-      notifications.show({ title: kind === 'submit' ? '신청했습니다' : '임시저장했습니다', message: data.docno, color: 'teal' });
+      notifications.show({ title: kind === 'submit' ? '신청 완료' : '임시저장 완료', message: `${data.docno} 문서를 ${kind === 'submit' ? '신청' : '임시저장'}했습니다.`, color: 'teal' });
       window.dispatchEvent(new Event('eapproval-changed'));
       onSaved?.(kind, data.docno);
     } catch (error) {
-      notifications.show({ title: kind === 'submit' ? '신청하지 못했습니다' : '임시저장하지 못했습니다', message: errorText(error), color: 'red' });
+      notifications.show({ title: kind === 'submit' ? '신청 실패' : '임시저장 실패', message: errorText(error), color: 'red' });
     } finally { setBusy(false); }
   };
   const remove = async () => {
@@ -237,15 +238,20 @@ function WriteTab({ setup, draft, onSaved, onBack }) {
     try {
       await axios.delete(`/api/eapproval/docs/${encodeURIComponent(docno)}`, authConfig());
       setDeleteOpen(false);
-      notifications.show({ title: '삭제했습니다', message: docno, color: 'teal' });
+      notifications.show({ title: '삭제 완료', message: `${docno} 문서를 삭제했습니다.`, color: 'teal' });
       onSaved?.('delete', docno);
     } catch (error) {
-      notifications.show({ title: '삭제하지 못했습니다', message: errorText(error), color: 'red' });
+      notifications.show({ title: '삭제 실패', message: errorText(error), color: 'red' });
     } finally { setBusy(false); }
   };
 
   if (!forms.length) return <Paper className={ea.sheetPanel} withBorder><div className={ea.empty}>사용할 수 있는 양식이 없습니다. 관리자에게 결재설정에서 양식 사용과 결재선 지정을 요청해 주세요.</div></Paper>;
   if (!formcode || !form) return <FormCards forms={forms} categories={setup?.categories} onPick={pick} />;
+  // 다른 사업장에 들어가 있으면 휴가신청서는 쓰지 않고 소속 사업장으로 전환 (연차 · 휴가는 소속 사업장 한 곳에서 관리)
+  if (formcode === 'LEAVE' && setup?.home?.at_site) return <Paper className={ea.sheetPanel} withBorder>
+    <button type="button" className={ea.backLink} onClick={goBack}>{onBack ? '‹ 임시저장함' : '‹ 양식 선택'}</button>
+    <LeaveHomeOnly home={setup.home} />
+  </Paper>;
   return <div className={ea.writeWrap}>
     <Paper className={ea.sheetPanel} withBorder>
       <button type="button" className={ea.backLink} onClick={goBack}>{onBack ? '‹ 임시저장함' : '‹ 양식 선택'}</button>
@@ -303,7 +309,7 @@ function DocDetail({ docno, setup, onChanged, onRewrite, onWithdrawn }) {
       const { data } = await axios.get(`/api/eapproval/docs/${encodeURIComponent(docno)}`, authConfig());
       if (current.current === docno) setDoc(data);
     } catch (error) {
-      notifications.show({ title: '문서를 불러오지 못했습니다', message: errorText(error), color: 'red' });
+      notifications.show({ title: '문서 조회 실패', message: errorText(error), color: 'red' });
     }
   }, [docno]);
   const runLoad = useEffectEvent(() => { void load(); });
@@ -314,8 +320,9 @@ function DocDetail({ docno, setup, onChanged, onRewrite, onWithdrawn }) {
     try {
       const body = kind === 'withdraw' ? {} : { comment };
       await axios.post(`/api/eapproval/docs/${encodeURIComponent(docno)}/${kind}`, body, authConfig());
-      notifications.show({ title: { approve: '승인했습니다', reject: '반려했습니다', withdraw: '회수했습니다' }[kind],
-        message: kind === 'withdraw' ? `${docno} · 임시저장함에서 수정한 뒤 다시 신청할 수 있습니다.` : docno, color: 'teal' });
+      notifications.show({ title: { approve: '승인 완료', reject: '반려 완료', withdraw: '회수 완료' }[kind],
+        message: kind === 'withdraw' ? `${docno} 문서를 회수했습니다. 임시저장함에서 수정한 뒤 다시 신청할 수 있습니다.`
+          : `${docno} 문서를 ${kind === 'approve' ? '승인' : '반려'}했습니다.`, color: 'teal' });
       window.dispatchEvent(new Event('eapproval-changed'));
       if (kind === 'withdraw' && onWithdrawn) { onWithdrawn(docno); return; }
       setComment(''); setRejecting(false);
@@ -434,7 +441,7 @@ function ListTab({ box: initialBox, setup, reloadKey, onOpenDraft, onRewrite, on
       if (id !== requestId.current) return;
       setResult(data); setPage(nextPage);
     } catch (error) {
-      if (id === requestId.current) notifications.show({ title: '목록을 불러오지 못했습니다', message: errorText(error), color: 'red' });
+      if (id === requestId.current) notifications.show({ title: '목록 조회 실패', message: errorText(error), color: 'red' });
     } finally { if (id === requestId.current) setLoading(false); }
   }, []);
   const runLoad = useEffectEvent((p, qy, b) => { void load(p, qy, b); });
@@ -517,6 +524,7 @@ const BCOL = {
   status: { key: 'status', label: '상태', width: 70, minWidth: 60, align: 'center' },
   turn: { key: 'turn', label: '내 결재', width: 72, minWidth: 60, align: 'center' },
   no: { key: 'no', label: '번호', width: 124, minWidth: 110 },
+  kind: { key: 'kind', label: '종류', width: 76, minWidth: 64, align: 'center' },
   category: { key: 'category', label: '구분', width: 104, minWidth: 80 },
   writer: { key: 'writer', label: '신청자', width: 62, minWidth: 56, align: 'center' },
   title: { key: 'title', label: '제목', width: 260, minWidth: 120 },
@@ -524,9 +532,9 @@ const BCOL = {
   at: { key: 'at', label: '신청일시', width: 100, minWidth: 90, align: 'center' },
 };
 const BOX_COLUMNS = {
-  todo: [BCOL.turn, BCOL.no, BCOL.category, BCOL.writer, BCOL.title, BCOL.progress, BCOL.at],
-  done: [BCOL.status, BCOL.no, BCOL.category, BCOL.writer, BCOL.title, BCOL.progress, BCOL.at],
-  mine: [BCOL.status, BCOL.no, BCOL.category, BCOL.writer, BCOL.title, BCOL.progress, BCOL.at],
+  todo: [BCOL.turn, BCOL.no, BCOL.kind, BCOL.category, BCOL.writer, BCOL.title, BCOL.progress, BCOL.at],
+  done: [BCOL.status, BCOL.no, BCOL.kind, BCOL.category, BCOL.writer, BCOL.title, BCOL.progress, BCOL.at],
+  mine: [BCOL.status, BCOL.no, BCOL.kind, BCOL.category, BCOL.writer, BCOL.title, BCOL.progress, BCOL.at],
 };
 const BOX_EMPTY = { todo: '결재할 항목이 없습니다.', done: '결재한 항목이 없습니다.', mine: '신청한 항목이 없습니다.' };
 const rowKey = (row) => `${row.kind}:${row.no}`;
@@ -557,7 +565,8 @@ const BoxRow = memo(function BoxRow({ row, box, selected, onSelect }) {
         : <span className={`${own.pill} ${own.muted}`} title="이전 단계의 결재를 기다리고 있습니다">{row.my_step ? `${row.my_step}차 대기` : '대기'}</span>}</td>
       : <td className={own.center}><span className={`${own.pill} ${BOX_STATUS_CLASS[row.status] || own.muted}`}>{row.status_label}</span></td>}
     <td className={`${own.mono} ${own.ellipsis}`} title={row.no}>{row.no}</td>
-    {/* 구분: 종류(승인통제 · 전자결재)는 번호(CA · EA)로 보이니 뒤쪽만 */}
+    {/* 종류: 전자결재(EA) / 승인통제(CA) — 구분 칸은 종류를 뺀 뒤쪽만 */}
+    <td className={own.center}>{row.kind === 'control' ? '승인통제' : '전자결재'}</td>
     <td className={own.ellipsis} title={row.category}>{String(row.category || '').replace(/^(승인통제|전자결재) · /, '')}</td>
     <td className={`${own.center} ${own.ellipsis}`}>{row.writer_name}</td>
     <td className={own.ellipsis} title={row.title}>{row.title}</td>
@@ -588,7 +597,7 @@ function BoxTab({ box, setup, hasDoc, reloadKey, onRewrite, onWithdrawn, initial
       // 고른 줄의 상태가 바뀌었으면 상세도 따라가게 목록 행으로 바꿔 끼운다
       setSelected((current) => (current ? data.items.find((row) => rowKey(row) === rowKey(current)) || current : current));
     } catch (error) {
-      if (id === requestId.current) notifications.show({ title: '목록을 불러오지 못했습니다', message: errorText(error), color: 'red' });
+      if (id === requestId.current) notifications.show({ title: '목록 조회 실패', message: errorText(error), color: 'red' });
     } finally { if (id === requestId.current) setLoading(false); }
   }, []);
   const runLoad = useEffectEvent((p, qy, b) => { void load(p, qy, b, pageSize); });
@@ -686,7 +695,7 @@ export default function EApproval({ box = 'write' }) {
       const { data } = await axios.get('/api/eapproval/forms', authConfig());
       setSetup(data);
     } catch (error) {
-      notifications.show({ title: '전자결재를 불러오지 못했습니다', message: errorText(error), color: 'red' });
+      notifications.show({ title: '전자결재 조회 실패', message: errorText(error), color: 'red' });
       setSetup({ forms: [] });
     }
   }, []);
@@ -704,7 +713,7 @@ export default function EApproval({ box = 'write' }) {
       const { data } = await axios.get(`/api/eapproval/docs/${encodeURIComponent(docno)}`, authConfig());
       setEditDraft({ docno: data.docno, formcode: data.formcode, content: data.content });
     } catch (error) {
-      notifications.show({ title: '문서를 불러오지 못했습니다', message: errorText(error), color: 'red' });
+      notifications.show({ title: '문서 조회 실패', message: errorText(error), color: 'red' });
     }
   };
   // 문서작성: 신청 → 보낸문서함, 임시저장 → 임시저장함 (작성 칸은 비운다)

@@ -328,15 +328,17 @@ export default function HomePage() {
       { label: '판매중량', value: kgWeight(sales.total.weight) },
       { label: '매출 전표', value: `${toNumber(sales.total.slips).toLocaleString('ko-KR')}장` },
     ], note: '부가세 제외 · 누르면 매출현황' };
+    // 카드 금액(매입)에는 기타비용이 빠져 있다 → 계산 줄로 이어서 '기타비용 포함 매입'까지 보여 준다 (12/06, 서버 조회 추가 없음)
     if (purchase) breakdowns.purchase = { title: '매입 구성', rows: [
       { op: '', label: '매입 공급가', hint: '매입 품목 공급가', ...money(purchase.total.gross_amount ?? purchase.total.amount) },
       { op: '−', label: '매입반품', hint: `${toNumber(purchase.total.return?.count)}장 · 반품한 날 기준`, ...money(purchase.total.return?.amount) },
-      { op: '=', label: '매입', ...money(purchase.total.amount), strong: true },
+      { op: '=', label: '매입', hint: '카드 금액', ...money(purchase.total.amount), strong: true },
+      { op: '+', label: '매입 기타비용', hint: `운반비 등 ${toNumber(purchase.total.expense?.count)}건`, ...money(purchase.total.expense?.amount) },
+      { op: '=', label: '기타비용 포함 매입', ...money(toNumber(purchase.total.amount) + toNumber(purchase.total.expense?.amount)) },
     ], facts: [
       { label: '매입중량', value: kgWeight(purchase.total.weight) },
       { label: '매입 전표', value: `${toNumber(purchase.total.count).toLocaleString('ko-KR')}장` },
-      { label: `매입 기타비용 ${toNumber(purchase.total.expense?.count)}건 (별도)`, ...money(purchase.total.expense?.amount) },
-    ], note: '부가세 제외 · 기타비용은 재고 원가에 포함 · 누르면 매입현황' };
+    ], note: '부가세 제외 · 기타비용은 재고 원가에 들어갑니다 · 누르면 매입현황' };
     if (profit) {
       const costParts = [['매입', profit.total.purchase_amt], ['매입비용', profit.total.purchase_cost], ['가공비', profit.total.process_amt], ['원재료비', profit.total.material_amt]]
         .filter(([, amount]) => toNumber(amount)).map(([label, amount]) => `${label} ${krw(amount)}`);

@@ -79,7 +79,7 @@ def _category(formcode: str, value: str | None, categories: list[dict]) -> str:
 def _clean_category(cursor, companyid: str, value) -> str:
     value = str(value or "").strip()
     if value and value not in {c["code"] for c in _categories(cursor, companyid)}:
-        raise ValueError("분류를 다시 선택해 주세요. (삭제되었거나 없는 분류입니다)")
+        raise ValueError("삭제되었거나 없는 분류입니다. 분류를 다시 선택해 주세요.")
     return value
 
 
@@ -93,7 +93,7 @@ def save_categories(user: dict, items: list[dict]) -> dict:
         if not name:
             raise ValueError("분류 이름을 입력해 주세요.")
         if name in names:
-            raise ValueError(f"같은 이름의 분류가 있습니다: {name}")
+            raise ValueError(f"같은 이름의 분류({name})가 이미 있습니다.")
         names.add(name)
         clean.append({"code": str((raw or {}).get("code") or "").strip(), "name": name})
     if not clean:
@@ -117,7 +117,7 @@ def save_categories(user: dict, items: list[dict]) -> dict:
             using = [(name, _category(code, cat, categories)) for code, name, cat in cursor.fetchall()]
             blocked = [f"{current[c]}({', '.join(n for n, used in using if used == c)})" for c in removed if any(used == c for _, used in using)]
             if blocked:
-                raise ValueError(f"양식에서 사용 중인 분류는 삭제할 수 없습니다: {' · '.join(blocked)} — 양식의 분류를 먼저 변경해 주세요.")
+                raise ValueError(f"양식에서 사용 중인 분류({' · '.join(blocked)})는 삭제할 수 없습니다. 양식의 분류를 먼저 변경해 주세요.")
             cursor.execute("DELETE FROM codemaster01t WHERE companyid = %s AND groupcode = %s AND code = ANY(%s)",
                            (companyid, CATEGORY_GROUP, list(removed)))
         next_no = max([int(c[1:]) for c in all_codes if c[:1] == "C" and c[1:].isdigit()] + [0]) + 1
@@ -175,6 +175,22 @@ def _require_any(user: dict, menuids: tuple, what: str):
         raise PermissionError(f"{what} 권한이 없습니다.")
 
 
+# 사람 기준 인사 데이터 (12/06 결정): 한 사람의 연차 · 휴가 · 급여는 소속 사업장(로그인 계정이 있는 고객사) 한 곳에만 둔다.
+#  다른 사업장에 사업장 계정으로 들어가 있어도 나의 휴가 · 연차 현황은 소속 사업장 기준, 휴가신청서는 소속 사업장에서만 쓴다.
+#  사업장 계정(user01t.home_companyid 있음)은 그 사업장 업무용이라 연차 · 휴가 · 급여 대상 직원에서 빠진다.
+LEAVE_HOME_ONLY = "휴가신청은 소속 사업장으로 전환한 뒤 작성해 주세요."
+
+
+def home_company(user: dict) -> str:
+    """소속 사업장 = 로그인 계정의 고객사 (지금 사업장이 아니어도)."""
+    return str(user.get("home_companyid") or user["companyid"])
+
+
+def at_site(user: dict) -> bool:
+    """다른 사업장에 사업장 계정으로 들어가 있는지."""
+    return home_company(user) != str(user["companyid"])
+
+
 def _ensure_forms(cursor, companyid: str):
     """회사에 양식 행이 없으면 기본 3종을 만든다 (처음 쓸 때 한 번). 처음에는 '사용 안 함' — 결재선을 정하고 켠다
     (결재선 없이 '사용'이면 작성 목록에 보이지만 신청이 '결재선이 없습니다'로 막혀 헷갈린다)."""
@@ -211,9 +227,9 @@ def _prepare(cursor, companyid: str, formcode: str, content: dict, strict: bool)
 
 
 def _user_names(cursor, companyid: str) -> dict:
-    cursor.execute("SELECT email, username, team, position, UPPER(COALESCE(useyn, 'N')) FROM user01t WHERE companyid = %s", (companyid,))
-    return {email: {"name": name or email, "team": team or "", "position": position or "", "active": useyn == "Y"}
-            for email, name, team, position, useyn in cursor.fetchall()}
+    cursor.execute("SELECT email, username, team, position, UPPER(COALESCE(useyn, 'N')), home_companyid IS NOT NULL FROM user01t WHERE companyid = %s", (companyid,))
+    return {email: {"name": name or email, "team": team or "", "position": position or "", "active": useyn == "Y", "site": site}
+            for email, name, team, position, useyn, site in cursor.fetchall()}
 
 
 def _form_lines(cursor, companyid: str) -> dict:
@@ -277,8 +293,8 @@ def _leave_usage(cursor, companyid: str, email: str, year: int, exclude_docno: s
 
 
 def leave_status(user: dict, year: int | None = None, email: str | None = None) -> dict:
-    """연차 현황: 발생 · 사용 · 결재중 · 잔여 · 초과사용."""
-    companyid = user["companyid"]
+    """연차 현황: 발생 · 사용 · 결재중 · 잔여 · 초과사용 (소속 사업장 기준)."""
+    companyid = home_company(user)
     email = email or user.get("email")
     year = year or _today().year
     with _db.connect() as connection, connection.cursor() as cursor:
@@ -293,23 +309,24 @@ def leave_status(user: dict, year: int | None = None, email: str | None = None) 
 
 
 def my_leave(user: dict, year: int | None = None) -> dict:
-    """나의 휴가: 결재가 끝난(승인) 휴가만. 연도별 발생 · 사용 · 잔여 + 선택한 해의 승인된 휴가 내역.
-    연차 차감은 연차 · 반차 · 반반차만, 휴가가 속한 해는 시작일 기준 (연차 현황과 같은 규칙)."""
+    """나의 휴가: 연도별 발생 · 사용 · 결재중 · 잔여 + 선택한 해의 승인된 휴가 내역 (내역은 승인된 것만).
+    연차 차감은 연차 · 반차 · 반반차만, 휴가가 속한 해는 시작일 기준.
+    잔여 = 발생 − 사용 − 결재중 (휴가신청서 · 휴가설정 · 휴가현황과 같은 계산, 12/06 맞춤)."""
     _require(user, MENU_LEAVE, "나의 휴가")
-    companyid, email = user["companyid"], user.get("email")
+    companyid, email = home_company(user), user.get("email")   # 다른 사업장에 들어가 있어도 소속 사업장의 내 휴가
     today = _today()
     year = int(year or today.year)
     with _db.connect() as connection, connection.cursor() as cursor:
         cursor.execute("SELECT leaveyear, granted_days FROM eappr_leave01t WHERE companyid = %s AND useremail = %s", (companyid, email))
         granted = {int(y): Decimal(g) for y, g in cursor.fetchall()}
         cursor.execute(
-            """SELECT docno, content, completed_at FROM eappr_doc01t
-               WHERE companyid = %s AND created_by = %s AND formcode = 'LEAVE' AND status = 'APPROVED'
+            """SELECT docno, status, content, completed_at FROM eappr_doc01t
+               WHERE companyid = %s AND created_by = %s AND formcode = 'LEAVE' AND status IN ('APPROVED', 'PENDING')
                ORDER BY content->>'date_from' DESC, docno DESC""",
             (companyid, email),
         )
         docs = _rows(cursor)
-    used = {}   # 연도 → 연차에서 뺀 일수
+    used, pending = {}, {}   # 연도 → 연차에서 뺀 일수 (승인 · 결재중)
     items = []
     for d in docs:
         c = d["content"] or {}
@@ -319,20 +336,38 @@ def my_leave(user: dict, year: int | None = None) -> dict:
             continue
         days = Decimal(str(c.get("days") or 0))
         deduct = c.get("kind") in DEDUCT_KINDS
+        if d["status"] == "PENDING":
+            if deduct:
+                pending[start.year] = pending.get(start.year, Decimal(0)) + days
+            continue
         if deduct:
             used[start.year] = used.get(start.year, Decimal(0)) + days
         if start.year == year:
             items.append({"docno": d["docno"], "kind": c.get("kind"), "kind_label": LEAVE_KINDS.get(c.get("kind"), c.get("kind")),
                           "date_from": c.get("date_from"), "date_to": c.get("date_to"), "time_from": c.get("time_from"), "time_to": c.get("time_to"),
                           "days": float(days), "deduct": deduct, "reason": c.get("reason") or "", "approved_at": d["completed_at"]})
-    years = sorted(set(granted) | set(used) | {today.year, year}, reverse=True)
+    years = sorted(set(granted) | set(used) | set(pending) | {today.year, year}, reverse=True)
     rows = []
     for y in years:
         g = granted.get(y)
-        u = used.get(y, Decimal(0))
+        u, p = used.get(y, Decimal(0)), pending.get(y, Decimal(0))
         base = g if g is not None else Decimal(0)
-        rows.append({"year": y, "registered": g is not None, "granted": float(base), "used": float(u), "remain": float(base - u)})
-    return {"year": year, "today": today.isoformat(), "years": rows, "current": next(r for r in rows if r["year"] == year), "items": items}
+        rows.append({"year": y, "registered": g is not None, "granted": float(base), "used": float(u), "pending": float(p),
+                     "remain": float(base - u - p)})
+    return {"year": year, "today": today.isoformat(), "years": rows, "current": next(r for r in rows if r["year"] == year), "items": items,
+            "home": _home_info(user)}
+
+
+def _home_info(user: dict) -> dict:
+    """화면 안내용: 소속 사업장 이름 · 지금 다른 사업장에 있는지."""
+    home = home_company(user)
+    name = next((s.get("companyname") for s in user.get("sites") or () if str(s.get("companyid")) == home), None)
+    if name is None:
+        with _db.connect() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT companyname FROM company01t WHERE companyid = %s", (home,))
+            row = cursor.fetchone()
+            name = row[0] if row else home
+    return {"companyid": home, "companyname": name or home, "at_site": at_site(user)}
 
 
 def _month_split(kind: str, start: date, end: date, days: Decimal, year: int) -> dict:
@@ -351,7 +386,8 @@ def _month_split(kind: str, start: date, end: date, days: Decimal, year: int) ->
 
 def leave_ledger(user: dict, year: int | None = None) -> dict:
     """휴가현황 (관리자): 그 해에 재직한 직원별 부여 · 사용 · 결재중 · 잔여 · 사용률 + 월별 사용 (승인된 연차 · 반차 · 반반차).
-    휴가가 속한 해는 시작일 기준 (나의 휴가 · 연차 현황과 같은 규칙). 직원 범위는 급여대장과 같다 (그 해에 재직한 사람)."""
+    휴가가 속한 해는 시작일 기준 (나의 휴가 · 연차 현황과 같은 규칙). 직원은 지금 사업장(법인) 소속 로그인 계정 중 그 해에 재직한 사람.
+    사업장 계정(home_companyid 있음)은 다른 법인 직원의 관리용이라 빼고, 퇴사 · 입사는 로그인 계정 것만 쓴다."""
     _require(user, MENU_LEAVE_LEDGER, "휴가현황")
     companyid = user["companyid"]
     today = _today()
@@ -363,7 +399,8 @@ def leave_ledger(user: dict, year: int | None = None) -> dict:
                       u.hiredate, u.retiredate, l.granted_days
                  FROM user01t u
                  LEFT JOIN eappr_leave01t l ON l.companyid = u.companyid AND l.useremail = u.email AND l.leaveyear = %s
-                WHERE u.companyid = %s AND (UPPER(COALESCE(u.useyn, 'N')) = 'Y' OR u.retiredate IS NOT NULL)
+                WHERE u.companyid = %s AND u.home_companyid IS NULL   -- 사업장 계정(다른 법인 직원의 관리용 계정)은 빼고 그 법인 소속(로그인 계정)만 — 12/06 결정
+                  AND (UPPER(COALESCE(u.useyn, 'N')) = 'Y' OR u.retiredate IS NOT NULL)
                   AND (u.hiredate IS NULL OR u.hiredate <= %s) AND (u.retiredate IS NULL OR u.retiredate >= %s)
                 ORDER BY COALESCE(u.empno, '') = '', u.empno, u.username""",
             (year, companyid, last, first),
@@ -437,10 +474,10 @@ def _normalize(formcode: str, content: dict, strict: bool) -> tuple[dict, str]:
             if kind in PART_DAYS:
                 end = start
             if end < start:
-                raise ValueError("종료일이 시작일보다 빠릅니다.")
+                raise ValueError("종료일이 시작일보다 빠릅니다. 날짜를 확인해 주세요.")
             days = leave_days(kind, start, end)
             if strict and days <= 0:
-                raise ValueError("신청일이 주말입니다." if kind in PART_DAYS else "신청 기간에 평일이 없습니다.")
+                raise ValueError("신청일이 주말입니다. 평일을 선택해 주세요." if kind in PART_DAYS else "신청 기간에 평일이 없습니다. 기간을 다시 선택해 주세요.")
             out.update({"date_from": start.isoformat(), "date_to": end.isoformat(), "days": str(days)})
             if kind in PART_DAYS and (content.get("time_from") or strict):
                 out["time_from"] = _hhmm(content.get("time_from"), "시작")
@@ -462,7 +499,7 @@ def _normalize(formcode: str, content: dict, strict: bool) -> tuple[dict, str]:
             start = _date(content.get("date_from"), "출장 시작일")
             end = _date(content.get("date_to") or content.get("date_from"), "출장 종료일")
             if end < start:
-                raise ValueError("출장 종료일이 시작일보다 빠릅니다.")
+                raise ValueError("출장 종료일이 시작일보다 빠릅니다. 날짜를 확인해 주세요.")
             out.update({"date_from": start.isoformat(), "date_to": end.isoformat(), "days": str((end - start).days + 1)})
         # 제목: 작성자가 쓴 제목 그대로 (비어 있는 임시저장만 '출장지 출장')
         return out, out["title"] or (f"{out['destination']} 출장" if out["destination"] else "출장")
@@ -477,7 +514,7 @@ def _normalize(formcode: str, content: dict, strict: bool) -> tuple[dict, str]:
             start = _date(content.get("date_from"), "보고 기간")
             end = _date(content.get("date_to") or content.get("date_from"), "보고 기간")
             if end < start:
-                raise ValueError("보고 기간 종료일이 시작일보다 빠릅니다.")
+                raise ValueError("보고 기간 종료일이 시작일보다 빠릅니다. 날짜를 확인해 주세요.")
             out.update({"date_from": start.isoformat(), "date_to": end.isoformat()})
         return out, out["title"] or f"{REPORT_TYPES[rtype]} 업무보고"
     raise ValueError("양식을 선택해 주세요.")
@@ -516,10 +553,16 @@ def _require_write(user: dict, docno: str | None):
         _require(user, MENU_DOC, "문서작성")
 
 
+def _check_leave_home(user: dict, formcode: str):
+    if formcode == "LEAVE" and at_site(user):
+        raise ValueError(LEAVE_HOME_ONLY)
+
+
 def save_draft(user: dict, formcode: str, content: dict, docno: str | None = None) -> dict:
     _require_write(user, docno)
     companyid, email = user["companyid"], user.get("email")
     formcode = str(formcode or "").upper()
+    _check_leave_home(user, formcode)
     with _db.connect() as connection, connection.cursor() as cursor:
         normalized, title, _name = _prepare(cursor, companyid, formcode, content, strict=False)
         if docno:
@@ -544,6 +587,7 @@ def submit(user: dict, formcode: str, content: dict, docno: str | None = None) -
     _require_write(user, docno)
     companyid, email = user["companyid"], user.get("email")
     formcode = str(formcode or "").upper()
+    _check_leave_home(user, formcode)
     content = dict(content or {})
     kind = str(content.get("kind") or "").upper()
     if formcode == "LEAVE" and kind in ("HALF_AM", "HALF_PM") and not content.get("time_from"):
@@ -758,7 +802,7 @@ def list_docs(user: dict, box: str = "mine", status: str = "", formcode: str = "
         where.append("EXISTS (SELECT 1 FROM eappr_step01t s WHERE s.companyid = d.companyid AND s.docno = d.docno AND s.approver = %s AND s.status <> 'WAIT' AND s.updated_by = s.approver)")   # 본인이 직접 처리한 단계만 (본인 단계 자동 승인 · 관리자 반려 제외)
         params.append(email)
     else:
-        raise ValueError("목록 구분이 올바르지 않습니다.")
+        raise ValueError("목록 구분을 다시 선택해 주세요.")
     if status:
         where.append("d.status = %s")
         params.append(status.upper())
@@ -913,6 +957,7 @@ def forms_for_writer(user: dict) -> dict:
         me = names.get(user.get("email"), {})
         times = leave_times(cursor, companyid)
     return {"forms": forms, "categories": categories, "leave_kinds": LEAVE_KINDS, "leave_times": times, "report_types": REPORT_TYPES, "leave": leave_status(user),
+            "home": _home_info(user),
             "me": {"email": user.get("email"), "name": me.get("name") or user.get("username"), "team": me.get("team", ""), "position": me.get("position", "")}}
 
 
@@ -938,7 +983,7 @@ def admin_settings(user: dict, year: int | None = None) -> dict:
                   "line": lines.get(r["formcode"]) or []}
                  for r in _rows(cursor)]
         cursor.execute(
-            """SELECT u.email, u.username, u.team, u.position, u.hiredate, l.granted_days
+            """SELECT u.email, u.username, u.team, u.position, u.hiredate, l.granted_days, u.home_companyid IS NOT NULL AS site
                FROM user01t u LEFT JOIN eappr_leave01t l ON l.companyid = u.companyid AND l.useremail = u.email AND l.leaveyear = %s
                WHERE u.companyid = %s AND UPPER(COALESCE(u.useyn, 'N')) = 'Y'
                ORDER BY u.username, u.email""",
@@ -947,7 +992,7 @@ def admin_settings(user: dict, year: int | None = None) -> dict:
         users = _rows(cursor)   # 결재선 고를 직원 목록 (결재설정) · 연차 표 (휴가설정)
         with_leave = _has(user, MENU_LEAVE_SETTING)   # 직원별 연차 · 입사일은 휴가설정 권한이 있을 때만
         for row in users:
-            if not with_leave:
+            if not with_leave or row["site"]:   # 사업장 계정은 결재선 후보로만 (연차는 소속 사업장에서 관리)
                 row.pop("granted_days", None)
                 row.pop("hiredate", None)
                 continue
@@ -970,7 +1015,7 @@ def _clean_times(times: dict) -> dict:
         for slot in (times or {}).get(kind) or []:
             start, end = _hhmm(slot.get("from"), label), _hhmm(slot.get("to"), label)
             if start >= end:
-                raise ValueError(f"{label} 시간대의 종료 시간은 시작 시간보다 늦어야 합니다: {start} ~ {end}")
+                raise ValueError(f"{label} 시간대({start} ~ {end})의 종료 시간은 시작 시간보다 늦어야 합니다.")
             slots.append((start, end))
         if kind != "QUARTER" and len(slots) != 1:
             raise ValueError(f"{label} 시간대는 1개를 지정해 주세요.")
@@ -979,9 +1024,9 @@ def _clean_times(times: dict) -> dict:
         slots.sort()
         for (a1, b1), (a2, _b2) in zip(slots, slots[1:]):
             if a2 < b1:
-                raise ValueError(f"반반차 시간대가 겹칩니다: {a1} ~ {b1}, {a2} ~ {_b2}")
+                raise ValueError(f"반반차 시간대({a1} ~ {b1}, {a2} ~ {_b2})가 겹칩니다. 시간을 다시 지정해 주세요.")
             if a1 == a2:
-                raise ValueError(f"같은 반반차 시간대가 두 번 있습니다: {a1}")
+                raise ValueError(f"같은 반반차 시간대({a1})가 두 번 있습니다.")
         out[kind] = slots
     return out
 
@@ -1010,7 +1055,7 @@ def save_admin(user: dict, forms: list[dict] | None = None, year: int | None = N
                 raise ValueError(f"{form_names[code]} 결재선에 같은 직원이 두 번 있습니다.")
             bad = [a for a in approvers if not names.get(a, {}).get("active")]
             if bad:
-                raise ValueError(f"{form_names[code]} 결재선에 사용할 수 없는 계정이 있습니다: {', '.join(bad)}")
+                raise ValueError(f"{form_names[code]} 결재선에 사용할 수 없는 계정({', '.join(bad)})이 있습니다. 결재선에서 제외해 주세요.")
             if form.get("useyn") and not approvers:
                 raise ValueError(f"{josa(form_names[code], '을를')} 사용하려면 결재자를 1명 이상 지정해 주세요.")
             cursor.execute(
@@ -1049,6 +1094,8 @@ def save_admin(user: dict, forms: list[dict] | None = None, year: int | None = N
                 email = str(row.get("email") or "").strip()
                 if email not in names:
                     continue
+                if names[email]["site"]:
+                    raise ValueError(f"{names[email]['name']}님의 연차는 소속 사업장에서 등록해 주세요.")
                 value = row.get("granted")
                 if value in (None, ""):
                     cursor.execute("DELETE FROM eappr_leave01t WHERE companyid = %s AND useremail = %s AND leaveyear = %s", (companyid, email, year))
@@ -1080,7 +1127,7 @@ def _clean_form_input(user: dict, name: str, fields: list, template: str, existi
     clean = custom_form.clean_fields(fields, existing)
     template = str(template or "")
     if template.strip() and user["companyid"] != PLATFORM_COMPANY:
-        raise PermissionError("HTML 서식은 쓸 수 없습니다.")
+        raise PermissionError("HTML 서식을 사용할 권한이 없습니다.")
     template = custom_form.sanitize_template(template) if template.strip() else ""
     return name, clean, template, custom_form.template_problems(template, clean)
 
@@ -1096,7 +1143,7 @@ def create_form(user: dict, name: str, fields: list, template: str = "", categor
         cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"eappr-form:{companyid}",))
         cursor.execute("SELECT 1 FROM eappr_form01t WHERE companyid = %s AND formname = %s", (companyid, name))
         if cursor.fetchone():
-            raise ValueError(f"같은 이름의 양식이 있습니다: {name}")
+            raise ValueError(f"같은 이름의 양식({name})이 이미 있습니다.")
         cursor.execute(
             """SELECT COALESCE(MAX(CAST(SUBSTRING(formcode FROM 2) AS integer)), 0), COALESCE(MAX(sort_order), 0)
                FROM eappr_form01t WHERE companyid = %s AND formcode ~ '^C[0-9]+$'""", (companyid,))
@@ -1129,7 +1176,7 @@ def update_form(user: dict, formcode: str, name: str, fields: list, template: st
         category = _clean_category(cursor, companyid, category)
         cursor.execute("SELECT 1 FROM eappr_form01t WHERE companyid = %s AND formname = %s AND formcode <> %s", (companyid, name, formcode))
         if cursor.fetchone():
-            raise ValueError(f"같은 이름의 양식이 있습니다: {name}")
+            raise ValueError(f"같은 이름의 양식({name})이 이미 있습니다.")
         cursor.execute(
             """UPDATE eappr_form01t SET formname = %s, fields = %s::jsonb, template = %s, category = %s, updatedat = CURRENT_TIMESTAMP, updated_by = %s
                WHERE companyid = %s AND formcode = %s""",
@@ -1179,7 +1226,7 @@ def preview_template(user: dict, template: str) -> dict:
     """HTML 서식 미리보기용 정리 결과 (모스코만) — 저장 전 화면이 서버와 같은 결과를 보여 준다."""
     _require(user, MENU_FORM_MANAGE, "양식관리")
     if user["companyid"] != PLATFORM_COMPANY:
-        raise PermissionError("HTML 서식은 쓸 수 없습니다.")
+        raise PermissionError("HTML 서식을 사용할 권한이 없습니다.")
     return {"template": custom_form.sanitize_template(template)}
 
 
@@ -1293,7 +1340,7 @@ def admin_change_approver(user: dict, docno: str, step: int, approver: str) -> d
         if row[1] != "WAIT":
             raise ValueError("이미 결재한 단계는 변경할 수 없습니다.")
         if row[0] == approver:
-            raise ValueError("현재 결재자와 같은 직원입니다.")
+            raise ValueError("현재 결재자와 같은 직원입니다. 다른 직원을 선택해 주세요.")
         info = _approver_state(cursor, companyid).get(approver)
         if not info:
             raise ValueError("같은 회사의 직원만 결재자로 지정할 수 있습니다.")

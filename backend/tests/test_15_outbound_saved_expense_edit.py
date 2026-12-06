@@ -33,7 +33,7 @@ def test_saved_outbound_expense_edit_keeps_stock_and_updates_expenses(api):
     ])))
 
     exp = rows("SELECT customcode, purchaseyn, supplyamt FROM outbound03t WHERE companyid = %s AND receiptno = %s ORDER BY lineno", (C, outno))
-    assert [(e["customcode"], e["purchaseyn"], D(e["supplyamt"])) for e in exp] == [("X001", "Y", D("30000")), ("", "N", D("5000"))], exp
+    assert [(e["customcode"], e["purchaseyn"], D(e["supplyamt"])) for e in exp] == [("X001", "Y", D("30000")), ("C001", "N", D("5000"))], exp   # N = 매출처로 저장 (화면과 같음)
     after_stock, after_iniop = _stock_and_ledger(outno)
     assert after_stock == before_stock, "기타비용만 바꿨는데 재고가 바뀌었다"
     assert after_iniop == before_iniop, "기타비용만 바꿨는데 수불장(원가 · 금액)이 바뀌었다"

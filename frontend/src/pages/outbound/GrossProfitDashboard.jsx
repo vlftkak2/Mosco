@@ -1,7 +1,7 @@
-// 매출이익 현황판 (메뉴: GROSS_PROFIT_DASHBOARD) - 경영자용
+// 매출이익 분석 (메뉴: GROSS_PROFIT_DASHBOARD) - 경영자용
 // 거래처별 매출 / 비용 / 순이익, 전월·전년 동월 대비, KG당 이익, 이익률 하락 거래처, 최근 12개월 추이.
 // 세로 스크롤 · 세로 막대 · 원형(도넛) 차트.
-// 숫자는 매출이익분석과 같은 계산 (backend/services/outbound/GrossProfitDashboard.py).
+// 숫자는 매출이익 현황과 같은 계산 (backend/services/outbound/GrossProfitDashboard.py).
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import usePageReactivated from '../../components/common/usePageReactivated';
@@ -93,6 +93,10 @@ function buildInsights(total, prev, yoy, customers, marginDrops) {
     const losers = customers.filter((row) => row.profit < 0).sort((x, y) => x.profit - y.profit);
     items.push({ tone: 'bad', text: <>손해 본 거래처가 <b>{total.loss_customer_count}곳</b>, 손실 합계 <b title={won(Math.abs(total.loss_amount))}>{krw(Math.abs(total.loss_amount))}</b>입니다 ({losers.slice(0, 3).map((row) => row.customname).join(', ')}{losers.length > 3 ? ` 외 ${losers.length - 3}곳` : ''}).</> });
   }
+  // 매입반품 손실: 거래처 손익에는 넣지 않고 순이익에만 들어간 금액 (12/06)
+  if (Number(total.purchase_return_profit) < 0) {
+    items.push({ tone: 'warn', text: <>반품한 물건에 들어간 운반비 등 <b title={won(Math.abs(total.purchase_return_profit))}>{krw(Math.abs(total.purchase_return_profit))}</b>은 매입처에서 돌려받지 못해 손실로 잡혔습니다.</> });
+  }
   if (marginDrops.length) {
     const worst = marginDrops[0];
     items.push({ tone: 'warn', text: <><b>{worst.fullName}</b> 마진율이 전월 {pct(worst.prev)} → {pct(worst.margin)}로 <b>{Math.abs(worst.drop).toFixed(1)}%p</b> 떨어졌습니다{marginDrops.length > 1 ? ` (하락 거래처 ${marginDrops.length}곳)` : ''}.</> });
@@ -171,7 +175,7 @@ function ShareBar({ slices, total, base }) {
   </div>;
 }
 
-// 거래처별 손익 순위: 매출 막대(전체 대비 비중) · 순이익 · 마진율 · 전월 대비 순이익. 줄을 누르면 매출이익 분석
+// 거래처별 손익 순위: 매출 막대(전체 대비 비중) · 순이익 · 마진율 · 전월 대비 순이익. 줄을 누르면 매출이익 현황
 function CustomerRanking({ rows, totalSales, avgMargin, onPick }) {
   const max = Math.max(...rows.map((row) => row.sales), 1);
   const marginTone = (rate) => (rate === null || rate === undefined ? pageClasses.marginFlat : rate < 0 ? pageClasses.marginBad : rate >= avgMargin ? pageClasses.marginGood : pageClasses.marginFlat);
@@ -179,7 +183,7 @@ function CustomerRanking({ rows, totalSales, avgMargin, onPick }) {
     <table className={pageClasses.rankTable}>
       <thead><tr><th className={pageClasses.rankNo}>#</th><th>거래처</th><th>매출 · 비중</th><th className={pageClasses.num}>순이익</th><th className={pageClasses.num}>마진율</th><th>전월 대비 순이익</th></tr></thead>
       <tbody>{rows.map((row, index) => <tr key={row.customname || index} tabIndex={0} onClick={() => onPick(row.customname)}
-        onKeyDown={(event) => { if (event.key === 'Enter') onPick(row.customname); }} title="누르면 매출이익 분석">
+        onKeyDown={(event) => { if (event.key === 'Enter') onPick(row.customname); }} title="누르면 매출이익 현황">
         <td className={pageClasses.rankNo}><span className={index < 3 ? pageClasses.rankTop : pageClasses.rankBadge}>{index + 1}</span></td>
         <td className={pageClasses.rankName}>{row.customname || '(거래처 없음)'}</td>
         <td className={pageClasses.rankSales}>
@@ -197,7 +201,7 @@ function CustomerRanking({ rows, totalSales, avgMargin, onPick }) {
 // 이익률 하락 거래처: 전월 → 이번 마진율과 하락폭
 function MarginDrops({ rows, onPick }) {
   return <div className={pageClasses.dropList}>
-    {rows.map((row) => <button key={row.fullName} type="button" className={pageClasses.dropRow} onClick={() => onPick(row.fullName)} title="누르면 매출이익 분석">
+    {rows.map((row) => <button key={row.fullName} type="button" className={pageClasses.dropRow} onClick={() => onPick(row.fullName)} title="누르면 매출이익 현황">
       <span className={pageClasses.dropName}>{row.fullName}</span>
       <span className={pageClasses.dropRates}>{pct(row.prev)}<span className={pageClasses.dropArrow}>→</span><b className={row.margin < 0 ? pageClasses.kpiLoss : ''}>{pct(row.margin)}</b></span>
       <span className={pageClasses.dropPill}>▼ {Math.abs(row.drop).toFixed(1)}%p</span>
@@ -263,7 +267,7 @@ export default function GrossProfitDashboard() {
       const response = await axios.get('/api/gross-profit-dashboard/summary', { ...authConfig(), params });
       if (id === requestId.current) setData(response.data);
     } catch (error) {
-      if (id === requestId.current) notifications.show({ title: '매출이익 현황판 조회 실패', message: apiErrorMessage(error, '현황판을 불러오지 못했습니다.'), color: 'red' });
+      if (id === requestId.current) notifications.show({ title: '매출이익 분석 조회 실패', message: apiErrorMessage(error, '매출이익 분석을 불러오지 못했습니다.'), color: 'red' });
     } finally {
       if (id === requestId.current) setLoading(false);
     }
@@ -291,7 +295,7 @@ export default function GrossProfitDashboard() {
     if (period.customer) apply(inputs, null);
     picker.inputRef.current?.focus();
   }, [picker, period.customer, inputs, apply]);
-  // 거래처를 누르면 매출이익분석으로 (같은 기간 · 그 거래처)
+  // 거래처를 누르면 매출이익 현황으로 (같은 기간 · 그 거래처)
   const openDetail = useCallback((customer) => {
     const query = new URLSearchParams({ date_from: period.date_from, date_to: period.date_to, ...(customer ? { customer } : {}) });
     navigate(`/GrossProfit?${query.toString()}`);
@@ -314,7 +318,7 @@ export default function GrossProfitDashboard() {
     applyExcelHeaderStyle(worksheet, Object.keys(sheetRows[0]).length);
     XLSX.utils.book_append_sheet(workbook, worksheet, '거래처별 매출이익');
     const customerPart = period.customer?.customname ? `_${period.customer.customname.replace(/[\\/:*?"<>|]/g, '')}` : '';
-    XLSX.writeFile(workbook, `매출이익현황${customerPart}_${period.date_from.replaceAll('-', '')}_${period.date_to.replaceAll('-', '')}.xlsx`);
+    XLSX.writeFile(workbook, `매출이익분석${customerPart}_${period.date_from.replaceAll('-', '')}_${period.date_to.replaceAll('-', '')}.xlsx`);
   }, [data, period]);
 
   const hasData = Boolean(data?.customers?.length);
@@ -390,6 +394,7 @@ export default function GrossProfitDashboard() {
     ], facts: [
       { label: '손해 본 거래처', value: total.loss_customer_count ? `${total.loss_customer_count}곳` : '없음', warn: total.loss_customer_count > 0 },
       { label: '손실 합계', ...(total.loss_customer_count ? money(Math.abs(total.loss_amount)) : { value: '–' }) },
+      ...(Number(total.purchase_return_profit) ? [{ label: '매입반품', ...money(-Number(total.purchase_return_profit)) }] : []),
     ] },
     margin: { title: '마진율 계산', rows: [
       { op: '', label: '순이익', ...money(total.profit) },
