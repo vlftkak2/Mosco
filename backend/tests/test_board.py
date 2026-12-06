@@ -109,6 +109,7 @@ class BoardTests(unittest.TestCase):
         app.dependency_overrides[get_current_user] = lambda: self.tenant
         app.dependency_overrides[get_current_user] = lambda: self.tenant | dict(menuids=frozenset())
         self.assertEqual(client.get('/api/board').status_code, 403)  # 메뉴권한에서 상담게시판을 뺀 계정
+        self.assertEqual(client.get('/api/board/notifications').status_code, 403)  # 헤더 알림도 같은 권한
         app.dependency_overrides[get_current_user] = lambda: self.tenant
         self.assertEqual(client.get('/api/board?page=0').status_code, 422)
         self.assertEqual(client.get('/api/board?category=invalid').status_code, 422)

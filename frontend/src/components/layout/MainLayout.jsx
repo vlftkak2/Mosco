@@ -489,11 +489,13 @@ export default function MainLayout({ children }) {
     void loadEappr();
     const onVisible = () => { if (document.visibilityState === 'visible') void loadEappr(); };
     window.addEventListener('eapproval-changed', loadEappr);
+    window.addEventListener('menu-permissions-changed', loadEappr);   // 결재함 권한이 바뀌면 알림도 바로 다시
     document.addEventListener('visibilitychange', onVisible);
     const timer = window.setInterval(() => { if (document.visibilityState !== 'hidden') void loadEappr(); }, 60 * 1000);
     return () => {
       alive = false;
       window.removeEventListener('eapproval-changed', loadEappr);
+      window.removeEventListener('menu-permissions-changed', loadEappr);
       document.removeEventListener('visibilitychange', onVisible);
       window.clearInterval(timer);
     };
@@ -540,11 +542,13 @@ export default function MainLayout({ children }) {
     void loadControl();
     const onVisible = () => { if (document.visibilityState === 'visible') void loadControl(); };
     window.addEventListener('approval-changed', loadControl);
+    window.addEventListener('menu-permissions-changed', loadControl);
     document.addEventListener('visibilitychange', onVisible);
     const timer = window.setInterval(() => { if (document.visibilityState !== 'hidden') void loadControl(); }, 60 * 1000);
     return () => {
       alive = false;
       window.removeEventListener('approval-changed', loadControl);
+      window.removeEventListener('menu-permissions-changed', loadControl);
       document.removeEventListener('visibilitychange', onVisible);
       window.clearInterval(timer);
     };
@@ -562,6 +566,34 @@ export default function MainLayout({ children }) {
   // 메뉴 권한으로 먼저 그린다. 곧바로 서버 응답으로 다시 맞추며(권한이 빠졌으면 그 화면을 닫음), 데이터 권한은 API 마다 서버가 검사한다.
   const [myPermissions, setMyPermissions] = useState(() => readCachedMenuids() || []);
   const [myPermissionsLoaded, setMyPermissionsLoaded] = useState(() => readCachedMenuids() !== null);
+  // 상담게시판 알림 (헤더 종): 운영사 = 답변 기다리는 문의, 고객사 = 내 문의 답변 · 새 공지. 글을 열면 사라진다.
+  const canBoard = myPermissions.includes('CUSTOMER_SUPPORT');
+  const [boardAlerts, setBoardAlerts] = useState(null);
+  useEffect(() => {
+    if (!canBoard || !localStorage.getItem('access_token')) { setBoardAlerts(null); return undefined; }
+    let alive = true;
+    const loadBoard = () => axios.get('/api/board/notifications', { headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } })
+      .then(({ data }) => { if (alive) setBoardAlerts(data); })
+      .catch(() => { /* 알림만 못 보여 줌 */ });
+    void loadBoard();
+    const onVisible = () => { if (document.visibilityState === 'visible') void loadBoard(); };
+    window.addEventListener('board-changed', loadBoard);
+    document.addEventListener('visibilitychange', onVisible);
+    const timer = window.setInterval(() => { if (document.visibilityState !== 'hidden') void loadBoard(); }, 60 * 1000);
+    return () => {
+      alive = false;
+      window.removeEventListener('board-changed', loadBoard);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.clearInterval(timer);
+    };
+  }, [canBoard]);
+  // 알림 줄을 누르면 상담게시판에서 그 글을 연다 (게시판이 아직 안 열렸으면 열릴 때 읽어 간다)
+  const openBoardPost = useCallback((item) => {
+    if (item) try { sessionStorage.setItem('board:open', JSON.stringify({ id: item.id, category: item.category })); } catch { /* 열기만 못 함 */ }
+    navigate('/Board');
+    window.dispatchEvent(new Event('board-open'));
+  }, [navigate]);
+
   const [currentAuthority, setCurrentAuthority] = useState(() =>
     String(localStorage.getItem('user_authority') || 'USER').toUpperCase()
   );
@@ -969,7 +1001,8 @@ const menuAccessContextValue = useMemo(() => ({
           </Box>
           <span className={classes.hsep} aria-hidden="true" />
           <ShortcutHelp opened={helpOpen} onChange={setHelpOpen} />
-          {(controlSummary?.active || eapprSummary?.enabled) && <ApprovalBell summary={controlSummary?.active ? controlSummary : null} eappr={eapprSummary?.enabled ? eapprSummary : null}
+          {(controlSummary?.active || eapprSummary?.enabled || boardAlerts) && <ApprovalBell summary={controlSummary?.active ? controlSummary : null} eappr={eapprSummary?.enabled ? eapprSummary : null}
+            board={boardAlerts} onOpenBoard={openBoardPost}
             onOpen={(item) => navigate(item?.mine || !controlBoxes.inbox ? '/EApprovalMine' : '/EApprovalInbox', { state: { request: item || null } })}
             onOpenEappr={(item, mine) => navigate(mine ? '/EApprovalMine' : '/EApprovalInbox', { state: { doc: item || null } })} />}
           {/* 결재 알림 팝업: 켜 둔 동안 새로 생긴 결재 요청 · 내 건 결과 (어느 메뉴에서든 헤더 알림 아래에 뜬다) */}
@@ -1162,6 +1195,13 @@ const menuAccessContextValue = useMemo(() => ({
 //  최종 승인된 내 건(최근 7일) = 결과 안내 → 회색 줄, 숫자에서 제외
 //  진행 중인 내 건 · 내가 회수한 건은 알리지 않는다 (보낸문서함에서 확인). 줄을 누르면 그 화면에서 연다.
 const BELL_RESULT = { APPROVED: '승인', REJECTED: '반려' };
+// 게시판 알림 태그: 문의 종류 · 상태
+const BOARD_LABEL = { stock: '재고문의', system: '시스템문의', notice: '공지사항' };
+const BOARD_TAG = {
+  inquiry: (item) => `${BOARD_LABEL[item.category] || '문의'} · ${item.status === 'followup' ? '추가문의' : '새 문의'}`,
+  answer: (item) => `${BOARD_LABEL[item.category] || '문의'} · 답변`,
+  notice: () => '새 공지',
+};
 const KST_PARTS = (value) => Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 }).formatToParts(value).map((part) => [part.type, part.value]));
@@ -1269,17 +1309,28 @@ function ApprovalToasts({ eappr, control, onGo }) {
   </div>, document.body);
 }
 
-function ApprovalBell({ summary, eappr, onOpen, onOpenEappr }) {
+function ApprovalBell({ summary, eappr, board, onOpen, onOpenEappr, onOpenBoard }) {
   const [opened, setOpened] = useState(false);
   // 알림 숫자 = 내가 처리할 것(결재 대기 문서 · 내 차례 통제 요청) + 최근 반려된 내 것(문서 · 통제 요청)
   const controlTodo = summary ? (summary.pending || 0) : 0;
   const controlRejected = summary ? (summary.my_rejected || 0) : 0;
   const eapprTodo = eappr ? (eappr.todo || 0) : 0;
   const eapprRejected = eappr ? (eappr.my_rejected || 0) : 0;
-  const count = controlTodo + controlRejected + eapprTodo + eapprRejected;
+  const boardCount = board ? (board.count || 0) : 0;
+  const count = controlTodo + controlRejected + eapprTodo + eapprRejected + boardCount;
   const label = [(eapprTodo || controlTodo) && `결재 대기 ${eapprTodo + controlTodo}건`,
-    (eapprRejected || controlRejected) && `최근 반려 ${eapprRejected + controlRejected}건`].filter(Boolean).join(' · ') || '알림 없음';
-  const toggle = () => setOpened((value) => !value);
+    (eapprRejected || controlRejected) && `최근 반려 ${eapprRejected + controlRejected}건`,
+    boardCount && `게시판 ${boardCount}건`].filter(Boolean).join(' · ') || '알림 없음';
+  // 탭: 결재(전자결재 · 승인통제) / 상담게시판 — 둘 다 쓰는 사람만 탭이 보인다. 열 때는 알림이 있는 쪽부터
+  const hasApproval = Boolean(summary || eappr);
+  const hasBoard = Boolean(board);
+  const approvalCount = count - boardCount;
+  const [tab, setTab] = useState('approval');
+  const shownTab = !hasBoard ? 'approval' : !hasApproval ? 'board' : tab;
+  const toggle = () => {
+    if (!opened) setTab(approvalCount === 0 && boardCount > 0 ? 'board' : 'approval');
+    setOpened(!opened);
+  };
   const open = (item) => { setOpened(false); onOpen(item); };
   const openEappr = (item, mine = false) => { setOpened(false); onOpenEappr(item, mine); };
 
@@ -1304,8 +1355,14 @@ function ApprovalBell({ summary, eappr, onOpen, onOpenEappr }) {
       at: item.decided_at || item.requested_at, onClick: () => open(item),
     };
   });
-  // 한 목록: 처리할 줄이 먼저, 그다음 최근 순 (결재 문서 · 통제 요청은 줄 색과 태그로 구분)
-  const rows = [...eapprRows, ...controlRows].sort((a, b) => (Number(b.pending) - Number(a.pending))
+  // 게시판: 문의(운영사) · 내 문의 답변 · 새 공지 — 글을 열면 사라진다
+  const boardRows = (board?.items || []).map((item) => ({
+    key: `b:${item.id}`, kind: 'b', pending: true, tag: BOARD_TAG[item.kind]?.(item) || '게시판', title: item.title,
+    who: item.kind === 'inquiry' ? item.companyname : null, at: item.event_at,
+    onClick: () => { setOpened(false); onOpenBoard(item); },
+  }));
+  // 고른 탭의 목록: 처리할 줄이 먼저, 그다음 최근 순 (결재 탭은 결재 문서 · 통제 요청을 줄 색과 태그로 구분)
+  const rows = (shownTab === 'board' ? boardRows : [...eapprRows, ...controlRows]).sort((a, b) => (Number(b.pending) - Number(a.pending))
     || (new Date(b.at || 0).getTime() - new Date(a.at || 0).getTime()));
   // 모두 보기: 처리할 것이 있으면 결재함, 아니면 보낸문서함
   const footToInbox = eapprTodo + controlTodo > 0 || (Boolean(eappr) && !summary);
@@ -1318,12 +1375,16 @@ function ApprovalBell({ summary, eappr, onOpen, onOpenEappr }) {
       </button>
     </Popover.Target>
     <Popover.Dropdown className={classes.bellPanel}>
-      <div className={classes.bellTabs}>
-        <span className={classes.bellHead}>결재 알림 <em>{count}</em></span>
+      <div className={classes.bellTabs} role={hasApproval && hasBoard ? 'tablist' : undefined}>
+        {hasApproval && hasBoard ? [['approval', '결재', approvalCount, classes.bellCountA], ['board', '상담게시판', boardCount, classes.bellCountB]].map(([key, text, n, countClass]) =>
+          <button key={key} type="button" role="tab" aria-selected={shownTab === key} className={shownTab === key ? classes.bellTabOn : undefined} onClick={() => setTab(key)}>
+            {text} <em className={countClass}>{n}</em>
+          </button>)
+          : <span className={classes.bellHead}>{hasBoard ? '상담게시판 알림' : '결재 알림'} <em>{count}</em></span>}
       </div>
       {rows.length ? <div className={classes.bellList}>
         {rows.map((row) => <button key={row.key} type="button" onClick={row.onClick}
-          className={`${classes.bellItem} ${row.kind === 'a' ? classes.bellItemA : classes.bellItemC} ${row.pending ? classes.bellUnread : classes.bellRead}`}>
+          className={`${classes.bellItem} ${row.kind === 'a' ? classes.bellItemA : row.kind === 'b' ? classes.bellItemB : classes.bellItemC} ${row.pending ? classes.bellUnread : classes.bellRead}`}>
           <span className={classes.bellDot} aria-hidden="true" />
           <span className={classes.bellBody}>
             <span className={classes.bellTitle} title={row.title}>{row.title}</span>
@@ -1335,9 +1396,10 @@ function ApprovalBell({ summary, eappr, onOpen, onOpenEappr }) {
           </span>
         </button>)}
       </div> : <div className={classes.bellEmpty}>새 알림이 없습니다.</div>}
-      <button type="button" className={classes.bellFoot} onClick={() => (footToInbox ? openEappr(null) : openEappr(null, true))}>
+      {shownTab === 'board' && <button type="button" className={classes.bellFoot} onClick={() => { setOpened(false); onOpenBoard(null); }}>상담게시판에서 모두 보기 ›</button>}
+      {shownTab === 'approval' && hasApproval && <button type="button" className={classes.bellFoot} onClick={() => (footToInbox ? openEappr(null) : openEappr(null, true))}>
         {footToInbox ? '대기결재함에서 모두 보기 ›' : '보낸문서함에서 모두 보기 ›'}
-      </button>
+      </button>}
     </Popover.Dropdown>
   </Popover>;
 }

@@ -1,7 +1,7 @@
 // 상담게시판 (메뉴: CUSTOMER_SUPPORT, 메뉴 권한 받은 계정) — 왼쪽 목록 · 오른쪽 상세 + 대화형 답글.
 // 탭 순서: 공지사항 › 재고문의 › 시스템문의 › 고객문의. 공지사항(답글 없음) · 고객문의 = 운영사(001)만 보고 관리, 재고 · 시스템문의 = 각 회사가 등록 · 관리(운영사도 시험 등록 가능).
 // 처리상태: 답변대기(답글 없음) · 답변완료(운영사가 마지막) · 추가문의(회사가 마지막). 서버: backend/services/system/Board.py
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import axios from 'axios';
 import { Checkbox, Loader, Modal, Pagination, Select, Textarea, TextInput } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
@@ -18,6 +18,7 @@ import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import searchClasses from '../../styles/pages/InboundSearch.module.css';
 import classes from '../../styles/pages/Board.module.css';
 import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
+import ErpDateInput from '../../components/common/ErpDateInput';
 import { cachedDateFormat } from '../../utils/dateFormat';
 import { apiErrorMessage } from '../../utils/apiError';
 
@@ -41,6 +42,8 @@ const errorText = (error) => apiErrorMessage(error, '요청을 처리하지 못�
 // 다른 메뉴와 같은 알림 형식: 굵은 제목 + 설명
 const toast = (title, message, color = 'teal') => notifications.show({ title, message, color });
 const fullDate = (value) => (value ? new Date(value).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '-');
+// 등록일: 연도 + 날짜 (2026-12-05)
+const ymd = (value) => (value ? cachedDateFormat('sv-SE', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(value)) : '-');
 const shortDate = (value) => (value ? cachedDateFormat('ko-KR', { timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit' }).format(new Date(value)).replace(/\s/g, '').replace(/\.$/, '') : '-');
 const ago = (value) => {
   if (!value) return '';
@@ -54,33 +57,57 @@ const ago = (value) => {
 // N 표시: 글을 쓴 지 24시간 이내
 const isNew = (value) => value && Date.now() - new Date(value).getTime() < 24 * 60 * 60 * 1000;
 
+// 목록 한 칸 (탭마다 열 순서가 달라 열 이름으로 그린다)
+function ListCell({ column, item }) {
+  switch (column) {
+    case 'status': return <td><StatusBadge status={item.status} /></td>;
+    case 'title': return <td className={classes.titleCell}>
+      {item.pinned && <IconPin size={13} className={classes.pinIcon} aria-label="상단 고정" />}
+      <span className={classes.titleText} title={item.title}>{item.title}</span>
+      {item.reply_count > 0 && <span className={classes.replyChip}><IconMessageCircle size={11} />{item.reply_count}</span>}
+      {isNew(item.created_at) && <span className={classes.newDot}>N</span>}
+    </td>;
+    case 'company': return <td className={classes.muted} title={item.companyname}>{item.companyname}</td>;
+    case 'author': return <td className={classes.muted} title={item.created_by}>{item.created_name || item.created_by}</td>;
+    case 'date': return <td className={classes.muted}>{ymd(item.created_at)}</td>;
+    default: return <td className={classes.muted}>{item.last_reply_at ? ago(item.last_reply_at) : '-'}</td>;
+  }
+}
+
 function StatusBadge({ status }) {
   const meta = STATUS[status] || STATUS.waiting;
   return <span className={`${classes.status} ${classes[`status_${meta.tone}`]}`}>{meta.label}</span>;
 }
 
 // 목록 열: 머리글 오른쪽 끝을 끌어 너비 조절 (두 번 누르면 기본 너비)
-const LIST_COLUMNS = [
-  { key: 'status', label: '상태', width: 86, minWidth: 70 },
-  { key: 'title', label: '제목', width: 300, minWidth: 120 },
-  { key: 'company', label: '회사', width: 130 },
-  { key: 'author', label: '작성자', width: 96 },
-  { key: 'date', label: '등록일', width: 76 },
-  { key: 'reply', label: '최근 답글', width: 84 },
-];
+const COL = {
+  status: { key: 'status', label: '상태', width: 86, minWidth: 70 },
+  title: { key: 'title', label: '제목', width: 300, minWidth: 120 },
+  company: { key: 'company', label: '회사', width: 130 },
+  author: { key: 'author', label: '작성자', width: 96 },
+  date: { key: 'date', label: '등록일', width: 96 },
+  reply: { key: 'reply', label: '최근 답글', width: 84 },
+};
+// 공지사항은 그대로, 재고문의 · 시스템문의는 어느 회사 문의인지 먼저 보이게 회사를 맨 왼쪽에
+const NOTICE_COLUMNS = [COL.status, COL.title, COL.company, COL.author, COL.date, COL.reply];
+const INQUIRY_COLUMNS = [COL.company, COL.status, COL.title, COL.author, COL.date, COL.reply];
 
 export default function Board() {
-  const listCols = useResizableColumns(LIST_COLUMNS);
   // 탭은 모두 같다 (공지사항은 모든 고객사가 봄). 운영사인지(글쓰기 · 답글 범위)는 서버가 알려 준다 (result.is_operator)
   const tabs = TABS;
   const [category, setCategory] = useState('notice');
   const [statusFilter, setStatusFilter] = useState('');
   const [search, setSearch] = useState('');
   const [keyword, setKeyword] = useState('');
+  const [companySearch, setCompanySearch] = useState('');   // 회사 칸 입력 (Enter · 조회 때 반영)
+  const [company, setCompany] = useState('');
+  const [dateFrom, setDateFrom] = useState('');   // 등록일 기간 (비우면 전체)
+  const [dateTo, setDateTo] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(15);
   const [result, setResult] = useState({ items: [], total: 0, can_create: false, is_operator: false });
   const [listLoading, setListLoading] = useState(true);
+  const [pending, setPending] = useState(null);   // 문의 탭: 답변을 기다리는 건수 {waiting, followup} (상태 버튼 옆에 표시)
   const [selectedId, setSelectedId] = useState(null);
   const [detail, setDetail] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -92,7 +119,7 @@ export default function Board() {
   const listRequest = useRef(0);
   const listScrollRef = useRef(null);
   // 탭 · 페이지 · 표시 건수 · 검색이 바뀌면 목록을 맨 위부터 보여 준다
-  useEffect(() => { listScrollRef.current?.scrollTo({ top: 0 }); }, [category, page, pageSize, keyword, statusFilter]);
+  useEffect(() => { listScrollRef.current?.scrollTo({ top: 0 }); }, [category, page, pageSize, keyword, statusFilter, company, dateFrom, dateTo]);
   const detailRequest = useRef(0);
   const threadEnd = useRef(null);
 
@@ -100,13 +127,21 @@ export default function Board() {
   const noReply = Boolean(tab?.noReply);
   const isNotice = tab?.key === 'notice';
   const operatorName = result.management_company_name || '운영사';
+  const columns = isNotice ? NOTICE_COLUMNS : INQUIRY_COLUMNS;
+  const listCols = useResizableColumns(columns);
+  // 회사 조회: 문의 탭에서 운영사만 (고객사는 자기 회사 글만 보이고, 공지는 운영사 글뿐)
+  const companyFilter = !isNotice && Boolean(result.is_operator);
 
   const loadList = useCallback(async () => {
     const id = ++listRequest.current;
     setListLoading(true);
     try {
-      const { data } = await axios.get('/api/board', { ...auth(), params: { category, keyword, status: noReply ? '' : statusFilter, page, page_size: pageSize } });
+      const [{ data }, counts] = await Promise.all([
+        axios.get('/api/board', { ...auth(), params: { category, keyword, status: noReply ? '' : statusFilter, company: companyFilter ? company : '', date_from: dateFrom || undefined, date_to: dateTo || undefined, page, page_size: pageSize } }),
+        noReply ? null : axios.get('/api/board/summary', auth()).catch(() => null),
+      ]);
       if (id !== listRequest.current) return;
+      setPending(counts?.data?.categories?.[category] || null);
       if (page > 1 && !data.items.length) { setPage(page - 1); return; }
       setResult(data);
     } catch (error) {
@@ -114,7 +149,7 @@ export default function Board() {
     } finally {
       if (id === listRequest.current) setListLoading(false);
     }
-  }, [category, keyword, statusFilter, noReply, page, pageSize]);
+  }, [category, keyword, statusFilter, noReply, page, pageSize, companyFilter, company, dateFrom, dateTo]);
 
   const loadDetail = useCallback(async (postId) => {
     const id = ++detailRequest.current;
@@ -122,6 +157,7 @@ export default function Board() {
     try {
       const { data } = await axios.get(`/api/board/${postId}`, auth());
       if (id === detailRequest.current) { setDetail(data.item); setEditing(null); }
+      window.dispatchEvent(new Event('board-changed'));   // 글을 열면 헤더 알림에서 사라진다
     } catch (error) {
       if (id === detailRequest.current) { setDetail(null); setSelectedId(null); toast('게시글 조회 실패', errorText(error), 'red'); }
     } finally {
@@ -146,11 +182,34 @@ export default function Board() {
 
   const changeTab = (key) => {
     if (key === category) return;
-    setCategory(key); setStatusFilter(''); setSearch(''); setKeyword(''); setPage(1);
+    setCategory(key); setStatusFilter(''); setSearch(''); setKeyword(''); setCompanySearch(''); setCompany(''); setPage(1);
+    setResult((current) => ({ ...current, items: [], total: 0 }));   // 이전 탭 글이 새 탭 열 순서로 잠깐 보이지 않게
     setSelectedId(null); setDetail(null); setReplyText(''); setEditing(null);
   };
-  const runSearch = () => { setPage(1); if (keyword === search.trim()) void loadList(); else setKeyword(search.trim()); };
+  const runSearch = () => {
+    setPage(1);
+    if (keyword === search.trim() && company === companySearch.trim()) void loadList();
+    else { setKeyword(search.trim()); setCompany(companySearch.trim()); }
+  };
+  const setDate = (from, to) => { if (from && to && from > to) { toast('기간 확인', '시작일은 종료일보다 늦을 수 없습니다.', 'red'); return; } setDateFrom(from); setDateTo(to); setPage(1); };
   const select = (postId) => { if (postId === selectedId) return; setSelectedId(postId); setReplyText(''); setEditing(null); void loadDetail(postId); };
+  // 헤더 알림에서 고른 글 열기 (처음 열릴 때 · 이미 열려 있을 때 모두)
+  const openRequested = useEffectEvent(() => {
+    let target = null;
+    try { target = JSON.parse(sessionStorage.getItem('board:open') || 'null'); sessionStorage.removeItem('board:open'); } catch { target = null; }
+    if (!target?.id) return;
+    if (TABS.some((item) => item.key === target.category) && target.category !== category) {
+      setCategory(target.category); setStatusFilter(''); setSearch(''); setKeyword(''); setCompanySearch(''); setCompany(''); setDateFrom(''); setDateTo(''); setPage(1);
+      setResult((current) => ({ ...current, items: [], total: 0 }));
+    }
+    setSelectedId(target.id); setReplyText(''); setEditing(null); void loadDetail(target.id);
+  });
+  useEffect(() => {
+    openRequested();
+    const onOpen = () => openRequested();
+    window.addEventListener('board-open', onOpen);
+    return () => window.removeEventListener('board-open', onOpen);
+  }, []);
   const startNew = () => setDraft({ category, title: '', content: '', phone: '', pinned: false });
   const startEdit = () => setDraft({ id: detail.id, category: detail.category, title: detail.title, content: detail.content, phone: detail.phone || '', pinned: Boolean(detail.pinned) });
 
@@ -166,6 +225,7 @@ export default function Board() {
     setDetail(item); setSelectedId(item.id);
     if (title) toast(title, message);
     void loadList();
+    window.dispatchEvent(new Event('board-changed'));
   };
   const run = async (action) => {
     if (busy) return;
@@ -208,6 +268,7 @@ export default function Board() {
       setConfirm(null); setDetail(null); setSelectedId(null);
       toast('게시글 삭제 완료', '게시글을 삭제했습니다.');
       void loadList();
+      window.dispatchEvent(new Event('board-changed'));
     } else {
       const { data } = await axios.delete(`/api/board/${detail.id}/replies/${confirm.replyId}`, auth());
       setConfirm(null);
@@ -229,53 +290,61 @@ export default function Board() {
           </button>)}
         </div>
 
+        {/* 도구줄 두 줄: 위 = 처리상태 · 등록 버튼, 아래 = 조회 조건 (기간 · 회사 · 검색어) */}
         <div className={classes.toolbar}>
-          {/* 공지사항 · 고객문의는 상태 필터가 없으므로 검색 · 등록 버튼을 왼쪽부터 놓는다 */}
-          {!noReply && <div className={classes.filters} role="radiogroup" aria-label="처리상태">
+          {!noReply && <div className={classes.toolbarRow}>
+            {!noReply && <div className={classes.filters} role="radiogroup" aria-label="처리상태">
               {STATUS_FILTERS.map(([value, label]) => <button key={value || 'all'} type="button" role="radio" aria-checked={statusFilter === value}
-                className={`${classes.filter} ${statusFilter === value ? classes.filterOn : ''}`} onClick={() => { setStatusFilter(value); setPage(1); }}>{label}</button>)}
+                className={`${classes.filter} ${statusFilter === value ? classes.filterOn : ''}`} onClick={() => { setStatusFilter(value); setPage(1); }}>
+                {label}{pending?.[value] > 0 && <span className={`${classes.filterCount} ${value === 'followup' ? classes.filterCountFollow : ''}`} aria-label={`${pending[value]}건`}>{pending[value] > 999 ? '999+' : pending[value].toLocaleString()}</span>}
+              </button>)}
             </div>}
-          <form className={`${classes.search} ${noReply ? classes.searchLeft : ''}`} onSubmit={(event) => { event.preventDefault(); runSearch(); }}>
-            <TextInput size="xs" leftSection={<IconSearch size={14} />} placeholder="제목 · 내용 검색" value={search} maxLength={200} aria-label="게시글 검색"
+            {result.can_create && <button type="button" className={classes.writeButton} onClick={startNew} disabled={busy}><IconPencil size={15} stroke={2} />{isNotice ? '공지 등록' : '문의 등록'}</button>}
+          </div>}
+          <form className={classes.toolbarRow} onSubmit={(event) => { event.preventDefault(); runSearch(); }}>
+            <div className={classes.dateRange}>
+              <ErpDateInput aria-label="등록일 시작" value={dateFrom} onChange={(event) => setDate(event.currentTarget.value, dateTo)} />
+              <span>~</span>
+              <ErpDateInput aria-label="등록일 끝" value={dateTo} onChange={(event) => setDate(dateFrom, event.currentTarget.value)} />
+            </div>
+            {companyFilter && <TextInput size="xs" className={classes.companyInput} placeholder="회사" value={companySearch} maxLength={100} aria-label="회사 검색"
+              onChange={(event) => setCompanySearch(event.currentTarget.value)} />}
+            <TextInput size="xs" className={classes.searchInput} leftSection={<IconSearch size={13} />} placeholder="제목 · 내용 검색" value={search} maxLength={200} aria-label="게시글 검색"
               onChange={(event) => setSearch(event.currentTarget.value)} />
+            <button type="submit" hidden aria-hidden="true" />
+            {/* 공지사항은 처리상태가 없어 등록 버튼을 조회 줄 끝에 둔다 (한 줄) */}
+            {noReply && result.can_create && <button type="button" className={classes.writeButton} onClick={startNew} disabled={busy}><IconPencil size={15} stroke={2} />공지 등록</button>}
           </form>
-          {result.can_create && <button type="button" className={classes.writeButton} onClick={startNew} disabled={busy}><IconPencil size={15} stroke={2} />{isNotice ? '공지 등록' : '문의 등록'}</button>}
         </div>
 
+        <div className={classes.listArea}>
+        {/* 불러오는 중: 표 안이 아니라 보이는 목록 칸 한가운데 (짧게 끝나면 깜빡이지 않게 잠깐 뒤에 나타남) */}
+        {listLoading && <div className={classes.listLoading} aria-hidden="true"><Loader size="sm" color="red" /></div>}
         <div ref={listScrollRef} className={classes.listScroll} aria-busy={listLoading}>
           <table className={classes.table} style={{ width: `max(100%, ${listCols.tableWidth}px)` }}>
-            <colgroup>{LIST_COLUMNS.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: listCols.widthOf(column) }} />)}</colgroup>
-            <thead><tr>{LIST_COLUMNS.map((column) => <th key={column.key} className={pickerClasses.resizableHead}>{column.label}<ColumnResizeHandle column={column} columns={listCols} /></th>)}</tr></thead>
+            <colgroup>{columns.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: listCols.widthOf(column) }} />)}</colgroup>
+            <thead><tr>{columns.map((column) => <th key={column.key} className={pickerClasses.resizableHead}>{column.label}<ColumnResizeHandle column={column} columns={listCols} /></th>)}</tr></thead>
             <tbody>
-              {listLoading && !result.items.length ? <tr><td colSpan={6} className={classes.empty}><Loader size="sm" color="red" /></td></tr>
+              {listLoading && !result.items.length ? null
                 : result.items.length ? result.items.map((item) => <tr key={item.id} className={item.id === selectedId ? classes.rowOn : ''} onClick={() => select(item.id)}
                   tabIndex={0} onKeyDown={(event) => { if (event.key === 'Enter') select(item.id); }}>
-                  <td><StatusBadge status={item.status} /></td>
-                  <td className={classes.titleCell}>
-                    {item.pinned && <IconPin size={13} className={classes.pinIcon} aria-label="상단 고정" />}
-                    <span className={classes.titleText} title={item.title}>{item.title}</span>
-                    {item.reply_count > 0 && <span className={classes.replyChip}><IconMessageCircle size={11} />{item.reply_count}</span>}
-                    {isNew(item.created_at) && <span className={classes.newDot}>N</span>}
-                  </td>
-                  <td className={classes.muted} title={item.companyname}>{item.companyname}</td>
-                  <td className={classes.muted} title={item.created_by}>{item.created_name || item.created_by}</td>
-                  <td className={classes.muted}>{shortDate(item.created_at)}</td>
-                  <td className={classes.muted}>{item.last_reply_at ? ago(item.last_reply_at) : '-'}</td>
+                  {columns.map((column) => <ListCell key={column.key} column={column.key} item={item} />)}
                 </tr>)
-                  : <tr><td colSpan={6} className={classes.empty}>
+                  : <tr><td colSpan={columns.length} className={classes.empty}>
                     <IconInbox size={30} stroke={1.4} />
-                    <b>{keyword || statusFilter ? '조건에 맞는 글이 없습니다' : isNotice ? '등록된 공지가 없습니다' : '등록된 문의가 없습니다'}</b>
+                    <b>{keyword || statusFilter || company || dateFrom || dateTo ? '조건에 맞는 글이 없습니다' : isNotice ? '등록된 공지가 없습니다' : '등록된 문의가 없습니다'}</b>
                     <span>{result.can_create ? (isNotice ? '[공지 등록]으로 새 소식을 남겨 주세요.' : '[문의 등록]으로 궁금한 점을 남겨 주세요.') : tab.hint}</span>
                   </td></tr>}
             </tbody>
           </table>
+        </div>
         </div>
 
         <footer className={classes.listFooter}>
           <div className={classes.footerLeft}>
             <Select aria-label="페이지당 표시 건수" data={PAGE_SIZE_OPTIONS} value={String(pageSize)} w={100} size="xs" allowDeselect={false}
               onChange={(value) => { if (value) { setPageSize(Number(value)); setPage(1); } }} />
-            <span title={tab?.everyone ? '모든 고객사가 볼 수 있습니다' : `작성 회사와 ${operatorName}만 볼 수 있습니다`}>전체 <b>{result.total.toLocaleString()}</b>건 · {tab?.everyone ? '모든 고객사가 볼 수 있습니다' : `작성 회사와 ${operatorName}만 볼 수 있습니다`}</span>
+            <span>전체 <b>{result.total.toLocaleString()}</b>건</span>
           </div>
           <Pagination size="sm" color="red" total={pages} value={page} onChange={setPage} withEdges disabled={listLoading || !result.total} />
         </footer>

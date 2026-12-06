@@ -110,10 +110,22 @@ def find_post(cursor, post_id, user, lock=False):
     return permissions(item, user)
 
 
-def list_posts(user, category, keyword, page, page_size, status=''):
+def list_posts(user, category, keyword, page, page_size, status='', company='', date_from=None, date_to=None):
     scope, args = visibility(user)
     where = f'{scope} AND category = %s'
     args.append(category)
+    # 등록일 기간 (한국 날짜 기준)
+    if date_from:
+        where += " AND b.created_at >= (%s::date)::timestamp AT TIME ZONE 'Asia/Seoul'"
+        args.append(date_from)
+    if date_to:
+        where += " AND b.created_at < ((%s::date + 1)::timestamp AT TIME ZONE 'Asia/Seoul')"
+        args.append(date_to)
+    # 회사 이름 (운영사만 여러 회사 글을 보므로 의미가 있다)
+    if company:
+        literal = company.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+        where += " AND b.companyname ILIKE %s"
+        args.append(f'%{literal}%')
     if keyword:
         where += " AND (title ILIKE %s OR content ILIKE %s)"
         literal = keyword.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
@@ -143,17 +155,71 @@ def summary(user):
     scope, args = visibility(user)
     with connect() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
         cursor.execute(f'''SELECT b.category, COUNT(*) AS total,
-                                  COUNT(*) FILTER (WHERE ({_STATUS_SQL}) IN ('waiting', 'followup')) AS pending
+                                  COUNT(*) FILTER (WHERE ({_STATUS_SQL}) IN ('waiting', 'followup')) AS pending,
+                                  COUNT(*) FILTER (WHERE ({_STATUS_SQL}) = 'waiting') AS waiting,
+                                  COUNT(*) FILTER (WHERE ({_STATUS_SQL}) = 'followup') AS followup
                            FROM board01t b {_LATEST_REPLY_JOIN} WHERE {scope} GROUP BY b.category''', args)
         rows = {row['category']: row for row in cursor.fetchall()}
-    return {'categories': {key: {'total': (rows.get(key) or {}).get('total', 0), 'pending': (rows.get(key) or {}).get('pending', 0)}
+    return {'categories': {key: {name: (rows.get(key) or {}).get(name, 0) for name in ('total', 'pending', 'waiting', 'followup')}
                            for key in visible_categories(user)},
             'is_operator': is_operator(user)}
 
 
 def get_post(user, post_id):
     with connect() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
-        return with_replies(cursor, find_post(cursor, post_id, user), user)
+        item = with_replies(cursor, find_post(cursor, post_id, user), user)
+        _mark_read(cursor, post_id, user)   # 글을 열면 이 글의 헤더 알림이 사라진다
+        return item
+
+
+def _mark_read(cursor, post_id, user):
+    cursor.execute('''INSERT INTO board_read01t (board_id, useremail) VALUES (%s, %s)
+                      ON CONFLICT (board_id, useremail) DO UPDATE SET read_at = CURRENT_TIMESTAMP, updatedat = CURRENT_TIMESTAMP''',
+                   (post_id, user['email']))
+
+
+NOTICE_DAYS = 30   # 새 공지 알림: 최근 30일 공지 중 안 연 것
+ANSWER_DAYS = 7    # 답변 알림: 최근 7일 안에 달린 답변 중 안 연 것
+NOTIFY_LIMIT = 30
+
+
+def notifications(user):
+    """헤더 알림(종)용 게시판 알림. 글을 열면(읽음) 사라진다.
+    운영사: 답변대기 · 추가문의 문의 (고객이 마지막으로 쓴 뒤 아직 안 연 것)
+    고객사: 내가 쓴 문의에 달린 운영사 답변(최근 7일) · 새 공지(최근 30일)"""
+    email = user['email']
+    with connect() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
+        if is_operator(user):
+            cursor.execute(f'''SELECT * FROM (
+                                 SELECT b.id, b.category, b.title, b.companyname, b.created_name,
+                                        {_STATUS_SQL} AS status, COALESCE(lr.last_at, b.created_at) AS event_at, rd.read_at
+                                   FROM board01t b {_LATEST_REPLY_JOIN}
+                                   LEFT JOIN board_read01t rd ON rd.board_id = b.id AND rd.useremail = %s
+                                  WHERE b.category IN ('stock', 'system')) x
+                               WHERE x.status IN ('waiting', 'followup') AND (x.read_at IS NULL OR x.read_at < x.event_at)
+                               ORDER BY x.event_at DESC LIMIT %s''', (email, NOTIFY_LIMIT))
+            rows = [{**row, 'kind': 'inquiry'} for row in cursor.fetchall()]
+        else:
+            cursor.execute(f'''SELECT * FROM (
+                                 SELECT b.id, b.category, b.title, b.companyname, b.created_name,
+                                        {_STATUS_SQL} AS status, lr.last_at AS event_at, rd.read_at
+                                   FROM board01t b {_LATEST_REPLY_JOIN}
+                                   LEFT JOIN board_read01t rd ON rd.board_id = b.id AND rd.useremail = %s
+                                  WHERE b.category IN ('stock', 'system') AND b.companyid = %s AND b.created_by = %s) x
+                               WHERE x.status = 'answered' AND x.event_at >= CURRENT_TIMESTAMP - make_interval(days => %s)
+                                 AND (x.read_at IS NULL OR x.read_at < x.event_at)
+                               ORDER BY x.event_at DESC LIMIT %s''', (email, user['companyid'], email, ANSWER_DAYS, NOTIFY_LIMIT))
+            rows = [{**row, 'kind': 'answer'} for row in cursor.fetchall()]
+            cursor.execute('''SELECT b.id, b.category, b.title, b.companyname, b.created_name, 'notice' AS status, b.created_at AS event_at
+                                FROM board01t b
+                                LEFT JOIN board_read01t rd ON rd.board_id = b.id AND rd.useremail = %s
+                               WHERE b.category = 'notice' AND rd.board_id IS NULL
+                                 AND b.created_at >= CURRENT_TIMESTAMP - make_interval(days => %s)
+                               ORDER BY b.created_at DESC LIMIT %s''', (email, NOTICE_DAYS, NOTIFY_LIMIT))
+            rows += [{**row, 'kind': 'notice'} for row in cursor.fetchall()]
+    rows.sort(key=lambda row: row['event_at'], reverse=True)
+    items = [{key: row.get(key) for key in ('id', 'category', 'title', 'companyname', 'created_name', 'status', 'event_at', 'kind')} for row in rows]
+    return {'items': items[:NOTIFY_LIMIT], 'count': len(items), 'is_operator': is_operator(user)}
 
 
 def with_replies(cursor, item, user=None):

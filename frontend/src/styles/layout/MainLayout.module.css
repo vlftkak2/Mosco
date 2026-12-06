@@ -358,6 +358,7 @@
 .bellTabs em { height: 18px; padding: 0 7px; border-radius: 9px; background: var(--sh-pill); color: var(--sh-t3); font-size: 11px; font-style: normal; font-weight: 700; line-height: 18px; }
 .bellTabOn em.bellCountA { background: var(--sh-apb); color: var(--sh-ap); }
 .bellTabOn em.bellCountC { background: var(--sh-ctb); color: var(--sh-ct); }
+.bellTabOn em.bellCountB { background: color-mix(in srgb, #0f9d76 12%, transparent); color: #0b8a67; }
 /* 한 목록 머리글 (결재 · 승인 n건) */
 .bellHead { display: flex; align-items: center; gap: 6px; color: var(--sh-t1); font-size: 13px; font-weight: 700; }
 .bellHead em { background: var(--sh-apb); color: var(--sh-ap); }
@@ -374,6 +375,8 @@
 .bellTag { flex: none; padding: 0 5px; border-radius: 3px; font-size: 10.5px; font-style: normal; font-weight: 600; line-height: 17px; white-space: nowrap; }
 .bellItemA .bellTag { background: var(--sh-apb); color: var(--sh-ap); }
 .bellItemC .bellTag { background: var(--sh-ctb); color: var(--sh-ct); }
+.bellItemB.bellUnread { background: var(--sh-pop); } .bellItemB.bellUnread .bellDot { background: #0f9d76; }
+.bellItemB .bellTag { background: color-mix(in srgb, #0f9d76 12%, transparent); color: #0b8a67; }
 .bellRead .bellTitle { color: var(--sh-t2); font-weight: 500; }
 .bellSub { display: flex; min-width: 0; align-items: center; gap: 6px; margin-top: 2px; color: var(--sh-t3); font-size: 11.5px; line-height: 17px; white-space: nowrap; }
 .bellSub > span, .bellSub > b { overflow: hidden; text-overflow: ellipsis; }
