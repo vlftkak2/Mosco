@@ -1,8 +1,10 @@
-"""세금계산서 이용현황 (관리 › 서비스 모니터링 · 모스코 전용 메뉴 TAX_INVOICE_USAGE) - 고객사별 월 발행 장수 · 이용료.
+"""세금계산서 이용현황 (관리 › 서비스 모니터링 · 모스코 전용 메뉴 TAX_INVOICE_USAGE) - 고객사별 월 발행 건수 · 이용료.
 
 화면: frontend/src/pages/system/TaxInvoiceUsage.jsx, API: routes/masterdata/TaxInvoiceUsage_routes.py
 규칙 (세금계산서 발행 화면의 이용료 탭 · services/taxinvoice/TaxInvoice.usage 와 같은 기준, 12/06 결정):
-  - 자료: taxinvoice01t 중 운영(env = 'live') 이고 발행완료(ISSUED) 이거나 발행 실패(FAILED, 단 접수조차 안 된 NOT_RECEIVED · 볼타가 우리 쪽 사정으로 거절한 SERVICE_ERROR 제외).
+  - 자료: taxinvoice01t 중 운영(env = 'live') 이고 발행완료(ISSUED) 이거나 발행 실패(FAILED).
+    단 우리 쪽 문제로 실패한 건은 뺀다 (UNBILLED_ERRORS, 12/06 결정): 접수조차 안 된 NOT_RECEIVED · 볼타가 우리 쪽 사정(키 · 포인트 · 요청 과다)으로
+    거절한 SERVICE_ERROR · 결과가 오지 않아 모스코 운영자가 실패 처리한 MANUAL_FAILED.
     발행 요청을 보낸 건은 결과와 상관없이 비용이 들기 때문. 테스트 발행 · 확인 필요 · 접수 중은 세지 않는다.
   - 구분: 정발행 = ISSUED · ISSUE, 수정발행 = ISSUED · CANCEL, 발행 실패 = FAILED.
   - 달: COALESCE(발행완료 일시, 요청 일시)의 한국 시간(KST) 달. 이번 달은 아직 진행 중.
@@ -21,6 +23,7 @@ from services.taxinvoice.TaxInvoice import FEE_PER_INVOICE
 MAX_MONTHS = 36
 KST = ZoneInfo("Asia/Seoul")
 CERT_WARN_DAYS = 30
+UNBILLED_ERRORS = ("NOT_RECEIVED", "SERVICE_ERROR", "MANUAL_FAILED")   # 실패해도 이용료를 받지 않는 오류 (TaxInvoice.usage 와 같게 유지)
 
 
 def _month(value: date) -> date:
@@ -81,11 +84,11 @@ def report(date_from: date, date_to: date, companyid: str | None = None) -> dict
                       COUNT(*) FILTER (WHERE t.status = 'ISSUED' AND t.kind = 'CANCEL'),
                       COUNT(*) FILTER (WHERE t.status = 'FAILED'), COALESCE(SUM(t.fee), 0)
                  FROM taxinvoice01t t JOIN company01t c ON c.companyid = t.companyid
-                WHERE t.env = 'live' AND (t.status = 'ISSUED' OR (t.status = 'FAILED' AND COALESCE(t.errorcode, '') NOT IN ('NOT_RECEIVED', 'SERVICE_ERROR')))
+                WHERE t.env = 'live' AND (t.status = 'ISSUED' OR (t.status = 'FAILED' AND COALESCE(t.errorcode, '') <> ALL(%s)))
                   AND COALESCE(t.issuedat, t.createdat) >= %s AND COALESCE(t.issuedat, t.createdat) < %s
                   AND """ + CUSTOMER_SIDE_SQL + """ AND (%s::varchar IS NULL OR t.companyid = %s)
                 GROUP BY 1, 2""",
-            (start, end, companyid, companyid),
+            (list(UNBILLED_ERRORS), start, end, companyid, companyid),
         )
         stats = cursor.fetchall()
 

@@ -1,6 +1,6 @@
 """세금계산서 이용현황 (모스코 전용 메뉴 TAX_INVOICE_USAGE, 12/06)
 
-1) 집계 (12/06 결정, TaxInvoice.usage 와 같은 기준): 운영(live) 중 발행완료(ISSUED) + 발행 실패(FAILED, NOT_RECEIVED 제외)
+1) 집계 (12/06 결정, TaxInvoice.usage 와 같은 기준): 운영(live) 중 발행완료(ISSUED) + 발행 실패(FAILED, 우리 쪽 문제인 NOT_RECEIVED · SERVICE_ERROR · MANUAL_FAILED 제외)
    - 정발행 · 수정발행 · 발행 실패 구분, 이용료 = 장마다 저장된 fee 합계
    - 테스트 발행 · 접수 안 된 실패 · 접수 중 · 확인 필요는 세지 않는다 / 달은 COALESCE(발행완료, 요청) 일시의 KST 달
 2) 대상: 고객사만 (모스코 · 모스코 사업장 제외) · 발행 준비(발급자 등록)한 고객사는 발행이 없어도 보인다
@@ -94,6 +94,8 @@ def tiu(api):
     _invoice("T02", _kst(THIS, 12), env="test")
     _invoice("T02", _kst(THIS, 13), status="FAILED", errorcode="INVALID_INPUT")     # 요청 일시(이번 달)로 센다
     _invoice("T02", _kst(THIS, 12), status="FAILED", errorcode="NOT_RECEIVED")
+    _invoice("T02", _kst(THIS, 12), status="FAILED", errorcode="SERVICE_ERROR")
+    _invoice("T02", _kst(THIS, 12), status="FAILED", errorcode="MANUAL_FAILED")   # 결과가 안 와서 운영자가 실패 처리 → 안 셈   # 볼타가 우리 쪽 사정으로 거절 → 안 셈
     _invoice("T02", _kst(THIS, 12), status="REQUESTED")
     _invoice("T02", _kst(THIS, 12), status="SENDING")
     # 달 경계: 이번 달 1일 00:30 KST (UTC 로는 지난달 마지막 날 15:30) → 이번 달
