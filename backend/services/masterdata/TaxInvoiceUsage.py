@@ -2,16 +2,17 @@
 
 화면: frontend/src/pages/system/TaxInvoiceUsage.jsx, API: routes/masterdata/TaxInvoiceUsage_routes.py
 규칙 (세금계산서 발행 화면의 이용료 탭 · services/taxinvoice/TaxInvoice.usage 와 같은 기준, 12/06 결정):
-  - 자료: taxinvoice01t 중 운영(env = 'live') 이고 발행완료(ISSUED) 이거나 발행 실패(FAILED).
+  - 자료: 발행 내역과 같은 기준 (12/06 결정) — taxinvoice01t 중 발행완료(ISSUED) 이거나 발행 실패(FAILED). 테스트 · 운영 구분 없이 센다
+    (운영은 개발 데이터를 지우고 시작하므로 테스트 발행이 청구에 섞이지 않는다).
     단 우리 쪽 문제로 실패한 건은 뺀다 (UNBILLED_ERRORS, 12/06 결정): 접수조차 안 된 NOT_RECEIVED · 볼타가 우리 쪽 사정(키 · 포인트 · 요청 과다)으로
     거절한 SERVICE_ERROR · 결과가 오지 않아 모스코 운영자가 실패 처리한 MANUAL_FAILED.
-    발행 요청을 보낸 건은 결과와 상관없이 비용이 들기 때문. 테스트 발행 · 확인 필요 · 접수 중은 세지 않는다.
+    발행 요청을 보낸 건은 결과와 상관없이 비용이 들기 때문. 결과가 아직 없는 확인 필요 · 접수 중은 세지 않는다.
   - 구분: 정발행 = ISSUED · ISSUE, 수정발행 = ISSUED · CANCEL, 발행 실패 = FAILED.
-  - 달: COALESCE(발행완료 일시, 요청 일시)의 한국 시간(KST) 달. 이번 달은 아직 진행 중.
+  - 달: 작성일자(writedate)의 달 — 발행 내역 탭을 같은 기간으로 조회하면 건수가 맞는다. 이번 달은 아직 진행 중.
   - 이용료: 장마다 보낼 때 저장한 이용료(fee) 합계 (원, 부가세 별도).
   - 대상: 고객사만 — 모스코(001) · 모스코 사업장(같은 법인 그룹)은 뺀다 (라이선스 현황과 같은 security.CUSTOMER_SIDE_SQL).
   - 고객사 목록: 발행 준비를 한 고객사(발급자 등록) + 조회 기간에 발행한 고객사.
-  - 속도: 집계 쿼리 한 번 + 회사 목록 한 번.
+  - 속도: 집계 쿼리 한 번(작성일자 인덱스 ix_taxinvoice01t_company_date) + 회사 목록 한 번.
 """
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -64,9 +65,7 @@ def report(date_from: date, date_to: date, companyid: str | None = None) -> dict
     index_of = {m: i for i, m in enumerate(months)}
     span = len(months)
     current = this_month()
-    start = datetime(first.year, first.month, 1, tzinfo=KST)
-    end_month = _add_months(last, 1)
-    end = datetime(end_month.year, end_month.month, 1, tzinfo=KST)
+    end = _add_months(last, 1)
     now = datetime.now(KST)
 
     with _shared_db.connect() as connection, connection.cursor() as cursor:
@@ -79,16 +78,16 @@ def report(date_from: date, date_to: date, companyid: str | None = None) -> dict
         companies = {r[0]: {"companyid": r[0], "companyname": r[1] or r[0], "company_status": r[2], "issuer": bool(r[3]),
                             "cert_expires": r[4]} for r in cursor.fetchall()}
         cursor.execute(
-            """SELECT t.companyid, date_trunc('month', COALESCE(t.issuedat, t.createdat) AT TIME ZONE 'Asia/Seoul')::date AS m,
+            """SELECT t.companyid, date_trunc('month', t.writedate)::date AS m,
                       COUNT(*) FILTER (WHERE t.status = 'ISSUED' AND t.kind = 'ISSUE'),
                       COUNT(*) FILTER (WHERE t.status = 'ISSUED' AND t.kind = 'CANCEL'),
                       COUNT(*) FILTER (WHERE t.status = 'FAILED'), COALESCE(SUM(t.fee), 0)
                  FROM taxinvoice01t t JOIN company01t c ON c.companyid = t.companyid
-                WHERE t.env = 'live' AND (t.status = 'ISSUED' OR (t.status = 'FAILED' AND COALESCE(t.errorcode, '') <> ALL(%s)))
-                  AND COALESCE(t.issuedat, t.createdat) >= %s AND COALESCE(t.issuedat, t.createdat) < %s
+                WHERE (t.status = 'ISSUED' OR (t.status = 'FAILED' AND COALESCE(t.errorcode, '') <> ALL(%s)))
+                  AND t.writedate >= %s AND t.writedate < %s
                   AND """ + CUSTOMER_SIDE_SQL + """ AND (%s::varchar IS NULL OR t.companyid = %s)
                 GROUP BY 1, 2""",
-            (list(UNBILLED_ERRORS), start, end, companyid, companyid),
+            (list(UNBILLED_ERRORS), first, end, companyid, companyid),
         )
         stats = cursor.fetchall()
 

@@ -1,8 +1,8 @@
 """세금계산서 이용현황 (모스코 전용 메뉴 TAX_INVOICE_USAGE, 12/06)
 
-1) 집계 (12/06 결정, TaxInvoice.usage 와 같은 기준): 운영(live) 중 발행완료(ISSUED) + 발행 실패(FAILED, 우리 쪽 문제인 NOT_RECEIVED · SERVICE_ERROR · MANUAL_FAILED 제외)
-   - 정발행 · 수정발행 · 발행 실패 구분, 이용료 = 장마다 저장된 fee 합계
-   - 테스트 발행 · 접수 안 된 실패 · 접수 중 · 확인 필요는 세지 않는다 / 달은 COALESCE(발행완료, 요청) 일시의 KST 달
+1) 집계 (12/06 결정, 발행 내역 기준 · TaxInvoice.usage 와 같은 기준): 발행완료(ISSUED) + 발행 실패(FAILED, 우리 쪽 문제인 NOT_RECEIVED · SERVICE_ERROR · MANUAL_FAILED 제외)
+   - 테스트 · 운영 구분 없이 센다, 정발행 · 수정발행 · 발행 실패 구분, 이용료 = 건마다 저장된 fee 합계
+   - 접수 중 · 확인 필요는 세지 않는다 / 달은 작성일자(writedate)의 달 (발행 내역 탭과 같은 기준)
 2) 대상: 고객사만 (모스코 · 모스코 사업장 제외) · 발행 준비(발급자 등록)한 고객사는 발행이 없어도 보인다
 3) 상태: 이용 중 · 준비 완료 · 인증서 만료 · 미등록, 인증서 30일 안 만료 표시
 4) 접근: 모스코 · 모스코 사업장 계정 + 메뉴 권한 (일반 사용자도 됨), 고객사 · 메뉴 없는 계정은 막힘 (실제 로그인 흐름)
@@ -34,7 +34,7 @@ def _kst(day: date, hour=12, minute=0):
     return datetime(day.year, day.month, day.day, hour, minute, tzinfo=KST)
 
 
-def _invoice(companyid, issuedat, kind="ISSUE", status="ISSUED", env="live", fee=100, errorcode=None):
+def _invoice(companyid, issuedat, kind="ISSUE", status="ISSUED", env="live", fee=100, errorcode=None, writedate=None):
     _seq[0] += 1
     no = f"TU{_seq[0]:05d}"
     execute("""INSERT INTO taxinvoice01t (companyid, companyname, invoiceno, kind, orginvoiceno, writedate, purpose, taxtype,
@@ -42,7 +42,7 @@ def _invoice(companyid, issuedat, kind="ISSUE", status="ISSUED", env="live", fee
                                           status, env, clientref, issuedat, fee, cost, errorcode, createdat, created_by)
                VALUES (%s, %s, %s, %s, %s, %s, 'CLAIM', 'TAXABLE', 'C001', '거래처', '1234567890', 'a@b.c', 1000, 100, 1100,
                        %s, %s, %s, %s, %s, 90, %s, %s, 'pytest-tiu')""",
-            (companyid, companyid, no, kind, "TU00000" if kind == "CANCEL" else None, issuedat.date(), status, env,
+            (companyid, companyid, no, kind, "TU00000" if kind == "CANCEL" else None, writedate or issuedat.date(), status, env,
              f"tiu-{companyid}-{no}", issuedat if status == "ISSUED" else None, fee, errorcode, issuedat))
 
 
@@ -91,11 +91,12 @@ def tiu(api):
         _invoice("T02", _kst(THIS, 10))
     _invoice("T02", _kst(THIS, 11), kind="CANCEL")
     _invoice("T02", _kst(PREV, 9))
-    _invoice("T02", _kst(THIS, 12), env="test")
-    _invoice("T02", _kst(THIS, 13), status="FAILED", errorcode="INVALID_INPUT")     # 요청 일시(이번 달)로 센다
+    _invoice("T02", _kst(THIS, 12), env="test")                                     # 테스트 발행도 센다
+    _invoice("T02", _kst(THIS, 13), status="FAILED", errorcode="INVALID_INPUT")     # 볼타 입력값 오류 → 청구
     _invoice("T02", _kst(THIS, 12), status="FAILED", errorcode="NOT_RECEIVED")
-    _invoice("T02", _kst(THIS, 12), status="FAILED", errorcode="SERVICE_ERROR")
-    _invoice("T02", _kst(THIS, 12), status="FAILED", errorcode="MANUAL_FAILED")   # 결과가 안 와서 운영자가 실패 처리 → 안 셈   # 볼타가 우리 쪽 사정으로 거절 → 안 셈
+    _invoice("T02", _kst(THIS, 12), status="FAILED", errorcode="SERVICE_ERROR")   # 볼타가 우리 쪽 사정으로 거절 → 안 셈
+    _invoice("T02", _kst(THIS, 12), status="FAILED", errorcode="MANUAL_FAILED")   # 결과가 안 와서 운영자가 실패 처리 → 안 셈
+    _invoice("T02", _kst(THIS, 9), writedate=THIS - timedelta(days=1))           # 지난달 말일자를 이번 달에 발행 → 작성일자(지난달)로 센다
     _invoice("T02", _kst(THIS, 12), status="REQUESTED")
     _invoice("T02", _kst(THIS, 12), status="SENDING")
     # 달 경계: 이번 달 1일 00:30 KST (UTC 로는 지난달 마지막 날 15:30) → 이번 달
@@ -122,12 +123,12 @@ def test_1_counts_fees_and_month_boundary(tiu):
     report = usage.report(PREV, THIS)
     by = _rows(report)
     t02 = by["T02"]
-    assert t02["counts"] == [1, 5] and t02["issued"] == [1, 3] and t02["canceled"] == [0, 1] and t02["failed"] == [0, 1]
-    assert t02["fees"] == [100, 500] and t02["total_fee"] == 600 and t02["fee_now"] == 500
+    assert t02["counts"] == [2, 6] and t02["issued"] == [2, 4] and t02["canceled"] == [0, 1] and t02["failed"] == [0, 1]
+    assert t02["fees"] == [200, 600] and t02["total_fee"] == 800 and t02["fee_now"] == 600
     assert by["T03"]["fees"] == [200, 0] and by["T03"]["total_fee"] == 200
     current = report["trend"][-1]
-    assert current["current"] and current["in_progress"] and current["count"] == 5 and current["failed"] == 1 and current["fee"] == 500 and current["companies"] == 1
-    assert report["summary"]["period_fee"] == 800 and report["summary"]["count_now"] == 5
+    assert current["current"] and current["in_progress"] and current["count"] == 6 and current["failed"] == 1 and current["fee"] == 600 and current["companies"] == 1
+    assert report["summary"]["period_fee"] == 1000 and report["summary"]["count_now"] == 6
     assert report["companies"][0]["companyid"] == "T02"      # 이번 달 이용료 큰 순
 
 
