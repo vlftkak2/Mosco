@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -21,6 +22,17 @@ import urllib.request
 DEFAULT_BASE = "https://xapi.bolta.io"
 TIMEOUT_SECONDS = 15
 WEBHOOK_TOLERANCE_SECONDS = 5 * 60   # 볼타 안내: 현재 시각 ±5분을 벗어난 웹훅은 거절
+
+
+def clean_message(message: str) -> str:
+    """볼타 오류 문구를 담당자가 읽을 문장으로: 끝의 개발용 꼬리표('[요청 유형=…, clientReferenceId=…]')를 떼고,
+    시스템 용어로 된 문구는 쉬운 문장으로 바꾼다. 한글 안내(예: 사업자등록번호가 유효하지 않습니다)는 그대로 둔다."""
+    text = re.sub(r"\s*\[[^\]]*\]", "", str(message or "")).strip()
+    if "이미 접수된 요청" in text:
+        return "같은 요청이 이미 처리되어 이번 발행은 진행되지 않았습니다."
+    if not re.search(r"[가-힣]", text):   # 비어 있거나 영문 시스템 문구
+        return "국세청 발행 처리 중 문제가 생겼습니다."
+    return text if text.endswith((".", "다", "요")) else text + "."
 
 
 class BoltaError(Exception):
@@ -86,10 +98,10 @@ def _request(method: str, path: str, body: dict | None = None, params: dict | No
             detail = {}
         if not isinstance(detail, dict):
             detail = {}
-        raise BoltaError(error.code, str(detail.get("code") or ""), str(detail.get("message") or ""),
+        raise BoltaError(error.code, str(detail.get("code") or ""), clean_message(detail.get("message")),
                          str(detail.get("traceId") or "")) from error
     except (urllib.error.URLError, TimeoutError, OSError) as error:
-        raise BoltaError(0, "NETWORK", "볼타 서버에 연결하지 못했습니다. 잠시 뒤 상태 확인을 눌러 주세요.") from error
+        raise BoltaError(0, "NETWORK", "세금계산서 서버에 연결하지 못했습니다. 잠시 후 [상태 확인]을 눌러 주세요.") from error
     if not raw:
         return {}
     return json.loads(raw.decode("utf-8"))

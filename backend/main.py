@@ -221,6 +221,8 @@ app.include_router(Approval_routes.router)  # 통제관리 (승인요청 · 승�
 app.include_router(EApproval_routes.router)  # 전자결재 (휴가 · 출장 · 업무보고)
 app.include_router(Payroll_routes.router)  # 급여관리 (급여입력 · 급여대장 · 나의 급여)
 app.include_router(TaxInvoice_routes.router)  # 세금계산서 발행 (볼타 API · 웹훅 /api/taxinvoice/webhook/bolta)
+# 세금계산서 자동 확인: 10분마다 접수 · 확인 필요 건만 볼타에 결과를 묻는다 (웹훅이 빠져도 성공이 반영되게)
+app.add_event_handler("startup", TaxInvoice_routes.tax_module.start_auto_check)
 
 if __name__ == "__main__":
     uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)

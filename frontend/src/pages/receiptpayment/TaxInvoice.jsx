@@ -3,8 +3,8 @@
 //   위  : ‹ 2026년 11월 › · 연동 환경 · 진행 단계(인증서 등록 → 매출 선택 → 발행 · 확인) · [인증서 등록] / 그달 합계 5칸
 //   왼쪽: [발행할 매출 | 발행 내역 | 이용료] 목록
 //   오른쪽: 발행할 매출 = 고른 매출로 만들 세금계산서(거래처마다 1장) · 공급자 · 발행 설정 → [발행]
-//           발행 내역   = 고른 세금계산서 상세(상태 · 국세청 승인번호 · 품목) → [보기] [상태 확인] [취소발행]
-//   이용료는 목록만 넓게 — 고객사 청구용이라 모스코 · 모스코 사업장에만 보인다 (setup.usage_visible)
+//           발행 내역   = 고른 세금계산서 상세(상태 · 국세청 승인번호 · 품목) → [보기] [상태 확인] [수정발행]
+//   이용료는 목록만 넓게 — 어느 회사든 자기 회사의 그달 발행 장수 · 이용료 한 줄
 // 서버: backend/services/taxinvoice/TaxInvoice.py
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
@@ -36,10 +36,13 @@ const lastDay = (ym) => {
 };
 const bizText = (no) => (no && no.length === 10 ? `${no.slice(0, 3)}-${no.slice(3, 5)}-${no.slice(5)}` : no || '');
 const isEmail = (v) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(v || '').trim());
-const STATUS_CLASS = { ISSUED: ti.issued, FAILED: ti.failed, SENDING: ti.waiting, REQUESTED: ti.waiting };
+// 세금계산서 상태(성공 · 실패 · 접수 · 확인 필요)는 모두 검정 굵은 글씨 하나로 (12/06)
+const STATUS_CLASS = { ISSUED: ti.issued, FAILED: ti.issued, SENDING: ti.issued, REQUESTED: ti.issued };
 const STEPS = ['인증서 등록', '매출 선택', '발행 · 확인'];
 const SHORT = { 사업자등록번호: '사업자번호', 대표자명: '대표자', '거래처 등록': '거래처' };   // 목록 상태 칸용 짧은 이름
 const TABS = [['targets', '발행할 매출'], ['invoices', '발행 내역'], ['usage', '이용료']];
+// 발행 내역 상태 조건 (12/06): 처리 중 = 접수 · 확인 필요 (아직 결과 전)
+const STATE_FILTERS = { 성공: ['ISSUED'], 실패: ['FAILED'], '처리 중': ['REQUESTED', 'SENDING'] };
 // 표 칸 정의: sticky = 왼쪽 고정(좌우 스크롤해도 남음), align = 정렬. 머리 오른쪽 끝을 끌면 너비 조절 (두 번 누르면 원래대로)
 const TARGET_COLUMNS = [
   { key: 'box', label: '', width: 38, sticky: true, fixed: true }, { key: 'date', label: '매출일자', width: 72, sticky: true, align: 'center' },
@@ -54,16 +57,61 @@ const INVOICE_COLUMNS = [
   { key: 'customer', label: '거래처', width: 160, sticky: true }, { key: 'kind', label: '구분', width: 84, align: 'center' },
   { key: 'state', label: '상태', width: 90, align: 'center' }, { key: 'biz', label: '사업자번호', width: 112, align: 'center' },
   { key: 'supply', label: '공급가액', width: 110, align: 'right' }, { key: 'vat', label: '세액', width: 96, align: 'right' },
-  { key: 'total', label: '합계', width: 112, align: 'right' }, { key: 'nts', label: '국세청 승인번호', width: 210, align: 'center' },
+  { key: 'total', label: '합계', width: 112, align: 'right' },
   { key: 'email', label: '받는 이메일', width: 190 }, { key: 'receipts', label: '매출전표', width: 170 },
 ];
+// 이용료: 우리 회사의 그달 한 줄 (12/06 발행 내역 기준: 작성일자 달 · 테스트/운영 구분 없음 · 부가세 별도)
 const USAGE_COLUMNS = [
-  { key: 'companyid', label: '회사코드', width: 100, align: 'center' }, { key: 'companyname', label: '회사', width: 240 },
-  { key: 'issued', label: '정발행', width: 110, align: 'right' }, { key: 'canceled', label: '취소발행', width: 110, align: 'right' },
-  { key: 'count', label: '합계(장)', width: 110, align: 'right' }, { key: 'fee', label: '이용료(원)', width: 140, align: 'right' },
-  { key: 'cost', label: '볼타 원가(원)', width: 140, align: 'right' },
+  { key: 'ym', label: '월', width: 140, align: 'center' },
+  { key: 'issued', label: '발행', width: 120, align: 'right' }, { key: 'canceled', label: '수정발행', width: 120, align: 'right' },
+  { key: 'failed', label: '실패', width: 120, align: 'right' },
+  { key: 'count', label: '합계', width: 120, align: 'right' }, { key: 'fee', label: '이용료(원, 부가세 별도)', width: 190, align: 'right' },
 ];
 const ALIGN = { center: pc.center, right: pc.num };
+
+// 안내 문구를 문장마다 한 줄로 ("…습니다. …" → 줄바꿈)
+const sentences = (text) => String(text || '').split(/(?<=[.?!])\s+/).filter(Boolean);
+// 발행 결과 창 첫 문장 (높임 평서문)
+const resultSummary = (results) => {
+  if (!results?.length) return '';
+  const failed = results.filter((r) => r.status === 'FAILED').length;
+  const total = results.length;
+  if (!failed) return `${total}장 모두 발행 요청이 접수되었습니다.`;
+  if (failed === total) return total === 1 ? '세금계산서를 발행하지 못했습니다. 아래 사유를 확인해 주세요.' : `${total}장 모두 발행하지 못했습니다. 아래 사유를 확인해 주세요.`;
+  return `${total}장 중 ${total - failed}장은 접수되고 ${failed}장은 발행하지 못했습니다.`;
+};
+
+// 품목 표 (발행 미리보기 · 발행 내역 상세 공통): 규격은 '두께 × 폭 × 길이' 를 나눠 칸마다. 좁으면 좌우로 스크롤.
+const ITEM_COLUMNS = [
+  { key: 'date', label: '일자', width: 58, align: 'center' }, { key: 'name', label: '품목', width: 150 },
+  { key: 't', label: '두께', width: 56, align: 'right' }, { key: 'w', label: '폭', width: 64, align: 'right' },
+  { key: 'l', label: '길이', width: 64, align: 'right' }, { key: 'qty', label: '수량', width: 60, align: 'right' },
+  { key: 'supply', label: '공급가액', width: 100, align: 'right' }, { key: 'tax', label: '세액', width: 88, align: 'right' },
+];
+const specParts = (spec) => {
+  const parts = String(spec || '').split(' × ');
+  if (parts.length === 3) return parts;
+  if (parts.length === 2) return [parts[0], parts[1], ''];      // 길이 0은 규격에서 빠짐 (12/06) → 길이 칸 비움
+  return [spec || '', '', ''];                                  // 그 밖의 예전 형식은 두께 칸에 그대로
+};
+function ItemTable({ items }) {
+  const cols = useResizableColumns(ITEM_COLUMNS);   // 머리 칸 오른쪽 끝을 좌우로 끌어 너비 조절 (두 번 누르면 원래대로)
+  return <div className={ti.itemScroll}>
+    <table className={`${ti.miniGrid} ${ti.lined}`} style={{ width: `max(100%, ${cols.tableWidth}px)` }}>
+      <colgroup>{ITEM_COLUMNS.map((c) => <col key={c.key} data-column-key={c.key} style={{ width: cols.widthOf(c) }} />)}</colgroup>
+      <thead><tr>{ITEM_COLUMNS.map((c) => <th key={c.key} className={pickerClasses.resizableHead}>
+        {c.label}<ColumnResizeHandle column={c} columns={cols} /></th>)}</tr></thead>
+      <tbody>{items.map((it, i) => {
+        const [t, w, l] = specParts(it.specification);
+        const cell = { date: String(it.date).slice(5), name: it.name, t, w, l, qty: it.quantity ? won(it.quantity) : '', supply: won(it.supplyCost), tax: won(it.tax) };
+        return <tr key={i} className={it.supplyCost < 0 ? ti.minusRow : ''}>
+          {ITEM_COLUMNS.map((c) => <td key={c.key} className={ALIGN[c.align] || ''}
+            title={c.key === 'name' ? [it.name, it.specification, it.description].filter(Boolean).join(' · ') : undefined}>{cell[c.key]}</td>)}
+        </tr>;
+      })}</tbody>
+    </table>
+  </div>;
+}
 
 export default function TaxInvoice() {
   const today = kstToday();
@@ -76,12 +124,13 @@ export default function TaxInvoice() {
   const [invoices, setInvoices] = useState([]);
   const [usage, setUsage] = useState(null);
   const [keyword, setKeyword] = useState('');
+  const [stateFilter, setStateFilter] = useState('');
   const [onlyOpen, setOnlyOpen] = useState(true);
   const [picked, setPicked] = useState(() => new Set());
   const [emails, setEmails] = useState({});            // 거래처코드 → 이번에 받을 이메일
   const [writeDate, setWriteDate] = useState(today);
   const [purpose, setPurpose] = useState('CLAIM');
-  const [taxtype, setTaxtype] = useState('TAXABLE');
+  const taxtype = 'TAXABLE';   // 12/06: 영세율 숨김 — 과세만
   const [selectedNo, setSelectedNo] = useState('');
   const [previews, setPreviews] = useState({});         // 거래처코드 → 볼타로 보낼 품목 미리보기 {items, mode}
   const [openGroups, setOpenGroups] = useState(() => new Set());   // 품목 미리보기를 펼친 거래처     // 발행 내역에서 고른 세금계산서
@@ -90,6 +139,7 @@ export default function TaxInvoice() {
   const [confirmIssue, setConfirmIssue] = useState(false);
   const [results, setResults] = useState(null);
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [failOpen, setFailOpen] = useState(false);   // 하루 넘게 결과가 없는 건 실패 처리 (12/06 A안)
   const [cancelDate, setCancelDate] = useState(today);
   const seq = useRef(0);
   const usageSeq = useRef(0);
@@ -123,14 +173,17 @@ export default function TaxInvoice() {
       if (my !== seq.current) return;
       setTargets(t.data.items || []);
       setInvoices(i.data.items || []);
+      if (i.data.truncated) {   // 한 달 발행 내역이 너무 많으면 최근 건만 온다 → 일부만 보이는 것을 알린다
+        notifications.show({ title: '발행 내역 일부 표시', color: 'yellow', autoClose: 8000,
+          message: `${Number(month.slice(5))}월 발행 내역이 많아 최근 작성일자 순으로 ${Number(i.data.limit || 2000).toLocaleString()}건만 표시했습니다.` });
+      }
       setPicked((cur) => new Set([...cur].filter((no) => (t.data.items || []).some((r) => r.receiptno === no && !r.invoiceno))));
     } catch (error) {
       if (my === seq.current) fail('조회 실패', error, '목록을 불러오지 못했습니다.');
     } finally { if (my === seq.current) setLoading(false); }
   }, []);
 
-  // 이용료(고객사 청구)는 모스코 · 모스코 사업장에만 보인다 — 고객사 화면에서는 부르지도 않는다
-  const usageVisible = !!setup?.usage_visible;
+  // 이용료: 우리 회사의 그달 발행 장수 · 이용료
   const loadUsage = useCallback(async (month) => {
     const my = ++usageSeq.current;
     try {
@@ -142,15 +195,11 @@ export default function TaxInvoice() {
   }, []);
 
   useEffect(() => { void loadSetup(); void loadMonth(ym); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (usageVisible) void loadUsage(ym);
-    else { setUsage(null); setTab((cur) => (cur === 'usage' ? 'targets' : cur)); }
-  }, [usageVisible, ym, loadUsage]);
+  useEffect(() => { void loadUsage(ym); }, [ym, loadUsage]);
   useEffect(() => () => clearInterval(certTimer.current), []);
   const reload = useCallback(() => {
-    void loadSetup(); void loadMonth(ym);
-    if (usageVisible) void loadUsage(ym);
-  }, [loadMonth, loadSetup, loadUsage, usageVisible, ym]);
+    void loadSetup(); void loadMonth(ym); void loadUsage(ym);
+  }, [loadMonth, loadSetup, loadUsage, ym]);
   usePageReactivated(reload);
   useErpPageRibbon({ onSearch: reload });
 
@@ -172,10 +221,28 @@ export default function TaxInvoice() {
       else notifications.show({ title: '인증서가 등록되지 않았습니다', message: data.message || '등록 창에서 인증서를 다시 선택해 주세요.', color: 'red' });
     } catch (error) { fail('인증서 확인 실패', error, '인증서 등록 결과를 확인하지 못했습니다.'); }
   };
+  // 인증서 등록 완료 화면(public/tax-cert-done.html)이 보내는 알림 → 창이 닫히기를 기다리지 않고 바로 확인
+  //   (볼타 등록 결과 조회는 등록 후 30초 안에만 된다)
+  const checkCertRef = useRef(checkCert);
+  checkCertRef.current = checkCert;
+  useEffect(() => {
+    const onMessage = (event) => {
+      if (event.origin !== window.location.origin || event.data?.type !== 'tax-cert-done') return;
+      if (!certTimer.current) return;   // 이미 확인했으면 한 번만
+      clearInterval(certTimer.current);
+      certTimer.current = null;
+      void checkCertRef.current();
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+  const certOpening = useRef(false);   // 빠르게 두 번 눌러도 한 번만 (화면이 busy 로 다시 그려지기 전 두 번째 클릭 차단)
   const openCert = async () => {
+    if (certOpening.current) return;
     // 팝업 차단을 피하려고 누르는 즉시 빈 창을 열고, 주소를 받으면 볼타 등록 화면으로 보낸다
     const win = window.open('about:blank', 'bolta-cert', 'width=560,height=760');
     if (!win) { notifications.show({ title: '인증서 등록', message: '팝업이 막혀 있습니다. 브라우저에서 팝업을 허용해 주세요.', color: 'red' }); return; }
+    certOpening.current = true;
     setBusy(true);
     try {
       const { data } = await axios.post('/api/taxinvoice/cert/url', {}, authConfig());
@@ -184,12 +251,13 @@ export default function TaxInvoice() {
       certTimer.current = setInterval(() => {   // 등록 창이 닫히면 30초 안에 결과를 확인해야 한다
         if (!win.closed) return;
         clearInterval(certTimer.current);
+        certTimer.current = null;
         void checkCert();
       }, 800);
     } catch (error) {
       win.close();
       fail('인증서 등록 준비 실패', error, '인증서 등록 화면을 열지 못했습니다.');
-    } finally { setBusy(false); }
+    } finally { certOpening.current = false; setBusy(false); }
   };
   const saveEmail = async () => {
     setBusy(true);
@@ -260,7 +328,7 @@ export default function TaxInvoice() {
 
   const ready = Boolean(setup?.configured && !setup?.missing?.length && setup?.issuer?.cert_ok);
   const problems = [
-    !setup?.configured && '세금계산서 연동 키가 서버에 설정되지 않았습니다 (관리자 문의).',
+    !setup?.configured && '세금계산서 서비스를 준비하고 있습니다. 관리자에게 문의해 주세요.',
     setup?.missing?.length > 0 && `사업장관리에서 ${withJosa(setup.missing.join(' · '), '을/를')} 입력해 주세요.`,
     setup?.configured && !setup?.missing?.length && !setup?.issuer?.cert_ok && '위의 [인증서 등록]으로 공동인증서를 먼저 등록해 주세요.',
     setup && !isEmail(setup.manageremail) && '공급자 담당자 이메일을 정해 주세요 (공급자 › 담당자 이메일 › 변경).',
@@ -286,7 +354,8 @@ export default function TaxInvoice() {
   };
 
   // ── 발행 내역 ──
-  const shownInvoices = invoices.filter((r) => match(r.invoiceno, r.customname, r.ntsno, ...(r.receiptnos || [])));
+  const shownInvoices = invoices.filter((r) => match(r.invoiceno, r.customname, r.ntsno, ...(r.receiptnos || []))
+    && (!stateFilter || STATE_FILTERS[stateFilter].includes(r.status)));
   const selected = invoices.find((r) => r.invoiceno === selectedNo) || null;
   const selIndex = shownInvoices.findIndex((r) => r.invoiceno === selectedNo);
   const issuedRows = invoices.filter((r) => r.status === 'ISSUED');
@@ -296,22 +365,36 @@ export default function TaxInvoice() {
     try {
       const { data } = await axios.post(`/api/taxinvoice/invoices/${encodeURIComponent(selected.invoiceno)}/refresh`, {}, authConfig());
       setInvoices((cur) => cur.map((r) => (r.invoiceno === data.invoiceno ? data : r)));
-      if (data.status === selected.status) notifications.show({ title: '상태 확인', message: `아직 ${data.statuslabel} 상태입니다. 국세청 전송은 몇 분 걸릴 수 있습니다.`, color: 'gray' });
+      if (data.status === selected.status) notifications.show({ title: '상태 확인', message: '아직 처리 결과가 없습니다. 잠시 후 다시 확인해 주세요.', color: 'gray' });
       else void loadMonth(ym);
     } catch (error) { fail('상태 확인 실패', error, '상태를 확인하지 못했습니다.'); } finally { setBusy(false); }
+  };
+  const doFail = async () => {
+    setBusy(true);
+    try {
+      await axios.post(`/api/taxinvoice/invoices/${encodeURIComponent(selected.invoiceno)}/fail`, {}, authConfig());
+      setFailOpen(false);
+      notifications.show({ title: '실패 처리 완료', message: '이 세금계산서를 실패로 처리했습니다. [발행할 매출]에서 같은 매출을 다시 발행할 수 있습니다.', color: 'green' });
+      void loadMonth(ym);
+    } catch (error) {
+      setFailOpen(false);
+      fail('실패 처리 안 됨', error, '실패로 처리하지 못했습니다.');
+      void loadMonth(ym);
+    } finally { setBusy(false); }
   };
   const doCancel = async () => {
     setBusy(true);
     try {
       await axios.post(`/api/taxinvoice/invoices/${encodeURIComponent(selected.invoiceno)}/cancel`, { writedate: cancelDate }, authConfig());
       setCancelOpen(false);
-      notifications.show({ title: '취소발행 접수', message: "'계약의 해제' 사유로 수정세금계산서를 보냈습니다. 발행이 완료되면 원래 매출전표를 다시 수정할 수 있습니다.", color: 'green' });
+      notifications.show({ title: '수정발행 접수', message: '수정발행 요청이 접수되었습니다. 발행이 완료되면 매출전표를 다시 수정할 수 있습니다.', color: 'green' });
       void loadMonth(ym);
-    } catch (error) { fail('취소발행 실패', error, '취소발행을 보내지 못했습니다.'); } finally { setBusy(false); }
+    } catch (error) { fail('수정발행 실패', error, '수정발행을 보내지 못했습니다.'); } finally { setBusy(false); }
   };
 
   const issuer = setup?.issuer;
-  const envLabel = !setup ? '' : !setup.configured ? '연동 안 됨' : setup.env === 'live' ? '운영 (국세청 전송)' : '테스트 (국세청 전송 안 함)';
+  // 운영 기준 화면: 연결 환경(테스트 · 운영)은 보여 주지 않고, 서비스가 준비되지 않았을 때만 알린다
+  const envLabel = setup && !setup.configured ? '서비스 준비 중' : '';
   const tabCount = { targets: openTargets.length, invoices: invoices.length };
 
   // 표 공통: 칸 너비(조절 가능) · 왼쪽 고정 칸 위치 · 머리 · 칸
@@ -348,7 +431,7 @@ export default function TaxInvoice() {
           </label>
           <button type="button" className={pc.navBtn} onClick={() => changeYm(shiftYm(ym, 1))} aria-label="다음 달">›</button>
         </div>
-        {envLabel && <span className={`${ti.envTag} ${setup?.configured && setup?.env === 'live' ? ti.envLive : ''}`}>{envLabel}</span>}
+        {envLabel && <span className={ti.envTag}>{envLabel}</span>}
 
         <ol className={pc.steps} aria-label="진행 단계">
           {STEPS.map((label, i) => <li key={label} className={i < step ? pc.stepDone : i === step ? pc.stepNow : ''}><b>{i + 1}</b>{label}</li>)}
@@ -356,18 +439,18 @@ export default function TaxInvoice() {
         <div className={pc.monthActions}>
           <button type="button" className={`${pc.btn} ${issuer?.cert_ok ? pc.btnNavy : pc.btnRed}`} onClick={openCert}
             disabled={busy || !setup?.configured || setup?.missing?.length > 0}
-            title="볼타 화면에서 회사 공동인증서를 직접 등록합니다 (모스코는 인증서 · 비밀번호를 받지 않습니다)">
+            title="열리는 창에서 회사 공동인증서를 직접 등록해 주세요. 인증서와 비밀번호는 저장하지 않습니다.">
             {issuer?.cert_ok ? '인증서 다시 등록' : '인증서 등록'}
           </button>
         </div>
       </div>
       <dl className={pc.kpis}>
         <div><dt>발행할 매출</dt><dd>{won(openTargets.length)}<small>건</small>{lackCount > 0 && <em>정보 부족 {lackCount}</em>}</dd></div>
-        <div><dt>발행완료</dt><dd>{won(issuedRows.length)}<small>장</small></dd></div>
+        <div><dt>발행완료</dt><dd>{won(issuedRows.length)}<small>건</small></dd></div>
         <div><dt>공급가액 (발행완료)</dt><dd>{won(issuedSum.supply)}<small>원</small></dd></div>
         <div className={pc.kpiNet}><dt>세액 (발행완료)</dt><dd>{won(issuedSum.vat)}<small>원</small></dd></div>
         <div className={issuer?.cert_ok ? '' : ti.kpiWarn}><dt>공동인증서</dt>
-          <dd>{!setup ? '-' : issuer?.cert_ok ? <>등록됨<small className={ti.kpiSmall}>{issuer.days_left > 3650 ? '테스트 인증서 (만료 없음)' : `만료 ${issuer.certexpires?.slice(0, 10)} · D-${issuer.days_left}`}</small></>
+          <dd>{!setup ? '-' : issuer?.cert_ok ? <>등록됨{issuer.days_left <= 3650 && <small className={ti.kpiSmall}>만료 {issuer.certexpires?.slice(0, 10)} · D-{issuer.days_left}</small>}</>
             : issuer?.certexpires ? '만료됨' : '미등록'}</dd></div>
       </dl>
     </section>
@@ -377,12 +460,16 @@ export default function TaxInvoice() {
       <section className={pc.listCard}>
         <div className={pc.listHead}>
           <div className={`${pc.tabs} ${ti.tabs}`} role="tablist">
-            {TABS.filter(([key]) => key !== 'usage' || usageVisible).map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={tab === key} className={tab === key ? pc.tabOn : ''} onClick={() => setTab(key)}>
+            {TABS.map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={tab === key} className={tab === key ? pc.tabOn : ''} onClick={() => setTab(key)}>
               {label}{tabCount[key] !== undefined && <> <span>{tabCount[key]}</span></>}
             </button>)}
           </div>
           <span className={pc.filterGap} />
           {tab === 'targets' && <label className={ti.check}><input type="checkbox" checked={onlyOpen} onChange={(e) => setOnlyOpen(e.currentTarget.checked)} />미발행만</label>}
+          {tab === 'invoices' && <select className={`${pc.input} ${ti.statePick}`} value={stateFilter} onChange={(e) => setStateFilter(e.currentTarget.value)} aria-label="상태">
+            <option value="">전체 상태</option>
+            {Object.keys(STATE_FILTERS).map((label) => <option key={label} value={label}>{label}</option>)}
+          </select>}
           {tab !== 'usage' && <input className={`${pc.input} ${ti.search}`} value={keyword} onChange={(e) => setKeyword(e.currentTarget.value)}
             placeholder={tab === 'targets' ? '전표번호 · 거래처' : '번호 · 거래처 · 승인번호'} aria-label="검색" />}
         </div>
@@ -405,7 +492,7 @@ export default function TaxInvoice() {
                   item: <>{row.itemtext}{row.returncnt > 0 ? <span className={ti.muted}> · 반품 차감</span> : ''}</>,
                   supply: won(row.supplyamt), vat: won(row.vat), total: <b>{won(row.totalamt)}</b>,
                   email: emailOf(row) || <span className={ti.muted}>없음</span>,
-                  state: row.invoiceno ? <span className={STATUS_CLASS[row.invoicestatus]}>{row.invoicestatus === 'ISSUED' ? '발행완료' : '발행 중'}</span>
+                  state: row.invoiceno ? <span className={STATUS_CLASS[row.invoicestatus]}>{row.invoicestatuslabel}</span>
                     : why ? <span className={ti.failed}>{why}</span>
                       : !emailOf(row) ? <span className={ti.waiting}>이메일 입력 필요</span> : <span className={pc.stateDone}>발행 가능</span>,
                 };
@@ -439,18 +526,18 @@ export default function TaxInvoice() {
                 const content = {
                   date: row.writedate.slice(5), no: row.invoiceno,
                   customer: <b className={pc.name}>{row.customname}</b>,
-                  kind: row.kind === 'CANCEL' ? '취소발행' : row.cancelno ? <>정발행<span className={ti.muted}> · 취소됨</span></> : '정발행',
+                  kind: row.kind === 'CANCEL' ? '수정발행' : '정발행',
                   state: <span className={STATUS_CLASS[row.status]}>{row.statuslabel}</span>,
                   biz: bizText(row.supplied_bizno), supply: won(row.supplyamt), vat: won(row.vat), total: <b>{won(row.totalamt)}</b>,
-                  nts: row.ntsno || '', email, receipts,
+                  email, receipts,
                 };
-                const titles = { customer: row.customname, state: row.errormessage || '', nts: row.ntsno || '', email, receipts };
+                const titles = { customer: row.customname, state: row.errormessage || '', email, receipts };
                 return <tr key={row.invoiceno} className={`${row.invoiceno === selectedNo ? pc.selected : ''} ${row.status === 'FAILED' ? ti.done : ''}`}
                   onClick={() => setSelectedNo(row.invoiceno)}>
                   {INVOICE_COLUMNS.map((c, i) => bodyCell(INVOICE_COLUMNS, invoiceCols, i, content[c.key], { title: titles[c.key] }))}
                 </tr>;
               })}
-              {!shownInvoices.length && <tr><td colSpan={INVOICE_COLUMNS.length} className={pc.emptyCell}>{loading ? '조회 중...' : `${ymLabel(ym)}에 보낸 세금계산서가 없습니다.`}</td></tr>}
+              {!shownInvoices.length && <tr><td colSpan={INVOICE_COLUMNS.length} className={pc.emptyCell}>{loading ? '조회 중...' : (stateFilter || keyword ? '조건에 맞는 세금계산서가 없습니다.' : `${ymLabel(ym)}에 보낸 세금계산서가 없습니다.`)}</td></tr>}
             </tbody>
             {shownInvoices.length > 0 && <tfoot><tr>
               {INVOICE_COLUMNS.map((c, i) => {
@@ -468,18 +555,12 @@ export default function TaxInvoice() {
             {colGroup(usageColumns, usageCols)}
             <thead>{headRow(usageColumns, usageCols, (c) => c.label)}</thead>
             <tbody>
-              {(usage?.items || []).map((row) => <tr key={row.companyid}>
-                {usageColumns.map((c, i) => bodyCell(usageColumns, usageCols, i, c.key === 'companyid' ? row.companyid
-                  : c.key === 'companyname' ? <b className={pc.name}>{row.companyname}</b>
-                    : c.key === 'fee' ? <b>{won(row.fee)}</b> : won(row[c.key]), { title: c.key === 'companyname' ? row.companyname : undefined }))}
-              </tr>)}
-              {!usage?.items?.length && <tr><td colSpan={usageColumns.length} className={pc.emptyCell}>
-                {loading ? '조회 중...' : `${ymLabel(ym)}에 운영(국세청 전송)으로 발행완료된 세금계산서가 없습니다. 테스트 발행은 이용료에 들어가지 않습니다.`}</td></tr>}
+              {usage?.count > 0 && <tr>
+                {usageColumns.map((c, i) => bodyCell(usageColumns, usageCols, i, c.key === 'ym' ? ymLabel(usage.ym)
+                  : c.key === 'fee' ? <b>{won(usage.fee)}</b> : won(usage[c.key])))}
+              </tr>}
+              {/* 12/06: 이용료가 없는 달은 안내 문구 없이 머리 칸만 */}
             </tbody>
-            {usage?.items?.length > 0 && <tfoot><tr>
-              {usageColumns.map((c, i) => bodyCell(usageColumns, usageCols, i,
-                c.key === 'companyid' ? '합계' : c.key === 'companyname' ? '부가세 별도' : won(usage.total[c.key])))}
-            </tr></tfoot>}
           </table>}
         </div>
       </section>
@@ -509,17 +590,7 @@ export default function TaxInvoice() {
               <span>품목</span>
               {groups.length > 1 && <button type="button" className={pc.linkBtn} onClick={() => toggleGroup(g.customcode)}>{open ? '접기' : '펼치기'}</button>}
             </div>
-            {open && (pv ? <table className={ti.miniGrid}>
-              <colgroup><col style={{ width: 46 }} /><col /><col style={{ width: 54 }} /><col style={{ width: 96 }} /><col style={{ width: 82 }} /></colgroup>
-              <thead><tr><th>일자</th><th>품목 · 규격</th><th>수량</th><th>공급가액</th><th>세액</th></tr></thead>
-              <tbody>{pv.items.map((it, i) => <tr key={i} className={it.supplyCost < 0 ? ti.minusRow : ''}>
-                <td className={pc.center}>{String(it.date).slice(5)}</td>
-                <td title={[it.name, it.specification, it.description].filter(Boolean).join(' · ')}>{it.name}
-                  {it.specification ? <span className={ti.muted}> · {it.specification}</span> : ''}</td>
-                <td className={pc.num}>{it.quantity ? won(it.quantity) : ''}</td>
-                <td className={pc.num}>{won(it.supplyCost)}</td><td className={pc.num}>{won(it.tax)}</td>
-              </tr>)}</tbody>
-            </table> : <p className={pc.itemNote}>품목을 불러오는 중...</p>)}
+            {open && (pv ? <ItemTable items={pv.items} /> : <p className={pc.itemNote}>품목을 불러오는 중...</p>)}
           </div>;
           })}
 
@@ -536,10 +607,7 @@ export default function TaxInvoice() {
               </div>
             </div>
             <div className={ti.kv}><span>과세 구분</span>
-              <div className={ti.radios}>
-                <label className={ti.radio}><input type="radio" name="taxtype" checked={taxtype === 'TAXABLE'} onChange={() => setTaxtype('TAXABLE')} />과세</label>
-                <label className={ti.radio}><input type="radio" name="taxtype" checked={taxtype === 'ZERO_RATE'} onChange={() => setTaxtype('ZERO_RATE')} />영세율</label>
-              </div>
+              <span>과세</span>{/* 12/06: 매출이 항상 부가세 10%로 저장되므로 영세율은 숨김 (매출등록에 영세율 구분이 생기면 다시 연다) */}
             </div>
           </div>
 
@@ -554,7 +622,7 @@ export default function TaxInvoice() {
                 <button type="button" className={pc.linkBtn} onClick={() => { setManagerEmail(setup?.manageremail || ''); setEmailOpen(true); }}>변경</button>
               </div>
             </div>
-            <p className={ti.notice}>공급자 정보는 회사에 한 번만 정해 두면 모든 세금계산서에 같이 찍힙니다. 상호 · 사업자번호 · 대표자는 사업장관리 값을 씁니다.<br />발행완료 1장당 이용료 {won(setup?.fee)}원(부가세 별도)이 붙습니다.</p>
+            <p className={ti.notice}>공급자 정보는 한 번만 등록해 두시면 모든 세금계산서에 동일하게 적용됩니다.<br />상호, 사업자번호, 대표자는 [사업장관리]에 등록된 정보로 표시됩니다.<br />이용료는 발행 1건당 {won(setup?.fee)}원(부가세 별도)이며, 국세청 처리에 실패한 건에도 동일하게 부과됩니다.</p>
           </div>
         </div>
         <div className={pc.saveBar}>
@@ -571,36 +639,31 @@ export default function TaxInvoice() {
         {!selected ? <div className={ti.empty}><b>세금계산서를 선택해 주세요</b>왼쪽 목록에서 고르면 상태 · 국세청 승인번호 · 품목이 보입니다.</div> : <>
           <div className={pc.personHead}>
             <h3>{selected.customname}</h3>
-            <span className={pc.personMeta}>{selected.invoiceno} · {selected.kind === 'CANCEL' ? `취소발행 (원본 ${selected.orginvoiceno})` : '정발행'}</span>
+            <span className={pc.personMeta}>{selected.invoiceno} · {selected.kind === 'CANCEL' ? `수정발행 (원본 ${selected.orginvoiceno})` : '정발행'}</span>
             <div className={pc.personNav}>
               <button type="button" className={`${pc.btn} ${pc.btnGray} ${pc.btnSmall}`} onClick={() => setSelectedNo(shownInvoices[selIndex - 1].invoiceno)} disabled={selIndex <= 0}>이전</button>
               <span>{selIndex + 1} / {shownInvoices.length}</span>
               <button type="button" className={`${pc.btn} ${pc.btnGray} ${pc.btnSmall}`} onClick={() => setSelectedNo(shownInvoices[selIndex + 1].invoiceno)} disabled={selIndex < 0 || selIndex >= shownInvoices.length - 1}>다음</button>
             </div>
           </div>
-          {selected.status === 'FAILED' && <div className={pc.lockNote}>발행 실패: {selected.errormessage || selected.errorcode || '사유 없음'} — 거래처 정보를 고친 뒤 발행할 매출에서 다시 발행해 주세요.</div>}
+          {selected.failable && <div className={pc.lockNote}>국세청 처리 결과를 하루 넘게 받지 못했습니다.<br />
+            발행되지 않은 건이라면 [실패 처리]를 누른 뒤 같은 매출을 다시 발행해 주세요.</div>}
+          {selected.status === 'FAILED' && <div className={pc.lockNote}>이 세금계산서는 발행되지 않았습니다. {selected.errormessage}<br />
+            내용을 확인하신 뒤 [발행할 매출]에서 같은 매출을 다시 발행해 주세요.</div>}
           <div className={pc.detailScroll}>
-            <div className={pc.itemHead}><h4>세금계산서</h4><span className={STATUS_CLASS[selected.status]}>{selected.statuslabel}{selected.env === 'test' ? ' (테스트)' : ''}</span></div>
+            <div className={pc.itemHead}><h4>세금계산서</h4><span className={STATUS_CLASS[selected.status]}>{selected.statuslabel}</span></div>
             <div className={ti.kv}><span>작성일자</span><span>{selected.writedate}</span></div>
             <div className={ti.kv}><span>구분</span><span>{selected.purpose === 'CLAIM' ? '청구' : '영수'} · {selected.taxtype === 'TAXABLE' ? '과세' : '영세율'}</span></div>
             <div className={ti.kv}><span>국세청 승인번호</span><span>{selected.ntsno || <span className={ti.muted}>{selected.status === 'ISSUED' ? '상태 확인으로 가져옵니다' : '발행완료 후 표시'}</span>}</span></div>
             <div className={ti.kv}><span>공급받는자</span><span>{selected.customname} · {bizText(selected.supplied_bizno)}</span></div>
             <div className={ti.kv}><span>받는 이메일</span><span>{[selected.supplied_email, selected.supplied_email2].filter(Boolean).join(', ')}</span></div>
             <div className={`${ti.kv} ${ti.kvWrap}`}><span>매출전표</span><span>{selected.receiptnos.join(', ') || '-'}</span></div>
-            {selected.cancelno && <div className={ti.kv}><span>취소발행</span><span>{selected.cancelno}</span></div>}
+            {selected.cancelno && <div className={ti.kv}><span>수정발행</span><span>{selected.cancelno}</span></div>}
             <div className={ti.kv}><span>이용료</span><span>{selected.status === 'ISSUED' ? `${won(selected.fee)}원 (부가세 별도)` : <span className={ti.muted}>발행완료일 때만 청구</span>}</span></div>
 
             {selected.items?.length > 0 && <div className={pc.subSection}>
               <h4>품목</h4>
-              <table className={ti.miniGrid}>
-                <colgroup><col style={{ width: 52 }} /><col /><col style={{ width: 100 }} /><col style={{ width: 86 }} /></colgroup>
-                <thead><tr><th>일자</th><th>품목 · 규격</th><th>공급가액</th><th>세액</th></tr></thead>
-                <tbody>{selected.items.map((it, i) => <tr key={i}>
-                  <td className={pc.center}>{String(it.date).slice(5)}</td>
-                  <td title={[it.name, it.specification].filter(Boolean).join(' · ')}>{it.name}{it.specification ? <span className={ti.muted}> · {it.specification}</span> : ''}</td>
-                  <td className={pc.num}>{won(it.supplyCost)}</td><td className={pc.num}>{won(it.tax)}</td>
-                </tr>)}</tbody>
-              </table>
+              <ItemTable items={selected.items} />
             </div>}
           </div>
           <div className={pc.saveBar}>
@@ -610,16 +673,25 @@ export default function TaxInvoice() {
               {selected.invoiceurl && <a className={`${pc.btn} ${pc.btnNavy}`} style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}
                 href={selected.invoiceurl} target="_blank" rel="noreferrer">보기</a>}
               {selected.checkable && <button type="button" className={`${pc.btn} ${pc.btnNavy}`} onClick={refreshRow} disabled={busy}>상태 확인</button>}
-              {selected.cancelable && <button type="button" className={`${pc.btn} ${pc.btnRed}`} onClick={() => { setCancelDate(today); setCancelOpen(true); }} disabled={busy}>취소발행</button>}
+              {selected.failable && <button type="button" className={`${pc.btn} ${pc.btnRed}`} onClick={() => setFailOpen(true)} disabled={busy}>실패 처리</button>}
+              {selected.cancelable && <button type="button" className={`${pc.btn} ${pc.btnRed}`} onClick={() => { setCancelDate(today); setCancelOpen(true); }} disabled={busy}>수정발행</button>}
             </div>
           </div>
         </>}
       </section>}
     </div>
 
+    <ConfirmActionModal opened={failOpen} onClose={() => setFailOpen(false)} busy={busy}
+      title="이 세금계산서를 실패로 처리할까요?" target={selected ? selected.customname : ''}
+      message={<>처리하기 전에 발행 결과를 한 번 더 확인하며, 발행이 완료된 건은 실패로 바뀌지 않습니다.<br />실패로 처리하면 매출전표를 다시 발행할 수 있고 이용료는 붙지 않습니다.</>}
+      actions={[{ label: '취소', kind: 'cancel', onClick: () => setFailOpen(false) },
+        { label: '실패 처리', kind: 'confirm', onClick: doFail, loading: busy }]}>
+      {selected && <ConfirmSummary rows={[['세금계산서', selected.invoiceno], ['합계', `${won(selected.totalamt)}원`],
+        ['요청 일시', String(selected.createdat || '').slice(0, 16).replace('T', ' ')]]} />}
+    </ConfirmActionModal>
     <ConfirmActionModal opened={confirmIssue} onClose={() => setConfirmIssue(false)} busy={busy}
-      title="세금계산서를 발행할까요?" target={`${groups.length}장 · ${setup?.env === 'live' ? '국세청 전송' : '테스트 (국세청 전송 안 함)'}`}
-      message={<>거래처마다 1장씩 볼타로 보냅니다.<br />발행완료된 장은 취소발행(수정세금계산서)으로만 되돌릴 수 있습니다.</>}
+      title="세금계산서를 발행할까요?" target={`${groups.length}장 발행`}
+      message={<>거래처별로 한 장씩 국세청에 발행됩니다.<br />발행된 세금계산서는 수정발행으로만 되돌릴 수 있습니다.</>}
       actions={[{ label: '취소', kind: 'cancel', onClick: () => setConfirmIssue(false) },
         { label: '발행', kind: 'confirm', onClick: doIssue, loading: busy, autoFocus: true }]}>
       <ConfirmSummary rows={[
@@ -630,13 +702,17 @@ export default function TaxInvoice() {
     </ConfirmActionModal>
 
     <ConfirmActionModal opened={Boolean(results)} onClose={() => setResults(null)} title="발행 결과"
-      message={results ? `접수 ${results.filter((r) => r.status !== 'FAILED').length}장 · 실패 ${results.filter((r) => r.status === 'FAILED').length}장` : ''}
+      message={resultSummary(results)}
       actions={[{ label: '발행 내역 보기', kind: 'dark', onClick: () => { setResults(null); setTab('invoices'); } },
         { label: '확인', kind: 'confirm', onClick: () => setResults(null), autoFocus: true }]}>
       <ul className={ti.resultList}>
         {(results || []).map((r, i) => <li key={r.invoiceno || `${r.customcode}-${i}`}>
-          <span className={r.status === 'FAILED' ? ti.failed : ti.waiting}>{r.customname || r.customcode} · {r.status === 'FAILED' ? '실패' : r.status === 'SENDING' ? '응답 대기' : '접수'}</span>
-          <span title={r.message}>{r.message}</span>
+          <div className={ti.resultHead}>
+            <b>{r.customname || r.customcode}</b>
+            <span className={`${ti.resultTag} ${r.status === 'FAILED' ? ti.resultFail : r.status === 'SENDING' ? ti.resultWait : ti.resultOk}`}>
+              {r.status === 'FAILED' ? '실패' : r.status === 'SENDING' ? '확인 필요' : '접수 완료'}</span>
+          </div>
+          {r.message && <p className={ti.resultMsg}>{sentences(r.message).map((line, j) => <span key={j}>{line}</span>)}</p>}
         </li>)}
       </ul>
     </ConfirmActionModal>
@@ -650,13 +726,17 @@ export default function TaxInvoice() {
     </ConfirmActionModal>
 
     <ConfirmActionModal opened={cancelOpen && Boolean(selected)} onClose={() => setCancelOpen(false)} busy={busy}
-      title="취소발행할까요?" target={selected ? `${selected.invoiceno} · ${selected.customname}` : ''}
-      message={<>'계약의 해제' 수정세금계산서로 전액(−{won(selected?.totalamt)}원)을 상계합니다.<br />이용료 1장이 더 들고, 발행완료되면 원 매출을 다시 고칠 수 있습니다.</>}
+      title="세금계산서를 수정발행할까요?" target={selected ? selected.customname : ''}
+      message={<>원 세금계산서의 금액 전체를 차감하는 수정세금계산서가 발행됩니다.<br />수정발행이 완료되면 매출전표를 다시 수정할 수 있습니다.</>}
       actions={[{ label: '닫기', kind: 'cancel', onClick: () => setCancelOpen(false) },
-        { label: '취소발행', kind: 'confirm', onClick: doCancel, loading: busy }]}>
-      <label className={ti.modalField}>계약 해제일(작성일자)
-        <input type="date" className={`${pc.input} ${ti.dateInput}`} value={cancelDate} min={selected?.writedate} max={today} onChange={(e) => setCancelDate(e.currentTarget.value)} />
-      </label>
+        { label: '수정발행', kind: 'confirm', onClick: doCancel, loading: busy }]}>
+      <ConfirmSummary rows={[
+        ['원 세금계산서', selected?.invoiceno || ''],
+        ['차감 금액', `−${won(selected?.totalamt)}원`],
+        ['작성일자', <input key="d" type="date" className={`${pc.input} ${ti.dateInput}`} value={cancelDate} min={selected?.writedate} max={today}
+          onChange={(e) => setCancelDate(e.currentTarget.value)} aria-label="수정발행 작성일자" />],
+        ['이용료', `${won(setup?.fee || 0)}원 (부가세 별도)`],
+      ]} />
     </ConfirmActionModal>
   </Box>;
 }

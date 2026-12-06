@@ -14,7 +14,7 @@
                  ① DB에 SENDING 으로 먼저 남기고(번호 · 요청자 관리번호 확정) ② 볼타 호출 ③ 결과 저장.
                  응답을 못 받으면 SENDING 으로 두고, [상태 확인]이 요청자 관리번호로 접수 여부를 조회한다 (같은 요청을 다시 보내지 않는다).
   2) 결과     : 볼타 웹훅(발행 성공 · 실패) 또는 [상태 확인] → ISSUED(국세청 승인번호) / FAILED(사유)
-  3) 취소발행 : 발행완료된 장을 '계약의 해제' 수정세금계산서로 상계한다. 취소가 발행완료되면 원 매출전표를 다시 고칠 수 있다.
+  3) 수정발행 : 발행완료된 장을 '계약의 해제' 수정세금계산서로 상계한다. 취소가 발행완료되면 원 매출전표를 다시 고칠 수 있다.
 
 매출 보호: 살아 있는 세금계산서에 들어간 매출전표는 수정 · 삭제 · 단가 변경 · 매출반품 등록 · 삭제가 막힌다 (guard.py).
 회사 분리: 모든 조회 · 저장은 로그인한 사용자의 companyid 로만 한다. 이용료 집계만 모스코 MASTER 가 전체 회사를 본다.
@@ -22,14 +22,16 @@
 import json
 import logging
 import re
+import secrets
+import threading
+import time
 from datetime import date, datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_DOWN, Decimal
 from zoneinfo import ZoneInfo
 
 from psycopg2.extras import Json
 
 import db as _db
-import security
 from services.taxinvoice import bolta
 from validation_messages import josa
 from services.taxinvoice.guard import ALIVE_CONDITION
@@ -38,13 +40,36 @@ logger = logging.getLogger(__name__)
 
 KST = ZoneInfo("Asia/Seoul")
 MENU = "TAX_INVOICE"
-FEE_PER_INVOICE = 100     # 고객사 이용료 (발행완료 1장당, 원, 부가세 별도)
+FEE_PER_INVOICE = 200     # 고객사 이용료 (발행완료 1장당, 원, 부가세 별도) — 12/06 결정: 200원
 BOLTA_COST = 90           # 볼타 정발행 · 수정발행 단가 (1장당, 원, 부가세 별도) — 참고용으로 행에 남긴다
 MAX_ITEMS = 16            # 볼타 품목 최대 줄 수
+LIST_LIMIT = 2000         # 발행 내역 한 번에 보여 주는 최대 건수 (넘으면 화면이 안내)
 MAX_RECEIPTS = 500        # 한 장에 묶을 수 있는 매출전표 수 (화면 실수 방지)
+# 볼타가 우리 쪽 사정(키 · 포인트 · 요청 과다)으로 받지 않은 건: 고객사 탓이 아니고 볼타 비용도 없다 → 이용료에서 뺀다 (12/06)
+SERVICE_ERROR = "SERVICE_ERROR"
+SERVICE_ERROR_STATUS = (401, 402, 403, 429)
+MANUAL_FAILED = "MANUAL_FAILED"   # 결과가 오지 않아 모스코 운영자가 [실패 처리]한 건 — 12/06 결정: 우리 쪽 문제이므로 이용료 제외
+NOT_BILLED_CODES = ("NOT_RECEIVED", SERVICE_ERROR, MANUAL_FAILED)   # 이용현황(TaxInvoiceUsage.UNBILLED_ERRORS)과 같은 목록
 SENDING_GRACE = timedelta(minutes=2)   # 이 시간이 지나도 볼타에 없으면 '접수 안 됨'으로 본다
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-STATUS_LABELS = {"SENDING": "전송중", "REQUESTED": "접수", "ISSUED": "발행완료", "FAILED": "실패"}
+STATUS_LABELS = {"SENDING": "확인 필요", "REQUESTED": "접수", "ISSUED": "성공", "FAILED": "실패"}   # 12/06: 상태는 성공 · 실패 (결과 전이면 접수 · 확인 필요)
+# 자동 확인 (12/06): 웹훅 없이도 결과를 반영하도록 서버가 10분마다 접수 · 확인 필요 건만 볼타에 묻는다.
+#   발행 1분 뒤부터 하루 동안만 묻고, 하루가 지나도 결과가 없으면 멈추고 '확인 필요'로 보여 준다 (담당자가 직접 확인).
+#   볼타 조회로는 성공만 알 수 있다 — 국세청 실패는 웹훅으로만 오므로 운영에는 웹훅이 꼭 있어야 한다.
+AUTO_CHECK_EVERY = 600                    # 초 — 운영 키는 결과까지 약 10분 (볼타 문서)
+AUTO_CHECK_AFTER = timedelta(minutes=1)
+AUTO_CHECK_FOR = timedelta(days=1)
+AUTO_CHECK_BATCH = 200
+AUTO_ACTOR = "auto-check"
+_auto_started = False
+_auto_lock = threading.Lock()
+
+
+def _status_label(status: str, createdat) -> str:
+    """접수인데 하루가 지나도 결과가 없으면 자동 확인을 멈추므로 '확인 필요'로 보여 준다."""
+    if status == "REQUESTED" and createdat and _now() - createdat > AUTO_CHECK_FOR:
+        return STATUS_LABELS["SENDING"]
+    return STATUS_LABELS.get(status, status)
 
 
 def _now() -> datetime:
@@ -60,18 +85,13 @@ def _require(user: dict) -> None:
         raise PermissionError("세금계산서 발행 권한이 없습니다.")
 
 
-def _is_platform(user: dict) -> bool:
-    """이용료(고객사 청구)는 모스코 · 모스코 사업장만 본다 — 모스코 전용 메뉴와 같은 기준 (security.is_platform_side)."""
-    return security.is_platform_side(user)
-
-
 def _digits(value) -> str:
     return re.sub(r"\D", "", str(value or ""))
 
 
 def _won(value) -> int:
-    """금액(원, 소수 2자리까지 저장)을 정수 원으로 (반올림)."""
-    return int(Decimal(str(value or 0)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    """금액(원, 소수 2자리까지 저장)을 정수 원으로. 12/06 결정: 원 미만은 버린다 (반품의 음수도 0 쪽으로 → -1000.40 은 -1000)."""
+    return int(Decimal(str(value or 0)).quantize(Decimal("1"), rounding=ROUND_DOWN))
 
 
 def _cut(text, limit: int) -> str:
@@ -141,13 +161,6 @@ def get_setup(user: dict) -> dict:
     _require(user)
     with _db.connect() as connection, connection.cursor() as cursor:
         company = _company(cursor, user["companyid"])
-        cursor.execute(
-            """SELECT COUNT(*), COALESCE(SUM(fee), 0) FROM taxinvoice01t
-                WHERE companyid = %s AND status = 'ISSUED' AND env = %s
-                  AND issuedat >= date_trunc('month', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul'""",
-            (user["companyid"], bolta.env()),
-        )
-        month_count, month_fee = cursor.fetchone()
     return {
         "configured": bolta.configured(),
         "env": bolta.env(),
@@ -163,9 +176,7 @@ def get_setup(user: dict) -> dict:
         "issuer": _issuer_state(company),
         "manageremail": company["manageremail"] or user.get("email") or "",   # 회사에 저장한 값 (없으면 로그인한 계정 이메일)
         "manageremail_saved": bool(company["manageremail"]),
-        "fee": FEE_PER_INVOICE,
-        "month": {"count": int(month_count), "fee": int(month_fee)},
-        "usage_visible": _is_platform(user),
+        "fee": FEE_PER_INVOICE,   # 이번 달 이용료는 [이용료] 탭(usage)이 한 기준으로 센다
     }
 
 
@@ -188,35 +199,33 @@ def _find_issuer(bizno: str) -> str | None:
 
 
 def certificate_url(user: dict) -> dict:
-    """발급자가 없으면 등록하고, 공동인증서 등록 화면 주소(5분 유효)를 준다."""
+    """발급자가 없으면 등록하고, 공동인증서 등록 화면 주소(5분 유효)를 준다.
+    12/06: 같은 회사에서 버튼을 동시에 눌러도 발급자는 한 번만 등록한다 (회사별 잠금 안에서 다시 읽고 등록 · 저장)."""
     _require(user)
     companyid = user["companyid"]
-    with _db.connect() as connection, connection.cursor() as cursor:
-        company = _company(cursor, companyid)
-    missing = _supplier_missing(company)
-    if missing:
-        raise ValueError("회사 정보에 " + josa(" · ".join(missing), "이가") + " 없습니다. 사업장관리에서 먼저 입력해 주세요.")
-    issuer_id = company["issuerid"] if company["issuerenv"] == bolta.env() else None
     try:
-        if not issuer_id:
-            bizno = _digits(company["businessno"])
-            try:
-                issuer_id = str(bolta.register_issuer(bizno, _cut(company["companyname"], 70), _cut(company["ceoname"], 30)).get("issuerId") or "")
-            except bolta.BoltaError as error:
-                issuer_id = _find_issuer(bizno) if error.status in (400, 409) or error.unknown_outcome else None
-                if not issuer_id:
-                    raise
-                # 볼타 계정은 모든 고객사가 함께 쓰므로, 같은 사업자번호의 기존 발급자가 이미 다른 회사에
-                # 연결돼 있으면 가져오지 않는다 (다른 회사 명의 · 인증서로 발행되는 것을 막음).
-                with _db.connect() as connection, connection.cursor() as cursor:
-                    cursor.execute(
-                        "SELECT companyid FROM company01t WHERE tax_issuerid = %s AND companyid <> %s LIMIT 1",
-                        (issuer_id, companyid),
-                    )
-                    if cursor.fetchone():
-                        raise ValueError("이 사업자번호의 세금계산서 발급자가 이미 다른 회사에 연결되어 있습니다. "
-                                         "사업자번호를 확인하거나 관리자에게 문의해 주세요.")
-            with _db.connect() as connection, connection.cursor() as cursor:
+        with _db.connect() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"taxinvoice:issuer:{companyid}",))
+            company = _company(cursor, companyid)   # 잠금 뒤에 읽는다 → 먼저 누른 쪽이 저장한 발급자를 그대로 쓴다
+            missing = _supplier_missing(company)
+            if missing:
+                raise ValueError("회사 정보에 " + josa(" · ".join(missing), "이가") + " 없습니다. 사업장관리에서 먼저 입력해 주세요.")
+            issuer_id = company["issuerid"] if company["issuerenv"] == bolta.env() else None
+            if not issuer_id:
+                bizno = _digits(company["businessno"])
+                try:
+                    issuer_id = str(bolta.register_issuer(bizno, _cut(company["companyname"], 70), _cut(company["ceoname"], 30)).get("issuerId") or "")
+                except bolta.BoltaError as error:
+                    issuer_id = _find_issuer(bizno) if error.status in (400, 409) or error.unknown_outcome else None
+                    if not issuer_id:
+                        raise
+                # 볼타 계정은 모든 고객사가 함께 쓰므로, 같은 발급자가 이미 다른 회사에 연결돼 있으면 쓰지 않는다
+                # (다른 회사 명의 · 인증서로 발행되는 것을 막음).
+                cursor.execute("SELECT companyid FROM company01t WHERE tax_issuerid = %s AND companyid <> %s LIMIT 1",
+                               (issuer_id, companyid))
+                if cursor.fetchone():
+                    raise ValueError("이 사업자번호의 세금계산서 발급자가 이미 다른 회사에 연결되어 있습니다. "
+                                     "사업자번호를 확인하거나 관리자에게 문의해 주세요.")
                 cursor.execute(
                     """UPDATE company01t SET tax_issuerid = %s, tax_issuerenv = %s, tax_certexpires = NULL
                         WHERE companyid = %s""",
@@ -227,7 +236,7 @@ def certificate_url(user: dict) -> dict:
         logger.warning("bolta certificate url failed company=%s status=%s code=%s", companyid, error.status, error.code)
         raise ValueError("인증서 등록을 시작하지 못했습니다. 잠시 뒤 다시 눌러 주세요.") from error
     if not url:
-        raise ValueError("볼타에서 인증서 등록 주소를 받지 못했습니다. 잠시 뒤 다시 눌러 주세요.")
+        raise ValueError("인증서 등록 화면을 열지 못했습니다. 잠시 후 다시 시도해 주세요.")
     return {"url": url}
 
 
@@ -264,20 +273,27 @@ SELECT h.receiptno, h.receptdate, h.customcode, COALESCE(c.customername, h.custo
        COALESCE(i.v, 0) + COALESCE(x.v, 0) - COALESCE(r.v, 0) AS vat,
        COALESCE(r.cnt, 0) AS returncnt,
        c.businessno, c.ceoname, c.email, c.customercode IS NOT NULL AS hascustomer,
-       t.invoiceno, t.status, p.requestno AS pendingno
+       t.invoiceno, t.status, t.createdat AS invoicecreatedat, p.requestno AS pendingno
   FROM Outbound01t h
-  LEFT JOIN LATERAL (SELECT COUNT(*) AS cnt, SUM(d.supplyamt) AS s, SUM(d.vat) AS v,
+  -- 금액은 세금계산서와 같은 방식: 줄마다 원 미만 버림(TRUNC) 뒤 합계 (소수점 합계를 한 번에 처리하면 몇 원 달라진다)
+  LEFT JOIN LATERAL (SELECT COUNT(*) AS cnt, SUM(TRUNC(d.supplyamt)) AS s, SUM(TRUNC(d.vat)) AS v,
                             (ARRAY_AGG(d.itemname ORDER BY d.lineno))[1] AS firstname
                        FROM Outbound02t d WHERE d.companyid = h.companyid AND d.receiptno = h.receiptno) i ON TRUE
-  LEFT JOIN LATERAL (SELECT SUM(e.supplyamt) AS s, SUM(e.vat) AS v FROM Outbound03t e
+  LEFT JOIN LATERAL (SELECT SUM(TRUNC(e.supplyamt)) AS s, SUM(TRUNC(e.vat)) AS v FROM Outbound03t e
                       WHERE e.companyid = h.companyid AND e.receiptno = h.receiptno
                         AND UPPER(COALESCE(e.purchaseyn, 'N')) <> 'Y') x ON TRUE
-  LEFT JOIN LATERAL (SELECT COUNT(*) AS cnt, SUM(rd.supplyamt) AS s, SUM(rd.vat) AS v FROM outboundreturn02t rd
+  LEFT JOIN LATERAL (SELECT COUNT(*) AS cnt, SUM(TRUNC(rd.supplyamt)) AS s, SUM(TRUNC(rd.vat)) AS v FROM outboundreturn02t rd
                       WHERE rd.companyid = h.companyid AND rd.orgreceiptno = h.receiptno) r ON TRUE
   LEFT JOIN customer01t c ON c.companyid = h.companyid AND btrim(c.customercode) = btrim(h.customcode)
-  LEFT JOIN LATERAL (SELECT t.invoiceno, t.status FROM taxinvoice01t t
-                      WHERE t.companyid = h.companyid AND t.receiptnos @> ARRAY[h.receiptno]::varchar[] AND {ALIVE_CONDITION}
-                      ORDER BY t.invoiceno LIMIT 1) t ON TRUE
+  -- 전표마다 세금계산서 표를 찾지 않고 한 번에 모아 붙인다 (12/06 부하 시험: 전표 3만 건 43초 → 수정 후 측정값은 테스트 참고).
+  -- 한 장은 작성일자와 같은 달의 전표만 묶으므로, 조회 기간이 걸친 달의 세금계산서만 보면 된다.
+  LEFT JOIN (SELECT DISTINCT ON (r.no) r.no, t.invoiceno, t.status, t.createdat
+               FROM taxinvoice01t t, unnest(t.receiptnos) AS r(no)
+              WHERE t.companyid = %(companyid)s AND t.env = %(taxenv)s
+                AND t.writedate >= date_trunc('month', %(date_from)s::date)
+                AND t.writedate < date_trunc('month', %(date_to)s::date) + interval '1 month'
+                AND {ALIVE_CONDITION}
+              ORDER BY r.no, t.invoiceno) t ON t.no = h.receiptno
   LEFT JOIN LATERAL (SELECT a.requestno FROM approval_request01t a   -- 단가 수정 등 승인 대기 중인 요청
                       WHERE a.companyid = h.companyid AND a.target = 'OUTBOUND' AND a.ref_no = h.receiptno
                         AND a.status IN ('PENDING', 'PROCESSING')
@@ -316,6 +332,7 @@ def _target_row(row: dict) -> dict:
         "missing": _customer_missing(row),
         "invoiceno": row["invoiceno"],
         "invoicestatus": row["status"],
+        "invoicestatuslabel": _status_label(row["status"], row["invoicecreatedat"]) if row["invoiceno"] else "",
         "pending": row["pendingno"],   # 승인 대기 중인 요청 번호 (있으면 발행 불가)
     }
 
@@ -326,7 +343,7 @@ def list_targets(user: dict, date_from: date, date_to: date, q: str = "") -> dic
         raise ValueError("시작일은 종료일보다 늦을 수 없습니다.")
     if (date_to - date_from).days > 92:
         raise ValueError("조회 기간은 3개월 이내로 해 주세요.")
-    params = {"companyid": user["companyid"], "date_from": date_from, "date_to": date_to}
+    params = {"companyid": user["companyid"], "date_from": date_from, "date_to": date_to, "taxenv": bolta.env()}
     sql = TARGETS_SQL + " AND h.receptdate BETWEEN %(date_from)s AND %(date_to)s"
     keyword = str(q or "").strip()
     if keyword:
@@ -342,9 +359,14 @@ def list_targets(user: dict, date_from: date, date_to: date, q: str = "") -> dic
 
 # ── 품목 만들기 (DB 없이 계산 → 테스트하기 쉽게) ───────────────────
 def _spec(line: dict) -> str:
-    dims = [line.get("thickness"), line.get("width"), line.get("length")]
-    parts = [f"{Decimal(str(v)).normalize():f}" for v in dims if v not in (None, "") and Decimal(str(v)) != 0]
-    return _cut(" × ".join(parts), 60)
+    """규격 = '두께 × 폭 × 길이'. 12/06 결정: 길이가 0이면(코일 등) 길이를 빼고 '두께 × 폭'만. 두께 · 폭은 0이어도 그대로 적는다.
+    치수가 하나도 없으면 빈 값. 화면은 이 문자열을 ' × ' 로 나눠 두께 · 폭 · 길이 칸에 보여 준다."""
+    dims = [Decimal(str(v)) if v not in (None, "") else Decimal(0) for v in (line.get("thickness"), line.get("width"), line.get("length"))]
+    if not any(dims):
+        return ""
+    if not dims[2]:
+        dims = dims[:2]
+    return _cut(" × ".join(f"{d.normalize():f}" for d in dims), 60)
 
 
 def build_items(receipts: list[dict], write_date: date, taxtype: str) -> list[dict]:
@@ -474,6 +496,12 @@ def preview(user: dict, payload: dict) -> dict:
     return {"groups": out}
 
 
+def _client_reference(companyid: str, invoiceno: str) -> str:
+    """볼타 요청자 관리번호 — 한 번 쓴 값은 볼타에서 영원히 다시 못 쓴다. 계산서 번호만 쓰면 데이터를 지우거나 옮긴 뒤
+    번호가 다시 시작될 때 '이미 접수된 요청'으로 거절되므로(12/06 실제 발생) 매번 임의 값을 섞는다. 끝은 계산서 번호."""
+    return f"{companyid}-{secrets.token_hex(4)}-{invoiceno}"
+
+
 def _next_invoiceno(cursor, companyid: str) -> str:
     """TX + 오늘(KST) + 5자리. 실패한 장도 지우지 않으므로 번호는 다시 쓰이지 않는다."""
     prefix = f"TX{_today():%Y%m%d}"
@@ -558,9 +586,9 @@ def _prepare(user: dict, company: dict, write_date: date, purpose: str, taxtype:
             raise ValueError("작성일자와 같은 달의 매출전표만 한 장으로 발행할 수 있습니다.")
         cursor.execute(
             f"""SELECT t.invoiceno, r.no FROM taxinvoice01t t, unnest(t.receiptnos) AS r(no)
-                 WHERE t.companyid = %s AND t.receiptnos && %s::varchar[] AND r.no = ANY(%s) AND {ALIVE_CONDITION}
+                 WHERE t.companyid = %s AND t.receiptnos && %s::varchar[] AND r.no = ANY(%s) AND t.env = %s AND {ALIVE_CONDITION}
                  ORDER BY r.no LIMIT 1""",
-            (companyid, receiptnos, receiptnos),
+            (companyid, receiptnos, receiptnos, bolta.env()),
         )
         taken = cursor.fetchone()
         if taken:
@@ -598,7 +626,7 @@ def _prepare(user: dict, company: dict, write_date: date, purpose: str, taxtype:
         if description:
             body["description"] = description
         invoiceno = _next_invoiceno(cursor, companyid)
-        clientref = f"{companyid}-{invoiceno}"
+        clientref = _client_reference(companyid, invoiceno)
         cursor.execute(
             """INSERT INTO taxinvoice01t (companyid, companyname, invoiceno, kind, writedate, purpose, taxtype,
                    customcode, customname, supplied_bizno, supplied_ceo, supplied_email, supplied_email2,
@@ -624,7 +652,13 @@ def _save_send_result(companyid: str, invoiceno: str, issuance_key: str | None, 
                     WHERE companyid = %s AND invoiceno = %s""",
                 (issuance_key, actor, companyid, invoiceno),
             )
-            return {"status": "REQUESTED", "message": "볼타에 접수되었습니다. 국세청 전송 결과는 몇 분 안에 바뀝니다."}
+            return {"status": "REQUESTED", "message": "발행 요청이 접수되었습니다. 국세청 처리 결과는 몇 분 안에 반영됩니다."}
+        if error and error.status in SERVICE_ERROR_STATUS:
+            logger.error("bolta refused by service state company=%s invoice=%s status=%s code=%s", companyid, invoiceno, error.status, error.code)
+            message = ("요청이 많아 발행하지 못했습니다. 잠시 후 다시 발행해 주세요." if error.status == 429
+                       else "세금계산서 서비스에 일시적인 문제가 있어 발행하지 못했습니다. 관리자에게 문의해 주세요.")
+            _mark_failed(cursor, companyid, invoiceno, SERVICE_ERROR, message, actor)
+            return {"status": "FAILED", "message": message}
         if error and not error.unknown_outcome:
             _mark_failed(cursor, companyid, invoiceno, error.code, error.message, actor)
             return {"status": "FAILED", "message": error.message or error.code}
@@ -633,18 +667,22 @@ def _save_send_result(companyid: str, invoiceno: str, issuance_key: str | None, 
                 WHERE companyid = %s AND invoiceno = %s""",
             ((error.code if error else "") or "UNKNOWN", _cut(error.message if error else "", 500), actor, companyid, invoiceno),
         )
-        return {"status": "SENDING", "message": "볼타 응답을 받지 못했습니다. 잠시 뒤 [상태 확인]을 눌러 주세요 (같은 건을 다시 발행하지 마세요)."}
+        return {"status": "SENDING", "message": "처리 결과를 아직 받지 못했습니다. 잠시 후 [상태 확인]을 눌러 주세요. 같은 건을 다시 발행하지 마세요."}
 
 
-def _mark_failed(cursor, companyid: str, invoiceno: str, code: str, message: str, actor: str | None) -> None:
+def _mark_failed(cursor, companyid: str, invoiceno: str, code: str, message: str, actor: str | None, only_unsent: bool = False) -> None:
+    """only_unsent: '접수 안 됨' 판정용 — 그사이 [상태 확인] · 자동 확인이 볼타 키를 저장했으면(접수됨) 실패로 바꾸지 않는다.
+    (안 그러면 접수된 장이 실패로 보여 같은 매출을 또 발행할 수 있다)"""
     cursor.execute(
         """UPDATE taxinvoice01t SET status = 'FAILED', errorcode = %s, errormessage = %s, updatedat = now(), updated_by = %s
-            WHERE companyid = %s AND invoiceno = %s AND status <> 'ISSUED'
+            WHERE companyid = %s AND invoiceno = %s AND status <> 'ISSUED'"""
+        + (" AND status = 'SENDING' AND issuancekey IS NULL" if only_unsent else "")
+        + """
         RETURNING kind, orginvoiceno""",
         (_cut(code, 100) or "FAILED", _cut(message, 500), actor, companyid, invoiceno),
     )
     row = cursor.fetchone()
-    if row and row[0] == "CANCEL":   # 취소발행이 실패하면 원 세금계산서는 그대로 살아 있다 → 다시 취소할 수 있게
+    if row and row[0] == "CANCEL":   # 수정발행이 실패하면 원 세금계산서는 그대로 살아 있다 → 다시 취소할 수 있게
         cursor.execute(
             "UPDATE taxinvoice01t SET cancelno = NULL, updatedat = now() WHERE companyid = %s AND invoiceno = %s AND cancelno = %s",
             (companyid, row[1], invoiceno),
@@ -685,8 +723,8 @@ def issue(user: dict, payload: dict) -> dict:
     taxtype = str(payload.get("taxtype") or "TAXABLE").upper()
     if purpose not in ("RECEIPT", "CLAIM"):
         raise ValueError("영수 · 청구 중에서 골라 주세요.")
-    if taxtype not in ("TAXABLE", "ZERO_RATE"):
-        raise ValueError("과세 · 영세율 중에서 골라 주세요.")
+    if taxtype != "TAXABLE":   # 12/06: 매출이 항상 부가세 10%로 저장되므로 영세율은 받지 않는다
+        raise ValueError("지금은 과세 세금계산서만 발행할 수 있습니다.")
     groups = payload.get("groups") or []
     if not groups:
         raise ValueError("발행할 매출전표를 골라 주세요.")
@@ -716,10 +754,12 @@ def issue(user: dict, payload: dict) -> dict:
     return {"results": results}
 
 
-# ── 발행 내역 · 상태 확인 · 취소발행 ───────────────────────────────
+# ── 발행 내역 · 상태 확인 · 수정발행 ───────────────────────────────
 LIST_COLUMNS = """invoiceno, kind, orginvoiceno, cancelno, writedate, purpose, taxtype, customcode, customname, supplied_bizno,
                   supplied_email, supplied_email2, supplyamt, vat, totalamt, receiptnos, items, description, status, env,
-                  issuancekey, ntsno, invoiceurl, errorcode, errormessage, issuedat, fee, createdat, created_by"""
+                  issuancekey, ntsno, invoiceurl, errorcode, errormessage, issuedat, fee, createdat, created_by,
+                  (SELECT c.status FROM taxinvoice01t c
+                    WHERE c.companyid = taxinvoice01t.companyid AND c.invoiceno = taxinvoice01t.cancelno) AS cancelstatus"""
 
 
 def _invoice_row(row: dict) -> dict:
@@ -727,10 +767,15 @@ def _invoice_row(row: dict) -> dict:
     for key in ("writedate", "issuedat", "createdat"):
         if out.get(key):
             out[key] = out[key].isoformat()
-    out["statuslabel"] = STATUS_LABELS.get(row["status"], row["status"])
+    out["statuslabel"] = _status_label(row["status"], row["createdat"])
+    # 상태는 그 장의 발행 결과(성공 · 실패)만. 취소 여부는 구분 칸(수정발행 장)과 상세의 '수정발행' 줄로 본다.
+    out["canceled"] = row["kind"] == "ISSUE" and bool(row.get("cancelno")) and row.get("cancelstatus") == "ISSUED"
     out["receiptnos"] = list(row["receiptnos"] or [])
+    if out.get("errormessage") or row["status"] == "FAILED":   # 예전에 저장된 시스템 문구도 읽기 쉬운 문장으로
+        out["errormessage"] = bolta.clean_message(out.get("errormessage"))
     out["cancelable"] = row["kind"] == "ISSUE" and row["status"] == "ISSUED" and not row["cancelno"]
     out["checkable"] = row["status"] in ("SENDING", "REQUESTED")
+    out["failable"] = _failable(row)   # 하루 넘게 결과가 없는 건 → [실패 처리]
     return out
 
 
@@ -745,12 +790,13 @@ def list_invoices(user: dict, date_from: date, date_to: date, q: str = "") -> di
         sql += """ AND (invoiceno ILIKE %(q)s OR customname ILIKE %(q)s OR customcode ILIKE %(q)s OR ntsno ILIKE %(q)s
                         OR array_to_string(receiptnos, ' ') ILIKE %(q)s)"""
         params["q"] = f"%{keyword}%"
-    sql += " ORDER BY writedate DESC, invoiceno DESC LIMIT 2000"
+    sql += f" ORDER BY writedate DESC, invoiceno DESC LIMIT {LIST_LIMIT + 1}"   # 한 건 더 읽어 잘렸는지 안다
     with _db.connect() as connection, connection.cursor() as cursor:
         cursor.execute(sql, params)
         names = [d[0] for d in cursor.description]
-        rows = [_invoice_row(dict(zip(names, r))) for r in cursor.fetchall()]
-    return {"items": rows}
+        fetched = cursor.fetchall()
+    rows = [_invoice_row(dict(zip(names, r))) for r in fetched[:LIST_LIMIT]]
+    return {"items": rows, "truncated": len(fetched) > LIST_LIMIT, "limit": LIST_LIMIT}
 
 
 def _get(cursor, companyid: str, invoiceno: str, lock: bool = False) -> dict:
@@ -762,35 +808,39 @@ def _get(cursor, companyid: str, invoiceno: str, lock: bool = False) -> dict:
     return dict(zip([d[0] for d in cursor.description], row))
 
 
-def _apply_issued(companyid: str, invoiceno: str, detail: dict, url: str | None = None) -> None:
+def _apply_issued(companyid: str, invoiceno: str, detail: dict, url: str | None = None, actor: str | None = None) -> None:
     with _db.connect() as connection, connection.cursor() as cursor:
         cursor.execute(
             """UPDATE taxinvoice01t SET status = 'ISSUED', ntsno = COALESCE(%s, ntsno), invoiceurl = COALESCE(%s, invoiceurl),
-                      issuedat = COALESCE(issuedat, %s, now()), errorcode = NULL, errormessage = NULL, updatedat = now()
+                      issuedat = COALESCE(issuedat, %s, now()), errorcode = NULL, errormessage = NULL, updatedat = now(),
+                      updated_by = COALESCE(%s, updated_by)
                 WHERE companyid = %s AND invoiceno = %s""",
-            (detail.get("ntsTransactionId") or None, url or None, _parse_dt(detail.get("issuedAt")), companyid, invoiceno),
+            (detail.get("ntsTransactionId") or None, url or None, _parse_dt(detail.get("issuedAt")), actor, companyid, invoiceno),
         )
 
 
-def refresh(user: dict, invoiceno: str) -> dict:
-    """웹훅을 못 받았을 때: SENDING → 요청자 관리번호로 접수 확인, REQUESTED → 발행완료(국세청 승인번호) 확인."""
-    _require(user)
-    companyid = user["companyid"]
+def _check(companyid: str, invoiceno: str, actor: str | None) -> None:
+    """볼타에 결과를 묻는다: SENDING → 요청자 관리번호로 접수 확인, REQUESTED → 발행완료(국세청 승인번호) 확인.
+    [상태 확인] 버튼과 서버 자동 확인이 같이 쓴다. 볼타 400(아직 없음 · 발행 전)은 조용히 넘기고, 그 밖의 오류는 그대로 올린다."""
     with _db.connect() as connection, connection.cursor() as cursor:
         row = _get(cursor, companyid, invoiceno)
+        # 요청자 관리번호는 발행할 때 저장한 값을 그대로 쓴다 (임의 값이 섞여 있어 다시 만들 수 없다)
+        cursor.execute("SELECT clientref FROM taxinvoice01t WHERE companyid = %s AND invoiceno = %s", (companyid, invoiceno))
+        clientref = cursor.fetchone()[0]
     if row["env"] != bolta.env():
-        raise ValueError("테스트로 발행한 세금계산서라 여기서 처리할 수 없습니다. 관리자에게 문의해 주세요.")
+        raise ValueError("이 세금계산서는 지금 처리할 수 없습니다. 관리자에게 문의해 주세요.")
     try:
         if row["status"] == "SENDING":
             try:
-                found = bolta.status_by_reference(f"{companyid}-{invoiceno}")
+                found = bolta.status_by_reference(clientref)
             except bolta.BoltaError as error:
                 if error.status == 400 and _now() - row["createdat"] > SENDING_GRACE:
                     with _db.connect() as connection, connection.cursor() as cursor:
-                        _mark_failed(cursor, companyid, invoiceno, "NOT_RECEIVED", "볼타에 접수되지 않았습니다. 다시 발행해 주세요.", user.get("email"))
+                        _mark_failed(cursor, companyid, invoiceno, "NOT_RECEIVED", "발행 요청이 접수되지 않았습니다. 다시 발행해 주세요.", actor,
+                                     only_unsent=True)
                 raise
             if found.get("issuanceKey"):
-                _save_send_result(companyid, invoiceno, str(found["issuanceKey"]), None, user.get("email"))
+                _save_send_result(companyid, invoiceno, str(found["issuanceKey"]), None, actor)
                 row["issuancekey"] = str(found["issuanceKey"])
                 row["status"] = "REQUESTED"
         if row["status"] == "REQUESTED" and row["issuancekey"]:
@@ -801,35 +851,129 @@ def refresh(user: dict, invoiceno: str) -> dict:
                     raise
                 detail = None   # 아직 발행 전 (국세청 전송 중)
             if detail and detail.get("ntsTransactionId"):
-                _apply_issued(companyid, invoiceno, detail)
+                _apply_issued(companyid, invoiceno, detail, actor=actor)
     except bolta.BoltaError as error:
         if error.status != 400:
-            logger.warning("bolta status check failed company=%s invoice=%s status=%s code=%s", companyid, invoiceno, error.status, error.code)
-            raise ValueError("세금계산서 상태를 확인하지 못했습니다. 잠시 뒤 [상태 확인]을 다시 눌러 주세요.") from error
+            raise
+
+
+def refresh(user: dict, invoiceno: str) -> dict:
+    """[상태 확인] 버튼: 웹훅 · 자동 확인을 기다리지 않고 지금 바로 묻는다."""
+    _require(user)
+    companyid = user["companyid"]
+    try:
+        _check(companyid, invoiceno, user.get("email"))
+    except bolta.BoltaError as error:
+        logger.warning("bolta status check failed company=%s invoice=%s status=%s code=%s", companyid, invoiceno, error.status, error.code)
+        raise ValueError("세금계산서 상태를 확인하지 못했습니다. 잠시 뒤 [상태 확인]을 다시 눌러 주세요.") from error
     with _db.connect() as connection, connection.cursor() as cursor:
         return _invoice_row(_get(cursor, companyid, invoiceno))
+
+
+def auto_check_once() -> int:
+    """접수 · 확인 필요 건만 (발행 1분 뒤 ~ 하루) 볼타에 묻는다. 성공 · 실패로 끝난 건은 대상이 아니다. 물어본 건수를 돌려준다."""
+    if not bolta.configured():
+        return 0
+    with _db.connect() as connection, connection.cursor() as cursor:
+        # 서버 워커가 여러 개면 같은 때에 모두 돈다 → 이번 차례는 한 워커만 (잠금은 트랜잭션이 끝나면 풀린다)
+        cursor.execute("SELECT pg_try_advisory_xact_lock(hashtextextended('taxinvoice:auto-check', 0))")
+        if not cursor.fetchone()[0]:
+            return 0
+        cursor.execute(
+            """SELECT companyid, invoiceno FROM taxinvoice01t
+                WHERE status IN ('SENDING', 'REQUESTED') AND env = %s
+                  AND createdat <= now() - %s AND createdat > now() - %s
+                ORDER BY createdat LIMIT %s""",
+            (bolta.env(), AUTO_CHECK_AFTER, AUTO_CHECK_FOR, AUTO_CHECK_BATCH),
+        )
+        rows = cursor.fetchall()
+    for companyid, invoiceno in rows:
+        try:
+            _check(companyid, invoiceno, AUTO_ACTOR)
+        except Exception:  # noqa: BLE001 — 한 건이 실패해도 나머지는 계속, 다음 차례에 다시 묻는다
+            logger.info("tax invoice auto check failed company=%s invoice=%s", companyid, invoiceno, exc_info=True)
+    return len(rows)
+
+
+# ── 결과 미확인 건 실패 처리 (12/06 A안 · 1번: 고객사 담당자가 자기 회사 건을 직접) ─────────
+# 볼타 조회로는 국세청 '실패'를 알 수 없고 실패 웹훅은 보류 중이라, 결과가 끝내 안 오는 건은 매출이 계속 잠긴다.
+# 하루가 지나도 결과가 없는 건('확인 필요')에만 [실패 처리]를 연다. 운영 키는 보통 10분 안에 결과가 나오므로
+# 하루를 기다리면 실제로 발행된 건을 실패로 바꿀 위험이 매우 낮고, 누르기 직전에 볼타에 한 번 더 묻는다.
+FAILABLE_AFTER = AUTO_CHECK_FOR           # 하루 — 자동 확인이 멈추고 '확인 필요'로 보이는 때와 같다
+
+
+def _failable(row: dict) -> bool:
+    return row["status"] in ("SENDING", "REQUESTED") and bool(row.get("createdat")) and _now() - row["createdat"] > FAILABLE_AFTER
+
+
+def force_fail(user: dict, invoiceno: str) -> dict:
+    """볼타에 한 번 더 물어본 뒤에도 결과가 없을 때만 실패로 바꾼다 → 매출 잠금이 풀리고 다시 발행할 수 있다. 이용료는 붙지 않는다."""
+    _require(user)
+    companyid = user["companyid"]
+    with _db.connect() as connection, connection.cursor() as cursor:
+        row = _get(cursor, companyid, invoiceno)
+    if row["status"] == "FAILED":
+        return _invoice_row(row)
+    if not _failable(row):
+        raise ValueError("발행 요청 후 하루가 지나도 결과가 없는 세금계산서만 실패 처리할 수 있습니다.")
+    try:
+        _check(companyid, invoiceno, user.get("email"))    # 그사이 발행됐으면 성공으로 바뀐다
+    except bolta.BoltaError as error:
+        logger.warning("force fail pre-check failed company=%s invoice=%s status=%s", companyid, invoiceno, error.status)
+        raise ValueError("발행 결과를 다시 확인하지 못해 실패 처리하지 않았습니다. 잠시 후 다시 시도해 주세요.") from error
+    with _db.connect() as connection, connection.cursor() as cursor:
+        row = _get(cursor, companyid, invoiceno, lock=True)
+        if row["status"] == "ISSUED":
+            raise ValueError("국세청 발행이 완료된 것으로 확인되어 실패 처리하지 않았습니다.")
+        if row["status"] == "FAILED":
+            return _invoice_row(row)
+        code = MANUAL_FAILED if row["issuancekey"] else "NOT_RECEIVED"   # 둘 다 이용료에서 빠진다 (NOT_BILLED_CODES)
+        _mark_failed(cursor, companyid, invoiceno, code, "결과가 오지 않아 실패로 처리했습니다.", user.get("email"))
+        logger.warning("tax invoice force-failed company=%s invoice=%s code=%s by=%s", companyid, invoiceno, code, user.get("email"))
+        return _invoice_row(_get(cursor, companyid, invoiceno))
+
+
+def _auto_check_loop() -> None:
+    while True:
+        time.sleep(AUTO_CHECK_EVERY)
+        try:
+            count = auto_check_once()
+            if count:
+                logger.info("tax invoice auto check: %s invoices", count)
+        except Exception:  # noqa: BLE001 — DB 연결 등이 잠깐 안 돼도 다음 차례에 다시
+            logger.exception("tax invoice auto check failed")
+
+
+def start_auto_check() -> None:
+    """서버 시작 때 한 번 부른다 (main.py). 여러 번 불러도 한 번만 돈다."""
+    global _auto_started
+    with _auto_lock:
+        if _auto_started:
+            return
+        _auto_started = True
+    threading.Thread(target=_auto_check_loop, name="tax-invoice-auto-check", daemon=True).start()
 
 
 def cancel(user: dict, invoiceno: str, write_date_value) -> dict:
     """발행완료된 정발행을 '계약의 해제' 수정세금계산서(음수 전액)로 취소한다."""
     _require(user)
     companyid = user["companyid"]
-    write_date = _parse_date(write_date_value, "계약 해제일(작성일자)")
+    write_date = _parse_date(write_date_value, "수정발행 작성일자")
     if write_date > _today():
-        raise ValueError("계약 해제일은 오늘 이후로 할 수 없습니다.")
+        raise ValueError("수정발행 작성일자는 오늘 이후로 할 수 없습니다.")
     with _db.connect() as connection, connection.cursor() as cursor:
         _ready_company(user, cursor)
         original = _get(cursor, companyid, invoiceno, lock=True)
         if original["kind"] != "ISSUE" or original["status"] != "ISSUED":
-            raise ValueError("발행완료된 정발행 세금계산서만 취소할 수 있습니다.")
+            raise ValueError("발행이 완료된 정발행 세금계산서만 수정발행할 수 있습니다.")
         if original["cancelno"]:
-            raise ValueError(f"이미 취소발행({original['cancelno']})이 있습니다.")
+            raise ValueError(f"이미 수정발행({original['cancelno']})이 있습니다.")
         if original["env"] != bolta.env():
-            raise ValueError("테스트로 발행한 세금계산서라 여기서 처리할 수 없습니다. 관리자에게 문의해 주세요.")
+            raise ValueError("이 세금계산서는 지금 처리할 수 없습니다. 관리자에게 문의해 주세요.")
         if write_date.isoformat() < original["writedate"].isoformat():
-            raise ValueError("계약 해제일은 원 작성일자보다 빠를 수 없습니다.")
+            raise ValueError("수정발행 작성일자는 원 세금계산서 작성일자보다 빠를 수 없습니다.")
         cancelno = _next_invoiceno(cursor, companyid)
-        clientref = f"{companyid}-{cancelno}"
+        clientref = _client_reference(companyid, cancelno)
         cursor.execute(
             """INSERT INTO taxinvoice01t (companyid, companyname, invoiceno, kind, orginvoiceno, writedate, purpose, taxtype,
                    customcode, customname, supplied_bizno, supplied_ceo, supplied_email, supplied_email2,
@@ -850,7 +994,7 @@ def cancel(user: dict, invoiceno: str, write_date_value) -> dict:
         failure = error
     saved = _save_send_result(companyid, cancelno, key, failure, user.get("email"))
     if saved["status"] == "FAILED":
-        raise ValueError(f"취소발행 실패: {saved['message']}")
+        raise ValueError(f"수정발행 실패: {saved['message']}")
     return {"invoiceno": cancelno, **saved}
 
 
@@ -879,7 +1023,7 @@ def handle_webhook(headers: dict, body: bytes) -> tuple[int, dict]:
             return 200, {"ok": True, "duplicate": True}     # 같은 웹훅이 다시 오거나 순서가 바뀌어도 발행완료는 그대로
         if event_type == "TAX_INVOICE_ISSUANCE_FAILURE":
             cause = data.get("cause") or {}
-            _mark_failed(cursor, companyid, invoiceno, str(cause.get("code") or ""), str(cause.get("message") or "발행 실패"), "bolta-webhook")
+            _mark_failed(cursor, companyid, invoiceno, str(cause.get("code") or ""), bolta.clean_message(cause.get("message")) or "국세청 발행에 실패했습니다.", "bolta-webhook")
             return 200, {"ok": True}
         cursor.execute(
             """UPDATE taxinvoice01t SET status = 'ISSUED', invoiceurl = %s, issuedat = now(), errorcode = NULL, errormessage = NULL,
@@ -897,7 +1041,12 @@ def handle_webhook(headers: dict, body: bytes) -> tuple[int, dict]:
 
 # ── 이용료 ─────────────────────────────────────────────────────────
 def usage(user: dict, ym: str) -> dict:
-    """월별 발행완료 장수 · 이용료 — 고객사 청구용이라 모스코 · 모스코 사업장만 보고, 전체 고객사를 보여 준다."""
+    """그달 우리 회사의 이용료. 어느 회사든 자기 회사 것만 본다.
+    12/06 결정(발행 내역 기준): 테스트 · 운영 발행을 구분하지 않고 모두 세고, 달은 작성일자(writedate)로 나눈다 (발행 내역 탭과 같은 달).
+    12/06 결정: 볼타 API 를 부른 건은 결과와 상관없이 비용이 드므로 모두 센다 — 정발행 완료 · 수정발행 완료 · 발행 실패.
+    단 볼타에 접수조차 안 된 건(NOT_RECEIVED), 볼타가 우리 쪽 사정으로 받지 않은 건(SERVICE_ERROR: 키 · 포인트 · 요청 과다),
+    아직 결과를 모르는 건(확인 필요 · 접수)은 세지 않는다.
+    이용현황(TaxInvoiceUsage)도 같은 기준."""
     _require(user)
     try:
         year, month = (int(x) for x in str(ym or "").split("-"))
@@ -905,21 +1054,18 @@ def usage(user: dict, ym: str) -> dict:
     except ValueError as error:
         raise ValueError("조회월을 확인해 주세요 (예: 2026-11).") from error
     nxt = date(year + (month == 12), 1 if month == 12 else month + 1, 1)
-    params = {"first": first, "next": nxt}
-    if not _is_platform(user):
-        raise PermissionError("이용료는 모스코에서만 볼 수 있습니다.")
     with _db.connect() as connection, connection.cursor() as cursor:
         cursor.execute(
-            """SELECT t.companyid, MAX(t.companyname), COUNT(*) FILTER (WHERE t.kind = 'ISSUE'), COUNT(*) FILTER (WHERE t.kind = 'CANCEL'),
-                       COUNT(*), SUM(t.fee), SUM(t.cost)
-                  FROM taxinvoice01t t
-                 WHERE t.status = 'ISSUED' AND t.env = 'live'
-                   AND t.issuedat >= (%(first)s::timestamp AT TIME ZONE 'Asia/Seoul')
-                   AND t.issuedat <  (%(next)s::timestamp AT TIME ZONE 'Asia/Seoul')
-                 GROUP BY t.companyid ORDER BY t.companyid""",
-            params,
+            """SELECT COUNT(*) FILTER (WHERE status = 'ISSUED' AND kind = 'ISSUE'),
+                      COUNT(*) FILTER (WHERE status = 'ISSUED' AND kind = 'CANCEL'),
+                      COUNT(*) FILTER (WHERE status = 'FAILED'),
+                      COUNT(*), COALESCE(SUM(fee), 0)
+                 FROM taxinvoice01t
+                WHERE companyid = %s
+                  AND (status = 'ISSUED' OR (status = 'FAILED' AND COALESCE(errorcode, '') <> ALL(%s::text[])))
+                  AND writedate >= %s AND writedate < %s""",
+            (user["companyid"], list(NOT_BILLED_CODES), first, nxt),
         )
-        rows = [{"companyid": r[0], "companyname": r[1], "issued": int(r[2]), "canceled": int(r[3]), "count": int(r[4]),
-                 "fee": int(r[5] or 0), "cost": int(r[6] or 0)} for r in cursor.fetchall()]
-    return {"ym": f"{year:04d}-{month:02d}", "items": rows,
-            "total": {k: sum(r[k] for r in rows) for k in ("issued", "canceled", "count", "fee", "cost")}}
+        issued, canceled, failed, count, fee = cursor.fetchone()
+    return {"ym": f"{year:04d}-{month:02d}", "issued": int(issued), "canceled": int(canceled), "failed": int(failed),
+            "count": int(count), "fee": int(fee)}

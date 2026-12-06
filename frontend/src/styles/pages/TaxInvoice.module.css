@@ -3,7 +3,6 @@
 
 /* 월 머리: 연동 환경 표시 */
 .envTag { padding: 3px 8px; border-radius: 4px; background: var(--dk-bg-f0f0f0, #f0f0f0); color: var(--dk-tx-666666, #666); font-size: 12px; font-weight: 600; white-space: nowrap; }
-.envLive { background: #e0434b; color: #fff; }
 .kpiSmall { color: var(--dk-tx-888888, #888); font-size: 12px; font-weight: 500; }
 .kpiWarn dd { color: var(--dk-tx-e0434b, #e0434b) !important; }
 
@@ -46,21 +45,41 @@
 .empty b { color: var(--dk-tx-333333, #333); font-size: 15px; }
 
 /* 품목 (상세 안의 작은 표) */
+/* 좌우 스크롤 (매입등록 표와 같은 얇은 스크롤바) — 끝에 닿아도 패널 전체가 같이 밀리지 않게 */
+.itemScroll { width: 100%; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch; scrollbar-width: thin; scrollbar-color: #aab6c4 var(--dk-ln-f1f4f7, #f1f4f7); padding-bottom: 2px; }
+.itemScroll::-webkit-scrollbar { height: 8px; }
+/* 품목 표 세로줄 (칸 사이) */
+.lined { border: 1px solid var(--dk-ln-dcdfe4, #dcdfe4); }
+.lined th, .lined td { border-right: 1px solid var(--dk-ln-e6e8ec, #e6e8ec); }
+.lined th:last-child, .lined td:last-child { border-right: 0; }
+.lined th { position: relative; }
+.itemScroll::-webkit-scrollbar-thumb { border-radius: 4px; background: #aab6c4; }
+.itemScroll::-webkit-scrollbar-track { background: var(--dk-ln-f1f4f7, #f1f4f7); }
 .miniGrid { width: 100%; border-collapse: collapse; font-size: 12.5px; table-layout: fixed; }
 .miniGrid th { height: 30px; padding: 0 6px; border-bottom: 1px solid var(--dk-ln-dcdfe4, #dcdfe4); background: var(--dk-bg-f7f8fa, #f7f8fa); color: var(--dk-tx-333333, #333); font-weight: 600; text-align: center; }
-.miniGrid td { height: 30px; padding: 0 6px; overflow: hidden; border-bottom: 1px solid var(--dk-ln-f2f3f5, #f2f3f5); color: var(--dk-tx-333333, #333); text-overflow: ellipsis; white-space: nowrap; }
+.miniGrid td { height: 30px; padding: 0 6px; overflow: hidden; font-variant-numeric: tabular-nums; border-bottom: 1px solid var(--dk-ln-f2f3f5, #f2f3f5); color: var(--dk-tx-333333, #333); text-overflow: ellipsis; white-space: nowrap; }
 
 /* 결과 창 */
 .resultList { margin: 0; padding: 0; list-style: none; font-size: 13px; text-align: left; }
-.resultList li { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--dk-ln-eef0f3, #eef0f3); }
-.resultList li span:last-child { min-width: 0; overflow: hidden; color: var(--dk-tx-666666, #666); text-overflow: ellipsis; white-space: nowrap; }
-.modalField { display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 4px; font-size: 13px; font-weight: 600; }
+.resultList { max-height: 320px; overflow-y: auto; }
+.resultList li { padding: 10px 0; border-bottom: 1px solid var(--dk-ln-eef0f3, #eef0f3); }
+.resultList li:last-child { border-bottom: 0; }
+.resultHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.resultHead b { min-width: 0; color: var(--dk-tx-222222, #222); font-size: 14px; word-break: keep-all; }
+.resultTag { flex: none; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.resultOk { background: var(--dk-bg-eef1f5, #eef1f5); color: var(--dk-tx-3b4a62, #3b4a62); }
+.resultWait { background: var(--dk-bg-f0f0f0, #f0f0f0); color: var(--dk-tx-666666, #666); }
+.resultFail { background: var(--dk-bg-fdf3f4, #fdf3f4); color: var(--dk-tx-e0434b, #e0434b); }
+.resultMsg span { display: block; }
+.resultMsg { margin: 6px 0 0; color: var(--dk-tx-555555, #555); font-size: 13px; line-height: 1.55; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
 
 /* 목록 | 상세: 두 칸 모두 안에서 스크롤하므로 화면 높이에 맞춰 늘린다 (급여등록은 상세 입력칸 높이로 늘어남) */
 .layout.layout { min-height: max(440px, calc(100vh - 330px)); grid-template-columns: minmax(0, 1fr) clamp(500px, 36vw, 560px); }   /* 목록을 넓게 */
 @media (max-width: 1200px) { .layout.layout { grid-template-columns: minmax(0, 1fr); } }
 .tabs button { white-space: nowrap; }
 .search { flex: 0 1 200px; min-width: 120px; width: auto !important; }
+.statePick { flex: 0 0 104px; width: 104px !important; margin-right: 6px; cursor: pointer; }
 
 /* 발행할 매출 표 머리 체크 · 품목 미리보기 */
 .headBox { width: 15px; height: 15px; margin: 0; vertical-align: middle; accent-color: #e0434b; cursor: pointer; }

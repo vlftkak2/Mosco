@@ -2,6 +2,7 @@
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -103,6 +104,12 @@ def cancel(invoiceno: str, data: CancelInput, user: dict = Depends(security_modu
     return _call(tax_module.cancel, user, invoiceno, data.writedate)
 
 
+@router.post("/invoices/{invoiceno}/fail")
+def force_fail(invoiceno: str, user: dict = Depends(security_module.get_current_user)):
+    """하루가 지나도 결과가 없는 건 실패 처리 (12/06 A안)."""
+    return _call(tax_module.force_fail, user, invoiceno)
+
+
 @router.get("/usage")
 def usage(ym: str = Query(..., pattern=r"^\d{4}-\d{2}$"), user: dict = Depends(security_module.get_current_user)):
     return _call(tax_module.usage, user, ym)
@@ -112,5 +119,6 @@ def usage(ym: str = Query(..., pattern=r"^\d{4}-\d{2}$"), user: dict = Depends(s
 @router.post("/webhook/bolta", include_in_schema=False)
 async def bolta_webhook(request: Request):
     body = await request.body()
-    status, content = tax_module.handle_webhook(dict(request.headers), body)
+    # DB 작업 · 볼타 조회(최대 15초)가 있으므로 별도 스레드에서 — 이벤트 루프를 막으면 그 워커의 모든 요청이 멈춘다
+    status, content = await run_in_threadpool(tax_module.handle_webhook, dict(request.headers), body)
     return JSONResponse(status_code=status, content=content)

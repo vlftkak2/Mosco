@@ -451,7 +451,7 @@ def save_return(companyid: str, companyname: str, payload: dict, actor: str | No
             if not header:
                 raise ValueError(f"원 매출전표를 찾을 수 없습니다: {orgreceiptno}")
             org_date, customcode, customname, _destination = header
-            # 세금계산서가 나간 매출의 반품은 금액이 달라진다 → 먼저 취소발행 (수정세금계산서)
+            # 세금계산서가 나간 매출의 반품은 금액이 달라진다 → 먼저 수정발행 (수정세금계산서)
             tax_invoice_guard.ensure_not_invoiced(cursor, companyid, orgreceiptno, "반품 등록")
             if receptdate < org_date:
                 raise ValueError(f"반품일은 원 매출일({org_date:%Y-%m-%d})보다 앞설 수 없습니다.")
