@@ -25,6 +25,14 @@ NNNN_description.sql      예) 0001_add_customer_memo.sql, 0002_idx_outbound_dat
 - 모든 실행은 `lock_timeout = 5s` 로 실행됩니다. 사용 중인 테이블의 잠금을 5초 안에 얻지 못하면
   ERP 전체를 막지 않고 실패하므로, 한가한 시간에 다시 실행합니다.
 
+## 기존 자료를 지우거나 바꾸는 파일
+
+- 운영에서는 `DELETE` · `UPDATE` · `DROP` · `TRUNCATE` · `ON CONFLICT DO UPDATE` 등이 든 파일이 있으면 아무것도 적용하지 않고 멈춥니다 (종료코드 4).
+  문장을 확인하고 파일 번호로 승인합니다: `--allow-data-change 0049` (`deploy.sh` 도 같은 옵션, `deploy.ps1` 은 `-AllowDataChange 0049`).
+- 함수 호출 · 연쇄 삭제 · 칸 형식 변환처럼 글자로 안 보이는 변경은 확정 직전에 잡아 그 파일을 취소합니다.
+- 파일 안에 `COMMIT` · `ROLLBACK` 을 쓰지 않습니다 (취소할 수 없게 되므로 실행기가 거부).
+- 개발 PC(localhost)에서는 알려 주기만 하고 그대로 적용합니다.
+
 ## 실행 방법
 
 ```powershell

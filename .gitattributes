@@ -1,0 +1,2 @@
+# 리눅스 서버에서 실행하는 파일은 항상 LF (Windows 에서 받아도 CRLF 로 바뀌면 bash 가 실행하지 못한다)
+*.sh text eol=lf

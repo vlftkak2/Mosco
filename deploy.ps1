@@ -5,6 +5,7 @@
 .EXAMPLE
   .\deploy.ps1                      # 최신 소스 받기 -> 이미지 빌드(태그 = git 짧은 SHA) -> 마이그레이션 확인 -> 컨테이너 교체
   .\deploy.ps1 -Migrate             # 대기 중인 DB 마이그레이션이 있으면 pg_dump 백업 후 적용하고 배포
+  .\deploy.ps1 -Migrate -AllowDataChange 0049,0050   # 기존 자료를 지우거나 바꾸는 파일을 사람이 확인하고 번호로 승인
   .\deploy.ps1 -Rollback 1a2b3c4    # 빌드 없이 이전 태그 이미지로 컨테이너만 되돌림
   .\deploy.ps1 -ListTags            # 롤백 가능한 태그(배포 기록) 보기
 
@@ -14,6 +15,7 @@
 param(
     [string]$Rollback = '',
     [switch]$Migrate,
+    [string[]]$AllowDataChange = @(),
     [switch]$SkipBackup,
     [switch]$SkipPull,
     [switch]$ListTags,
@@ -184,9 +186,15 @@ if ($LASTEXITCODE -ne 0) { throw 'Docker 이미지를 빌드하지 못했습니�
 
 # 새 백엔드 이미지로 대기 중인 DB 마이그레이션 확인 (컨테이너 교체 전)
 Write-Host 'DB 마이그레이션 확인...'
-docker compose run --rm --no-deps -T backend python scripts/migrate.py --check
+# PowerShell 은 0049,0050 을 숫자로 읽어 앞의 0 을 없애므로 4자리로 되돌린다
+$approved = @($AllowDataChange | ForEach-Object { $_ -split '[,\s]+' } | Where-Object { $_ } | ForEach-Object { $_.PadLeft(4, '0') }) -join ','
+$approveArgs = @()
+if ($approved) { $approveArgs = @('--allow-data-change', $approved) }
+docker compose run --rm --no-deps -T backend python scripts/migrate.py --check @approveArgs
 $checkCode = $LASTEXITCODE
-if ($checkCode -eq 3) {
+if ($checkCode -eq 4) {
+    throw '기존 자료를 지우거나 바꾸는 파일이 있어 멈췄습니다. 위 문장을 확인한 뒤 .\deploy.ps1 -Migrate -AllowDataChange <번호> 로 다시 실행하세요. (DB와 현재 컨테이너는 바뀌지 않았습니다.)'
+} elseif ($checkCode -eq 3) {
     if (-not $Migrate) {
         throw '대기 중인 DB 마이그레이션이 있습니다. 내용을 확인한 뒤 .\deploy.ps1 -Migrate 로 다시 실행하세요. (현재 컨테이너는 바뀌지 않았습니다.)'
     }
@@ -196,10 +204,10 @@ if ($checkCode -eq 3) {
         if ($LASTEXITCODE -ne 0) { throw 'DB 백업에 실패해 마이그레이션을 중단했습니다. (백업 없이 진행하려면 -SkipBackup)' }
     }
     Write-Host 'DB 마이그레이션 적용...'
-    docker compose run --rm --no-deps -T backend python scripts/migrate.py
+    docker compose run --rm --no-deps -T backend python scripts/migrate.py @approveArgs
     if ($LASTEXITCODE -ne 0) { throw 'DB 마이그레이션에 실패했습니다. 컨테이너는 이전 버전 그대로입니다. 위 오류를 확인하세요.' }
 } elseif ($checkCode -ne 0) {
-    throw 'DB 마이그레이션 상태를 확인하지 못했습니다 (DB 접속 정보를 확인하세요).'
+    throw 'DB 마이그레이션 확인에 실패했습니다. 위 오류를 확인하세요. (DB와 현재 컨테이너는 바뀌지 않았습니다.)'
 }
 
 Write-Host '컨테이너 교체...'
