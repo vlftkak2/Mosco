@@ -1,4 +1,4 @@
-// 업무 흐름도 (업무 흐름 화면 /ProcessMap — 왼쪽 메뉴 소제목 · 화면 경로 줄의 '업무 흐름' 링크로 연다).
+// 업무 흐름도 (업무 흐름 화면 /ProcessMap — 헤더의 업무흐름도 버튼으로 연다).
 // 메뉴 이름은 메뉴 정의(MainLayout 의 MENU_INDEX)에서 가져온다 → 메뉴 이름을 바꾸면 그대로 따라간다.
 //
 //  nodes: [메뉴 주소, 칸(c), 줄(r), 한 줄 설명]   칸 · 줄은 0부터, 줄은 0.5 처럼 사이에 둘 수도 있다.
@@ -46,6 +46,26 @@ export const PROCESS_FLOWS = [
     ],
   },
   {
+    key: '결재',
+    title: '결재 업무 흐름',
+    summary: '양식별 결재선을 정해 두면 문서를 작성 · 신청하고 결재선 순서대로 승인 · 반려합니다.',
+    nodes: [
+      ['/EApprovalForm', 0, 0, '양식별 사용 여부 · 결재선'], ['/EApprovalFormManage', 0, 1, '양식 추가 · 입력칸'],
+      ['/EApproval', 1, 0, '문서 작성 · 신청'], ['/EApprovalDrafts', 1, 1, '작성 중인 문서'],
+      ['/EApprovalInbox', 2, 0, '결재선 순서대로 승인 · 반려 · 통제 승인'],
+      ['/EApprovalMine', 3, 0, '신청한 문서 · 통제 요청 진행 상태'],
+    ],
+    edges: [
+      ['/EApprovalFormManage', '/EApprovalForm', '새 양식'], ['/EApprovalForm', '/EApproval'], ['/EApproval', '/EApprovalDrafts', '임시저장', { dashed: true }],
+      ['/EApproval', '/EApprovalInbox', '신청'], ['/EApprovalInbox', '/EApprovalMine', '승인 · 반려'],
+    ],
+    views: [],
+    notes: [
+      '회수는 아직 아무도 결재하지 않았을 때만 되며, 임시저장으로 돌아갑니다.',
+      '반려 문서는 [다시 작성]으로 같은 내용의 새 문서를 만듭니다.',
+    ],
+  },
+  {
     key: '매입',
     title: '매입 업무 흐름',
     summary: '매입 전표를 저장하면 현재고가 생기고, 매입처에 줄 돈(미지급)이 쌓입니다.',
@@ -73,31 +93,21 @@ export const PROCESS_FLOWS = [
     ],
   },
   {
-    key: '매출',
-    title: '매출 업무 흐름',
-    summary: '현재고에서 골라 매출을 저장하면 재고가 줄고, 매출처에서 받을 돈(미수)과 이익이 계산됩니다.',
-    core: '/OutboundRegisterPage',
+    key: '재고',
+    title: '재고 업무 흐름',
+    summary: '기초 · 매입 · 가공으로 들어온 재고를 창고 사이로 옮기고 매출로 내보내며, 모든 움직임은 수불로 확인합니다.',
+    core: '/CurrentStockPage',
     nodes: [
-      ['/InboundRegisterPage', 0, 1, '매입으로 재고 입고'],
-      ['/CustomerPage', 1, 0, '매출처 · 여신한도'], ['/CurrentStockPage', 1, 1, '판매할 재고 확인'],
-      ['/OutboundRegisterPage', 2, 0.5, '재고 출고 · 명세서 출력'],
-      ['/GrossProfit', 3, 0, '전표별 원가 · 이익'], ['/ReceiptPayment', 3, 1, '매출처 대금 수금'],
-      ['/GrossProfitDashboard', 4, 0, '거래처 · 월별 추이'], ['/CustomerLedger', 4, 1, '거래처별 미수 잔액'],
-      ['/OutboundReturnPage', 2, 1.6, '돌려받은 물건 반품'],
+      ['/StockStandPage', 0, 0, '처음 보유 재고 입력'], ['/InboundRegisterPage', 0, 1, '매입 입고'], ['/ItemProcessRegister', 0, 2, '가공품 입고'],
+      ['/CurrentStockPage', 1, 1, '로트별 현재고 · 원가'],
+      ['/InoutmoveRegister', 2, 0, '다른 창고로 이동'], ['/OutboundRegisterPage', 2, 2, '매출 출고'],
     ],
     edges: [
-      ['/InboundRegisterPage', '/CurrentStockPage', '입고'],
-      ['/CustomerPage', '/OutboundRegisterPage'], ['/CurrentStockPage', '/OutboundRegisterPage'],
-      ['/OutboundRegisterPage', '/GrossProfit', '원가 · 이익'], ['/OutboundRegisterPage', '/ReceiptPayment', '미수'],
-      ['/GrossProfit', '/GrossProfitDashboard'], ['/ReceiptPayment', '/CustomerLedger'],
-      ['/OutboundRegisterPage', '/OutboundReturnPage', '반품', { dashed: true }],
+      ['/StockStandPage', '/CurrentStockPage'], ['/InboundRegisterPage', '/CurrentStockPage'], ['/ItemProcessRegister', '/CurrentStockPage'],
+      ['/CurrentStockPage', '/InoutmoveRegister', '창고 이동'], ['/CurrentStockPage', '/OutboundRegisterPage', '출고'],
     ],
-    views: ['/OutboundSearchPage'],
-    notes: [
-      '매출반품은 원래 재고로 되돌리고 미수 · 매출 · 원가를 반품한 날에 줄입니다. 반품이 붙은 매출은 수정 · 삭제할 수 없습니다.',
-      '여신 통제를 켜면 여신한도를 넘기는 매출 · 수금 삭제/감액은 승인을 받아야 반영됩니다.',
-      '매출 이익은 매출로 빠진 재고의 원가로 계산합니다.',
-    ],
+    views: ['/IniopStockPage', '/InoutmoveSearch'],
+    notes: ['재고이동은 원가를 그대로 옮기고, 매출로 빠진 원가로 매출이익을 계산합니다.'],
   },
   {
     key: '가공',
@@ -133,21 +143,31 @@ export const PROCESS_FLOWS = [
     ],
   },
   {
-    key: '재고',
-    title: '재고 업무 흐름',
-    summary: '기초 · 매입 · 가공으로 들어온 재고를 창고 사이로 옮기고 매출로 내보내며, 모든 움직임은 수불로 확인합니다.',
-    core: '/CurrentStockPage',
+    key: '매출',
+    title: '매출 업무 흐름',
+    summary: '현재고에서 골라 매출을 저장하면 재고가 줄고, 매출처에서 받을 돈(미수)과 이익이 계산됩니다.',
+    core: '/OutboundRegisterPage',
     nodes: [
-      ['/StockStandPage', 0, 0, '처음 보유 재고 입력'], ['/InboundRegisterPage', 0, 1, '매입 입고'], ['/ItemProcessRegister', 0, 2, '가공품 입고'],
-      ['/CurrentStockPage', 1, 1, '로트별 현재고 · 원가'],
-      ['/InoutmoveRegister', 2, 0, '다른 창고로 이동'], ['/OutboundRegisterPage', 2, 2, '매출 출고'],
+      ['/InboundRegisterPage', 0, 1, '매입으로 재고 입고'],
+      ['/CustomerPage', 1, 0, '매출처 · 여신한도'], ['/CurrentStockPage', 1, 1, '판매할 재고 확인'],
+      ['/OutboundRegisterPage', 2, 0.5, '재고 출고 · 명세서 출력'],
+      ['/GrossProfit', 3, 0, '전표별 원가 · 이익'], ['/ReceiptPayment', 3, 1, '매출처 대금 수금'],
+      ['/GrossProfitDashboard', 4, 0, '거래처 · 월별 추이'], ['/CustomerLedger', 4, 1, '거래처별 미수 잔액'],
+      ['/OutboundReturnPage', 2, 1.6, '돌려받은 물건 반품'],
     ],
     edges: [
-      ['/StockStandPage', '/CurrentStockPage'], ['/InboundRegisterPage', '/CurrentStockPage'], ['/ItemProcessRegister', '/CurrentStockPage'],
-      ['/CurrentStockPage', '/InoutmoveRegister', '창고 이동'], ['/CurrentStockPage', '/OutboundRegisterPage', '출고'],
+      ['/InboundRegisterPage', '/CurrentStockPage', '입고'],
+      ['/CustomerPage', '/OutboundRegisterPage'], ['/CurrentStockPage', '/OutboundRegisterPage'],
+      ['/OutboundRegisterPage', '/GrossProfit', '원가 · 이익'], ['/OutboundRegisterPage', '/ReceiptPayment', '미수'],
+      ['/GrossProfit', '/GrossProfitDashboard'], ['/ReceiptPayment', '/CustomerLedger'],
+      ['/OutboundRegisterPage', '/OutboundReturnPage', '반품', { dashed: true }],
     ],
-    views: ['/IniopStockPage', '/InoutmoveSearch'],
-    notes: ['재고이동은 원가를 그대로 옮기고, 매출로 빠진 원가로 매출이익을 계산합니다.'],
+    views: ['/OutboundSearchPage'],
+    notes: [
+      '매출반품은 원래 재고로 되돌리고 미수 · 매출 · 원가를 반품한 날에 줄입니다. 반품이 붙은 매출은 수정 · 삭제할 수 없습니다.',
+      '여신 통제를 켜면 여신한도를 넘기는 매출 · 수금 삭제/감액은 승인을 받아야 반영됩니다.',
+      '매출 이익은 매출로 빠진 재고의 원가로 계산합니다.',
+    ],
   },
   {
     key: '자금',
@@ -188,26 +208,6 @@ export const PROCESS_FLOWS = [
     ],
     views: [],
     notes: ['나의 휴가에는 결재가 끝난(승인) 휴가만 보입니다.'],
-  },
-  {
-    key: '결재',
-    title: '결재 업무 흐름',
-    summary: '양식별 결재선을 정해 두면 문서를 작성 · 신청하고 결재선 순서대로 승인 · 반려합니다.',
-    nodes: [
-      ['/EApprovalForm', 0, 0, '양식별 사용 여부 · 결재선'], ['/EApprovalFormManage', 0, 1, '양식 추가 · 입력칸'],
-      ['/EApproval', 1, 0, '문서 작성 · 신청'], ['/EApprovalDrafts', 1, 1, '작성 중인 문서'],
-      ['/EApprovalInbox', 2, 0, '결재선 순서대로 승인 · 반려 · 통제 승인'],
-      ['/EApprovalMine', 3, 0, '신청한 문서 · 통제 요청 진행 상태'],
-    ],
-    edges: [
-      ['/EApprovalFormManage', '/EApprovalForm', '새 양식'], ['/EApprovalForm', '/EApproval'], ['/EApproval', '/EApprovalDrafts', '임시저장', { dashed: true }],
-      ['/EApproval', '/EApprovalInbox', '신청'], ['/EApprovalInbox', '/EApprovalMine', '승인 · 반려'],
-    ],
-    views: [],
-    notes: [
-      '회수는 아직 아무도 결재하지 않았을 때만 되며, 임시저장으로 돌아갑니다.',
-      '반려 문서는 [다시 작성]으로 같은 내용의 새 문서를 만듭니다.',
-    ],
   },
   {
     key: '설정',

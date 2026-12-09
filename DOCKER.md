@@ -188,7 +188,9 @@ Remove-Item Env:PGPASSWORD
 - 로그인(`/api/login`)과 비밀번호 API(`/passwordapi/`)는 IP당 분당 10회(버스트 10)로 제한되며 초과 시 429 입니다.
 - AI 주문 사용량은 PostgreSQL 테이블(`aiorderusage01t`)에 저장됩니다. 예전의 `ai_order_usage` Docker 볼륨(SQLite)은 더 이상 쓰지 않아 compose 에서 제거했습니다.
   남아 있는 볼륨은 필요 없으면 `docker volume ls` 로 확인 후 `docker volume rm mosco_ai_order_usage` 로 지울 수 있습니다.
-- HTTPS 는 인증서 발급 후 `nginx/default.conf` 아래쪽의 주석 템플릿(HSTS 포함)을 사용합니다.
+- HTTPS(운영 서버 `erp.steel119.com`, Ubuntu): ① 가비아 A 레코드 = 서버 고정 IP, 방화벽 80 · 443 열기 → ② `sudo bash ops/https_setup.sh` (인증서 발급 · 자동 갱신)
+  → ③ 저장소 최상위 `.env` 에 `COMPOSE_FILE=docker-compose.yml:docker-compose.https.yml` 추가 → ④ 배포. 저장소 폴더 이름은 `mosco` 여야 합니다 (갱신 후 nginx 를 다시 읽히는 기준).
+  HSTS 는 5분으로 시작하고, 문제없으면 `nginx/https.conf` 에서 1년으로 늘립니다.
 
 로그와 상태를 확인하려면 다음을 사용합니다.
 

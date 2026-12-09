@@ -6,7 +6,7 @@
 //  - 화면이 이미 처리한 키(event.defaultPrevented, 예: F2 코드 도움)는 건드리지 않는다.
 import { useEffect, useRef } from 'react';
 import { Popover } from '@mantine/core';
-import { IconBook } from '@tabler/icons-react';
+import { IconKeyboard } from '@tabler/icons-react';
 import classes from '../../styles/layout/ShellShortcuts.module.css';
 
 // 리본 버튼 (글자 = 리본 버튼 이름)
@@ -28,12 +28,12 @@ const HELP_GROUPS = [
   {
     title: '탭 · 메뉴',
     rows: [
-      ['메뉴 검색', ['/']],
+      ['메뉴 검색', ['Ctrl+K', '/']],
       ['이전 · 다음 탭', ['Alt+PgUp', 'Alt+PgDn']],
-      ['현재 탭 새로고침', ['Alt+R']],
+      ['현재 탭 초기화', ['Alt+R']],
       ['현재 탭 닫기', ['Alt+W']],
-      ['대시보드', ['Alt+Home']],
-      ['내메뉴 1 ~ 9번째', ['Alt+1~9']],
+      ['메인', ['Alt+Home']],
+      ['즐겨찾기 1 ~ 9번째', ['Alt+1~9']],
     ],
   },
   { title: '입력', rows: [['코드 도움 (거래처 · 품목 칸)', ['F2']], ['단축키 보기', ['F1']]] },
@@ -53,7 +53,7 @@ const isOn = (button) => button && !button.disabled && !button.hasAttribute('dat
 const ribbonButton = (container, label) => [...(container?.querySelectorAll('button') || [])]
   .find((button) => button.textContent.trim() === label);
 
-// actionsRef: 헤더 리본이 들어 있는 상자 · handlers: { toggleHelp, prevTab, nextTab, refreshTab, closeTab, home, favorite(n) }
+// actionsRef: 헤더 리본이 들어 있는 상자 · handlers: { toggleHelp, prevTab, nextTab, refreshTab, closeTab, home, search, favorite(n) }
 export function useShellShortcuts(actionsRef, handlers) {
   const handlersRef = useRef(handlers);
   useEffect(() => { handlersRef.current = handlers; });
@@ -66,7 +66,7 @@ export function useShellShortcuts(actionsRef, handlers) {
       if (combo === 'F1') { h.toggleHelp?.(); return; }
       const label = RIBBON_BY_KEY[combo];
       const tabAction = {
-        'Alt+PageUp': h.prevTab, 'Alt+PageDown': h.nextTab, 'Alt+R': h.refreshTab, 'Alt+W': h.closeTab, 'Alt+Home': h.home,
+        'Alt+PageUp': h.prevTab, 'Alt+PageDown': h.nextTab, 'Alt+R': h.refreshTab, 'Alt+W': h.closeTab, 'Alt+Home': h.home, 'Ctrl+K': h.search,
       }[combo] || (/^Alt\+[1-9]$/.test(combo) ? () => h.favorite?.(Number(combo.slice(4)) - 1) : null);
       if (!label && !tabAction) return;
       event.preventDefault();
@@ -114,7 +114,7 @@ export function ShortcutHelp({ opened, onChange }) {
     <Popover.Target>
       <button type="button" className={classes.btn} title="단축키 (F1)" aria-label="단축키 보기 (F1)" aria-expanded={opened}
         data-expanded={opened || undefined} onClick={() => onChange(!opened)}>
-        <IconBook size={18} stroke={2} />
+        <IconKeyboard size={20} stroke={1.75} />
       </button>
     </Popover.Target>
     <Popover.Dropdown className={classes.pop}>

@@ -3,7 +3,7 @@
 화면: frontend/src/pages/system/LicenseRevenue.jsx, API: routes/masterdata/LicenseRevenue_routes.py
 규칙:
   - 지난달까지: 확정된 월별 청구(company_license_charge01t) 그대로 (매달 1일 00:01 KST 확정: LicenseCharge.py).
-  - 이번 달(과 그 뒤): 아직 확정 전 → 지금 라이선스 개수(company01t.licensed_seats) × 라이선스 비용(company_license01t)로 계산 (estimated).
+  - 이번 달(과 그 뒤): 아직 확정 전 → 지금 라이선스 개수(company01t.licensed_seats) × 계정당 월 요금(company_license01t)로 계산 (estimated).
   - 과금 기간: 과금 시작일이 속한 달 ~ 과금 종료일이 속한 달 (종료일이 비면 계속). 일할 계산 없음.
   - 달 경계는 한국 시간(KST). 모스코(001)와 모스코 사업장(001과 같은 법인 그룹)은 제외 (security.CUSTOMER_SIDE_SQL). 금액은 부가세 별도.
 """
@@ -128,7 +128,7 @@ def report(date_from: date, date_to: date, companyid: str | None = None) -> dict
             "quantities": [line[0] if line else 0 for line in lines],
             "total": sum(line[2] for line in lines if line),  # 표의 합계 = 조회 기간 전체 (뒤쪽 예정 달 포함)
             "billed_months": sum(1 for line in lines if line),
-            "has_license": bool(c["start"]) and (c["quantity"] * c["unit_price"] > 0 or bool(c["charges"])),
+            "has_license": (bool(c["start"]) and c["quantity"] * c["unit_price"] > 0) or any(line[2] > 0 for line in c["charges"].values()),
         })
     rows.sort(key=lambda row: (-row["fee_now"], -row["total"], row["companyid"]))
 

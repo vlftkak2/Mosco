@@ -347,7 +347,7 @@ function DocDetail({ docno, setup, onChanged, onRewrite, onWithdrawn }) {
     </div>
     <div className={own.metaLine}>
       <span><b>{view.writer_name}</b>{view.writer_team ? ` (${view.writer_team})` : ''} 신청 · {kst(view.submitted_at) || '-'}</span>
-      {decided && <span><b>{decided.acted_name || decided.name}</b> {decided.status === 'REJECTED' ? '반려' : '승인'} · {kst(decided.acted_at)}</span>}
+      {decided && <span><b>{decided.acted_name || decided.name}</b> {decided.status !== 'REJECTED' ? '승인' : decided.comment?.startsWith('[승인 취소') ? '승인 취소' : '반려'} · {kst(decided.acted_at)}</span>}
     </div>
     <StampGrid writer={{ name: view.writer_name, team: view.writer_team }} steps={view.steps} currentStep={view.current_step} status={view.status} submittedAt={view.submitted_at} />
     {view.content?._form ? <CustomRead content={view.content} /> : <div className={ea.readGrid}>
@@ -355,8 +355,8 @@ function DocDetail({ docno, setup, onChanged, onRewrite, onWithdrawn }) {
     </div>}
     {/* 결재 의견 · 반려 사유만 따로 (신청자 본인 단계 자동 승인 문구는 빼고) */}
     {view.steps.filter((x) => x.comment && x.comment !== '신청자 본인 단계').map((x) => <div key={x.step} className={`${ea.opinion} ${x.status === 'REJECTED' ? ea.opinionNo : ''}`}>
-      {/* 관리자 반려: "[관리자 반려 · 이름] 사유" */}
-      {x.comment.startsWith('[관리자 반려') ? <><b>관리자 반려</b><span>{x.comment.slice(7, x.comment.indexOf(']')).replace(/^ · /, '')}</span><p>{x.comment.slice(x.comment.indexOf(']') + 1).trim()}</p></>
+      {/* 관리자 반려 · 승인 취소(연차관리): "[관리자 반려 · 이름] 사유" */}
+      {/^\[(관리자 반려|승인 취소)/.test(x.comment) ? <><b>{x.comment.slice(1).split(/ · |\]/)[0]}</b><span>{x.comment.slice(1, x.comment.indexOf(']')).split(' · ').slice(1).join(' · ')}</span><p>{x.comment.slice(x.comment.indexOf(']') + 1).trim()}</p></>
         : <><b>{x.status === 'REJECTED' ? '반려 사유' : '결재 의견'}</b><span>{x.step}차 {x.name}</span><p>{x.comment}</p></>}
     </div>)}
     {view.my_wait_step && <div className={ea.waitNote}>

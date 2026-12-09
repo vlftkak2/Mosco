@@ -276,7 +276,7 @@ export default function LicenseRevenue() {
     }));
     sheetRows.push({ 고객사: '합계', ...Object.fromEntries(data.months.map((month, index) => [`${month}${month >= data.current_month ? ' (예정)' : ''}`, rows.reduce((sum, row) => sum + toNumber(row.amounts[index]), 0)])), 합계: rows.reduce((sum, row) => sum + toNumber(row.total), 0) });
     addSheet(sheetRows, '고객사별');
-    XLSX.writeFile(workbook, `라이선스매출_${data.month_from.replace('-', '')}_${data.month_to.replace('-', '')}.xlsx`);
+    XLSX.writeFile(workbook, `라이선스현황_${data.month_from.replace('-', '')}_${data.month_to.replace('-', '')}.xlsx`);
   }, [data]);
 
   useErpPageRibbon({ onSearch: search, onExcel: data ? exportExcel : undefined, showExcel: true, useSaveColor: false });

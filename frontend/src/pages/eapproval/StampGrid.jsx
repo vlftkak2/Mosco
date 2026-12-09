@@ -36,10 +36,11 @@ export default function StampGrid({ writer = {}, steps = [], currentStep, status
     tone: status === 'DRAFT' ? 'draft' : 'done', label: status === 'DRAFT' ? '작성 중' : writerLabel, time: status === 'DRAFT' ? '' : shortTime(submittedAt),
   }, ...steps.map((s) => {
     const tone = s.status === 'APPROVED' ? 'ok' : s.status === 'REJECTED' ? 'no' : status === 'PENDING' && s.step === currentStep ? 'now' : 'wait';
+    const canceled = s.comment?.startsWith('[승인 취소');   // 승인된 휴가를 연차관리에서 취소한 기록
     return {
-      key: s.step, role: `${s.step}차`, name: s.name, sub: [s.team, s.position].filter(Boolean).join(' · '), tone,
+      key: s.step, role: canceled ? '취소' : `${s.step}차`, name: s.name, sub: [s.team, s.position].filter(Boolean).join(' · '), tone,
       // problem: 대기 단계 결재자가 사용중지 (결재 멈춤)
-      label: s.problem ? `결재 멈춤 · ${s.problem}` : tone === 'wait' && status !== 'PENDING' ? '미결재' : { ok: '승인', no: '반려', now: '결재 차례', wait: '대기' }[tone],
+      label: s.problem ? `결재 멈춤 · ${s.problem}` : tone === 'wait' && status !== 'PENDING' ? '미결재' : { ok: '승인', no: canceled ? '승인 취소' : '반려', now: '결재 차례', wait: '대기' }[tone],
       time: tone === 'ok' || tone === 'no' ? shortTime(s.acted_at) : '',
       note: s.acted_name && s.acted_by !== s.approver ? `${s.acted_name} 처리` : '',
       comment: s.comment || '',

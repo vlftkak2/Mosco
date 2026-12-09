@@ -1,0 +1,13 @@
+# 운영 서버 HTTPS 추가 설정. 저장소 최상위 .env 에 아래 한 줄을 넣으면 모든 docker compose 명령에 함께 적용된다.
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.https.yml
+# 먼저 ops/https_setup.sh 로 인증서를 발급해야 nginx 가 켜진다.
+services:
+  nginx:
+    build:
+      args:
+        NGINX_CONF: https.conf
+    ports:
+      - "443:443"
+    volumes:
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - /var/www/certbot:/var/www/certbot:ro

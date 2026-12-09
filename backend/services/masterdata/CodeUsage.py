@@ -68,15 +68,11 @@ def _count_usage(cursor, companyid, usage, tokens):
     return found
 
 
-def _message(found, names, title):
-    parts = []
-    for code, labels in list(found.items())[:5]:
-        name = names.get(code) or ""
-        where = ", ".join(f"{label} {count:,}건" for label, count in labels.items())
-        parts.append(f"{code}{f'({name})' if name and name != code else ''}: {where}")
+def _message(found, names):
+    """삭제할 수 없습니다 창에 나오는 사유 (어떤 코드가 쓰이는지 이름만 짧게)"""
+    labels = [names.get(code) or code for code in list(found)[:5]]
     more = f" 외 {len(found) - 5}개" if len(found) > 5 else ""
-    return (f"사용 중인 {title}는 삭제할 수 없습니다. 삭제 대신 '사용중지'로 변경해 주세요. "
-            + " / ".join(parts) + more)
+    return f"이미 사용 중입니다. 삭제 대신 사용중지로 변경해 주세요. ({', '.join(labels)}{more})"
 
 
 def item_code_usage_error(cursor, companyid: str, itemcodes: list[str]) -> str | None:
@@ -89,7 +85,7 @@ def item_code_usage_error(cursor, companyid: str, itemcodes: list[str]) -> str |
         return None
     cursor.execute("SELECT itemcode, itemname FROM ItemCode01t WHERE companyid = %s AND itemcode = ANY(%s)", (companyid, list(found)))
     names = {code: name for code, name in cursor.fetchall()}
-    return _message(found, names, "품목코드")
+    return _message(found, names)
 
 
 def common_code_rename_error(cursor, companyid: str, groupcode: str, renames: dict[str, str]) -> str | None:
@@ -159,4 +155,4 @@ def common_code_usage_error(cursor, companyid: str, groupcode: str, codes: list[
     found = _count_usage(cursor, companyid, usage, tokens)
     if not found:
         return None
-    return _message(found, names, "공통코드")
+    return _message(found, names)

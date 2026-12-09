@@ -69,6 +69,17 @@ def leave_ledger(year: int | None = Query(None, ge=2000, le=2100), user: dict = 
     return _call(eapproval_module.leave_ledger, user, year)
 
 
+@router.get("/leave-ledger/docs")
+def ledger_leaves(email: str = Query(..., min_length=1, max_length=100), year: int = Query(..., ge=2000, le=2100),
+                  user: dict = Depends(security_module.get_current_user)):
+    return _call(eapproval_module.ledger_leaves, user, email, year)
+
+
+@router.post("/leave-ledger/docs/{docno}/cancel")
+def cancel_leave(docno: str, data: CommentInput, user: dict = Depends(security_module.get_current_user)):
+    return _call(eapproval_module.cancel_leave, user, docno, data.comment)
+
+
 @router.get("/docs")
 def list_docs(
     box: str = Query("mine", pattern="^(drafts|mine|todo|done)$"),

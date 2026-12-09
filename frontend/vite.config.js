@@ -34,7 +34,8 @@ function logAccess(ip, ok) {
 }
 
 function ipAllowlistPlugin(allowedIps) {
-  const local = new Set(['127.0.0.1', '::1'])
+  // 이 PC 자신의 주소 (자기 공인 IP · WSL/Hyper-V 가상 주소로 들어갈 때 보낸 쪽 주소가 이렇게 찍힌다)
+  const local = new Set(['127.0.0.1', '::1', '14.36.111.22', '172.24.160.1'])
   const allowed = new Set([...local, ...allowedIps])
   const reported = new Set()   // IP 마다 한 번씩만 남긴다 (공격이 몰려도 로그가 무한히 늘지 않게 최대 1000개)
   const guard = (httpServer) => {

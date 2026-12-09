@@ -1370,7 +1370,7 @@ export default function ItemProcessRegister() {
     const safeFilePart = (value) => [...String(value || '').trim()]
       .map((character) => character.charCodeAt(0) < 32 || '<>:"/\\|?*'.includes(character) ? '_' : character)
       .join('').replace(/\s+/g, '_') || '가공전표';
-    XLSX.writeFile(workbook, `재고가공전표_${safeFilePart(selectedProcessno)}.xlsx`);
+    XLSX.writeFile(workbook, `재고가공등록_${safeFilePart(selectedProcessno)}.xlsx`);
   }, [selectedProcessno, sources, documents, detailLoading, header]);
 
   // The ribbon lives in the layout: re-registering it re-renders the whole layout, and the actions below change on

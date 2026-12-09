@@ -3,6 +3,7 @@
 // 위: 월 이동 · 지급일 · 단계 · 월 동작(전월 불러오기 · 마감) + 그달 합계
 // 왼쪽: 직원 목록(전체 · 미입력 · 입력완료) / 오른쪽: 선택한 직원 지급 | 공제, 아래 고정 줄에 실지급액 · 저장
 // [목록 입력]: 표에서 여러 명 금액을 엑셀처럼 바로 입력(Enter · ↑↓ 로 위아래 이동) → [일괄 저장] 한 번
+// 공제: 지급을 바꾸면 자동 계산. 직접 고친 공제(ded_manual)는 '직접 입력'으로 표시하고 다시 계산하지 않는다 ([자동]을 누르면 되돌림)
 // 지급항목: 메뉴 '지급항목 설정'에서 정한 항목만 입력칸으로 보인다. 삭제된 항목도 금액이 있는 급여에서는 그대로 보인다.
 // 버튼 색: 저장(주 동작) 빨강 · 월 동작(전월 불러오기 · 마감) 남색 · 삭제 · 마감취소 · 이전/다음 회색
 // 서버: backend/services/payroll/Payroll.py (자기 회사 급여만)
@@ -24,17 +25,21 @@ import classes from '../../styles/pages/User.module.css';
 import pc from '../../styles/pages/Payroll.module.css';
 import dk from '../../styles/components/DashboardKit.module.css';   // 지급일 칸: 대시보드 조회기간 칸과 같은 모양
 import {
-  DED_ITEMS, authConfig, defaultPaydate, kstToday, payItemsFrom, shownPayItems, sumOf, won, ymLabel,
+  DED_ITEMS, authConfig, childcarePerChild, defaultPaydate, hintOf, itemsForRows, kstToday, moneyDigits, payItemsFrom, shownPayItems, sumOf, won, ymLabel,
 } from './payrollCommon';
 
 const EMPTY_SLIP = {
-  base_monthly: 0, family_cnt: 1, child_cnt: 0, tax_rate: 100, bankname: '', accountno: '', remark: '',
+  base_monthly: 0, family_cnt: 1, child_cnt: 0, tax_rate: 100, childcare_cnt: 1, ded_manual: [], pay_limits: {}, pay_names: {}, bankname: '', accountno: '', remark: '',
   ...Object.fromEntries(DED_ITEMS.map((item) => [item.key, 0])),
 };
 // 입력 중인 급여: 기본 칸 + 회사 지급항목(삭제된 항목 포함 — 남은 금액을 지우지 않게) 칸
 const toDraft = (item, payItems) => ({
   ...Object.fromEntries(Object.keys(EMPTY_SLIP).map((key) => [key, item?.[key] ?? EMPTY_SLIP[key]])),
   ...Object.fromEntries(payItems.map((i) => [i.key, item?.[i.key] ?? 0])),
+});
+// 서버가 계산한 공제와 그때 쓴 과세 기준(pay_limits)을 입력 중인 급여에 넣는다. 기타공제 · 직접 입력한 공제는 그대로 (계산하는 사이에 고친 값도 지우지 않게)
+const applyDeductions = (slip, result) => ({
+  ...slip, pay_limits: result.pay_limits, ...Object.fromEntries(DED_ITEMS.filter((d) => d.key !== 'ded_etc' && !slip.ded_manual.includes(d.key)).map((d) => [d.key, result[d.key]])),
 });
 const isEntered = (item) => item.pay_total > 0;   // 지급액이 있으면 입력완료
 const FILTERS = [{ key: 'all', label: '전체' }, { key: 'todo', label: '미입력' }, { key: 'done', label: '입력완료' }];
@@ -86,9 +91,8 @@ const staffLabel = (item) => {
 function MoneyInput({ value, onChange, signed = false, disabled, label, onKeyDown = focusNext, ...rest }) {
   const text = value === '' || value === '-' ? value : won(value);
   const change = (event) => {
-    const raw = event.currentTarget.value.replace(/[^\d-]/g, '');
-    const negative = signed && raw.startsWith('-');
-    const digits = raw.replace(/-/g, '').slice(0, 12);
+    const negative = signed && event.currentTarget.value.trim().startsWith('-');
+    const digits = moneyDigits(event).slice(0, 12);
     if (negative && !digits) { onChange('-'); return; }
     onChange(digits ? Number(digits) * (negative ? -1 : 1) : 0);
   };
@@ -134,7 +138,7 @@ export default function PayrollEntry() {
   const anyDirty = dirty || gridDirty;
   // 회사 지급항목 (지급항목 설정 메뉴) — 삭제된 항목도 이미 금액이 있으면 보인다
   const payItems = useMemo(() => payItemsFrom(data?.pay_items), [data]);
-  const gridPayItems = useMemo(() => shownPayItems(payItems, items), [payItems, items]);
+  const gridPayItems = useMemo(() => shownPayItems(itemsForRows(payItems, items), items), [payItems, items]);
   const cols = useResizableColumns(LIST_COLUMNS);
 
   // keepPaydate: 지급일을 골라 달을 옮긴 경우 그 날짜를 그대로 둔다
@@ -189,7 +193,7 @@ export default function PayrollEntry() {
           const { data: result } = await axios.post('/api/payroll/calc', { payym: payymRef.current, slip: { ...row, [key]: value === '-' ? 0 : value } }, authConfig());
           if (!gridPending.current.has(email)) return;   // 그새 저장 · 취소됨
           gridPending.current.delete(email);
-          setGridEdits((now) => (now[email] ? { ...now, [email]: { ...now[email], ...Object.fromEntries(DED_ITEMS.map((d) => [d.key, result[d.key]])) } } : now));
+          setGridEdits((now) => (now[email] ? { ...now, [email]: applyDeductions(now[email], result) } : now));
         } catch (error) {
           notifications.show({ title: '공제 계산 실패', message: `${staffLabel(item)}의 공제를 계산하지 못했습니다. ${apiErrorMessage(error, '')}`.trim(), color: 'red' });
         }
@@ -217,7 +221,7 @@ export default function PayrollEntry() {
           if (!error?.response) throw error;
           throw new Error(`${staffLabel(items.find((item) => item.useremail === row.useremail))} 급여: ${apiErrorMessage(error, '공제를 계산하지 못했습니다.')}`);
         }
-        row.slip = { ...row.slip, ...Object.fromEntries(DED_ITEMS.map((d) => [d.key, calc[d.key]])) };
+        row.slip = applyDeductions(row.slip, calc);
       }));
       const { data: result } = await axios.put('/api/payroll/slips/bulk', { payym, paydate, rows }, authConfig());
       notifications.show({ title: '일괄 저장 완료', message: `${result.saved}명의 급여를 저장했습니다.`, color: 'teal' });
@@ -272,18 +276,21 @@ export default function PayrollEntry() {
   const recalc = useCallback((slip, notify = false) => {
     window.clearTimeout(calcTimer.current);
     calcPending.current = true;
+    const seq = ++calcSeq.current;   // 진행 중이던 예전 계산 결과는 버린다
     calcTimer.current = window.setTimeout(async () => {
-      const seq = ++calcSeq.current;
       try {
         const { data: result } = await axios.post('/api/payroll/calc', { payym: payymRef.current, slip }, authConfig());
         if (seq !== calcSeq.current) return;
         calcPending.current = false;
-        setDraft((cur) => (cur ? { ...cur, ...Object.fromEntries(DED_ITEMS.map((item) => [item.key, result[item.key]])) } : cur));
+        setDraft((cur) => (cur ? applyDeductions(cur, result) : cur));
         if (notify) {
+          // [다시 계산]으로 공제나 과세 기준이 달라졌으면 저장할 수 있게
+          const next = applyDeductions(slip, result);
+          if (DED_ITEMS.some((d) => next[d.key] !== slip[d.key]) || Object.keys(slip.pay_limits).some((key) => slip.pay_limits[key] !== next.pay_limits[key])) setDirty(true);
           notifications.show({
             title: result.pay_total > 0 ? '공제 계산 완료' : '공제 계산 확인',
             message: result.pay_total > 0
-              ? `공제 합계는 ${won(result.ded_total)}원, 실지급액은 ${won(result.net_pay)}원입니다 (과세 지급액 ${won(result.taxable)}원 기준).`
+              ? `공제 합계는 ${won(result.ded_total)}원, 실지급액은 ${won(result.net_pay)}원입니다 (과세 지급액 ${won(result.taxable)}원 기준).${slip.ded_manual.length ? ' 직접 입력한 공제는 그대로 두었습니다.' : ''}`
               : '지급항목이 없어 공제가 0원입니다. 기본급 등 지급항목을 먼저 입력해 주세요.',
             color: result.pay_total > 0 ? 'teal' : 'yellow',
           });
@@ -302,6 +309,17 @@ export default function PayrollEntry() {
       return next;
     });
   };
+
+  // 공제를 직접 고치면 '직접 입력'으로 표시 (장기요양 · 지방소득세는 건강보험 · 소득세를 따라 다시 계산), [자동]은 되돌리기
+  const setDeduction = (key, value) => {
+    setDirty(true);
+    setDraft((cur) => {
+      const next = { ...cur, [key]: value, ded_manual: [...cur.ded_manual.filter((k) => k !== key), key] };
+      recalc(next);
+      return next;
+    });
+  };
+  const autoDeduction = (key) => setField('ded_manual', draft.ded_manual.filter((k) => k !== key), true);
 
   const startAdd = useCallback(() => {
     if (closed || !data?.candidates?.length) return;
@@ -328,7 +346,7 @@ export default function PayrollEntry() {
         window.clearTimeout(calcTimer.current);
         ++calcSeq.current;   // 진행 중이던 계산 결과는 버린다
         const { data: result } = await axios.post('/api/payroll/calc', { payym, slip }, authConfig());
-        slip = { ...slip, ...Object.fromEntries(DED_ITEMS.map((item) => [item.key, result[item.key]])) };
+        slip = applyDeductions(slip, result);
         calcPending.current = false;
       }
       await axios.put('/api/payroll/slips', { payym, useremail: email, paydate, slip }, authConfig());
@@ -496,7 +514,8 @@ export default function PayrollEntry() {
                       onChange={(v) => setGridField(item, i.key, v)} onKeyDown={gridKey} data-row={rowIndex} data-col={colIndex} />
                   </td>)}
                   <td className={pc.num}>{won(pay)}</td>
-                  <td className={pc.num}>{won(ded)}</td>
+                  <td className={pc.num} title={row.ded_manual?.length ? `직접 입력: ${DED_ITEMS.filter((d) => row.ded_manual.includes(d.key)).map((d) => d.label).join(' · ')}` : undefined}>
+                    {row.ded_manual?.length > 0 && <small className={pc.manualMark}>직접</small>}{won(ded)}</td>
                   <td className={pc.num}><b className={pay - ded < 0 ? pc.minus : ''}>{won(pay - ded)}</b></td>
                 </tr>;
               })}
@@ -560,8 +579,8 @@ export default function PayrollEntry() {
             <div className={pc.pair}>
               <div className={pc.itemBox}>
                 <div className={pc.itemHead}><h4>지급</h4><span>{won(payTotal)}원</span></div>
-                {shownPayItems(payItems, [draft, current]).map((item) => <label key={item.key} className={pc.itemRow}>
-                  <span>{item.label}{(item.hint || !item.use) && <small>{[item.hint, item.use ? '' : '삭제된 항목'].filter(Boolean).join(' · ')}</small>}</span>
+                {shownPayItems(itemsForRows(payItems, [draft]), [draft, current]).map((item) => <label key={item.key} className={pc.itemRow}>
+                  <span>{item.label}{(item.hint || !item.use) && <small>{[hintOf(item, { ...draft, payym }), item.use ? '' : '삭제된 항목'].filter(Boolean).join(' · ')}</small>}</span>
                   <MoneyInput label={item.label} value={draft[item.key]} signed={item.signed} disabled={locked} onChange={(v) => setField(item.key, v, true)} />
                 </label>)}
               </div>
@@ -571,10 +590,13 @@ export default function PayrollEntry() {
                   {!locked && <button type="button" className={pc.linkBtn} onClick={() => recalc(draft, true)}>다시 계산</button>}
                 </div>
                 {DED_ITEMS.map((item) => <label key={item.key} className={pc.itemRow}>
-                  <span>{item.label}</span>
-                  <MoneyInput label={item.label} value={draft[item.key]} signed={item.signed} disabled={locked} onChange={(v) => setField(item.key, v)} />
+                  <span>{item.label}{draft.ded_manual.includes(item.key) && <small className={pc.manualMark}>직접 입력
+                    {!locked && <button type="button" className={pc.linkBtn} title="자동 계산으로 되돌립니다" aria-label={`${item.label} 자동 계산`}
+                      onClick={(event) => { event.preventDefault(); autoDeduction(item.key); }}>자동</button>}</small>}</span>
+                  <MoneyInput label={item.label} value={draft[item.key]} signed={item.signed} disabled={locked}
+                    onChange={(v) => (item.key === 'ded_etc' ? setField(item.key, v) : setDeduction(item.key, v))} />
                 </label>)}
-                <p className={pc.itemNote}>지급을 바꾸면 자동으로 다시 계산됩니다. 국민연금 · 건강보험은 기본급, 고용보험 · 소득세는 과세 지급액 기준.</p>
+                <p className={pc.itemNote}>지급을 바꾸면 자동으로 다시 계산됩니다. 국민연금 · 건강보험은 기본급, 고용보험 · 소득세는 과세 지급액 기준.<br />직접 입력한 공제는 다시 계산하지 않습니다. 4대보험을 0원으로 고치면 다음 달에도 0원이고, 고용보험을 뺀 나머지 보험료는 고친 금액이 그해 12월까지 이어집니다.</p>
               </div>
             </div>
 
@@ -587,6 +609,9 @@ export default function PayrollEntry() {
                 <label><span>자녀</span>
                   <input className={`${pc.input} ${pc.num} ${pc.short}`} type="number" min={0} max={20} value={draft.child_cnt} disabled={locked} onKeyDown={focusNext}
                     title="8세 이상 20세 이하" aria-label="8세 이상 20세 이하 자녀 수" onChange={(event) => { const child = Math.max(0, Math.min(19, Number(event.currentTarget.value) || 0)); if (child > Number(draft.family_cnt) - 1) setField('family_cnt', child + 1); setField('child_cnt', child, true); }} /><em>명</em></label>
+                {childcarePerChild(payym) && Number(draft.pay_childcare) > 0 && <label><span>6세 이하 자녀</span>
+                  <input className={`${pc.input} ${pc.num} ${pc.short}`} type="number" min={1} max={20} value={draft.childcare_cnt} disabled={locked} onKeyDown={focusNext}
+                    title="보육수당은 6세 이하 자녀 1명당 월 20만원까지 비과세입니다" aria-label="6세 이하 자녀 수" onChange={(event) => setField('childcare_cnt', Math.max(1, Math.min(20, Number(event.currentTarget.value) || 1)), true)} /><em>명</em></label>}
                 <label><span>징수비율</span>
                   <select className={`${pc.input} ${pc.short}`} value={draft.tax_rate} disabled={locked} onKeyDown={focusNext} aria-label="원천징수 비율"
                     onChange={(event) => setField('tax_rate', Number(event.currentTarget.value), true)}>

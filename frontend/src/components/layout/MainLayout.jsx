@@ -1,20 +1,19 @@
 
 import { AppShell, Burger, Text, Box, Modal, PasswordInput, Menu, Popover } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
-import { SidebarNav } from './MainLayoutLink';
+import { SidebarNav, ThemeSwitch, firstMenuMatch } from './MainLayoutLink';
+import PageTabs from './PageTabs';
 import ConfirmDeleteModal from '../common/ConfirmDeleteModal';
 import UnsavedConfirmModal from '../common/UnsavedConfirmModal';
 import '../../styles/layout/shellTheme.css';
 import classes from '../../styles/layout/MainLayout.module.css';
 import { Suspense, createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import usePointerSort from './usePointerSort';
 import { useNavigate, useLocation, useOutlet, UNSAFE_LocationContext as LocationContext } from 'react-router-dom';
 import { clearAIOrderPageSession } from '../../pages/ai/AIOrderPageSession';
 import { clearAIOrderDraft } from '../../pages/ai/AIOrderDraft';
 import {
-  IconBox, IconChevronDown, IconClipboardCheck, IconWallet, IconHome, IconKey, IconLayoutSidebar, IconLogout, IconMessage, IconSettings,
-  IconBell, IconDots, IconHourglass, IconReload, IconSearch, IconShield, IconShieldLock, IconShoppingCart, IconTool, IconTrendingUp, IconUserCircle, IconUsers,
+  IconBell, IconHourglass, IconKey, IconLogout, IconReload, IconSearch, IconSelector, IconShieldLock, IconSitemap, IconUser,
 } from '@tabler/icons-react';
 import '@mantine/notifications/styles.css';
 import { notifications } from '@mantine/notifications';
@@ -27,10 +26,11 @@ import ErrorBoundary from '../common/ErrorBoundary';
 import { PagePathContext, anyDirty, clearAllDirty, clearDirty, isDirty } from '../../utils/dirtyRegistry';
 import { ACCOUNT_SWITCH_NOTICE_KEY, clearAuthStorage, logoutOnServer } from '../../utils/sessionGuard';
 import { apiErrorMessage } from '../../utils/apiError';
-import { preloadPagesWhenIdle } from '../../utils/pagePreload';
+import { preloadPage, preloadPagesWhenIdle } from '../../utils/pagePreload';
 import { loadMaster } from '../../utils/masterCache';
 
 export const PageRibbonContext = createContext(null);
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 
 // 열린 탭의 화면을 계속 띄워 두고(숨김만) 탭마다 리본을 따로 보관한다 → 탭을 옮겨도 화면 상태가 그대로.
 // 탭을 닫을 때만 화면이 지워진다.
@@ -89,25 +89,52 @@ const KeepAlivePage = memo(function KeepAlivePage({ path, active, activation, el
 });
 export const MenuAccessContext = createContext({ menuids: [], loaded: false, authority: 'USER', fallbackPath: null });
 
-// 메뉴 구성: 대메뉴 > 소제목 > 화면 (네비 시안 '네비 메뉴 명칭.html' 기준 이름 · 아이콘 · 순서).
-// MenuID 는 그대로 (권한 · 내메뉴가 그대로 이어진다). 이름을 바꾸면 backend/sql/migrations 의 메뉴 카탈로그(menuname · sort_order)도 같이 맞춘다.
-//  access: 다른 메뉴의 권한을 그대로 쓰는 화면 (MenuID 는 내메뉴 저장용)
+// 메뉴 구성: 대메뉴 > 소제목 > 화면 ('전체화면 목업 V3' 시안 기준 이름 · 순서). icon: NavIcon 이름.
+// MenuID 는 그대로 (권한 · 즐겨찾기가 그대로 이어진다). 이름을 바꾸면 backend/sql/migrations 의 메뉴 카탈로그(menuname · sort_order)도 같이 맞춘다.
+//  access: 다른 메뉴의 권한을 그대로 쓰는 화면 (MenuID 는 즐겨찾기 저장용)
 //  disabled: 화면을 만들기 전 자리 (흐리게 보이고 누를 수 없음)
 //  action: 화면 대신 동작 (AI 업무비서 = 오른쪽 대화창 열기)
-//  ai: 메뉴 옆 AI 배지
-const ic = { size: 18, stroke: 2.25 };   // 시안 아이콘(Tabler 웹폰트) 굵기: SVG 는 웹폰트보다 가늘게 그려져 2 → 2.25
+//  ai: 업무 흐름도의 AI 배지
+//  assistant: 옆 메뉴에서 파란 버튼으로 보이는 화면 (AI 업무비서)
+//  plan: 준비 중인 화면 — 이름 뒤에 (예정)
 const mockdata = [
   {
+    // 메인: 대메뉴를 누르면 메인 화면(대시보드)이 열린다 (메뉴 항목 없음 · 권한 HOME)
     label: '메인',
-    icon: <IconHome {...ic} />,
+    icon: 'home',
+    link: '/HomePage',
+    MenuID: 'HOME',
     links: [
-      { label: '대시보드', link: '/HomePage', MenuID: 'HOME' },
-      { label: 'AI 업무비서', link: '/AIAssistant', MenuID: 'AI_ASSISTANT' },
+      { label: 'AI 업무비서', link: '/AIAssistant', MenuID: 'AI_ASSISTANT', assistant: true },
+      { label: '나의정보', links: [
+        { label: '나의 급여', link: '/MyPayroll', MenuID: 'PAYROLL_MY' },
+        { label: '나의 휴가', link: '/LeaveStatus', MenuID: 'EAPPROVAL_LEAVE' },
+      ] },
+    ],
+  },
+  {
+    label: '결재',
+    icon: 'apr',
+    links: [
+      { label: '전자결재', links: [
+        { label: '문서작성', link: '/EApproval', MenuID: 'EAPPROVAL' },
+        { label: '임시저장함', link: '/EApprovalDrafts', MenuID: 'EAPPROVAL_DRAFTS' },
+        { label: '보낸문서함', link: '/EApprovalMine', MenuID: 'EAPPROVAL_MINE' },
+      ] },
+      { label: '결재함', links: [
+        { label: '결재대기함', link: '/EApprovalInbox', MenuID: 'EAPPROVAL_INBOX' },
+        { label: '결재완료함', link: '/EApprovalDone', MenuID: 'EAPPROVAL_DONE' },
+      ] },
+      { label: '결재관리', links: [
+        { label: '양식관리', link: '/EApprovalFormManage', MenuID: 'EAPPROVAL_FORM_MANAGE' },
+        // 결재설정: 양식 결재선 + 통제 설정(통제관리 권한) — 둘 중 하나만 있어도 보인다 (탭은 화면이 권한별로)
+        { label: '결재설정', link: '/EApprovalForm', MenuID: 'EAPPROVAL_FORM', anyOf: ['EAPPROVAL_FORM', 'CONTROL_MANAGEMENT'] },
+      ] },
     ],
   },
   {
     label: '매입',
-    icon: <IconShoppingCart {...ic} />,
+    icon: 'buy',
     links: [
       { label: '매입관리', links: [
         { label: '매입등록', link: '/InboundRegisterPage', MenuID: 'INBOUND_REGISTER' },
@@ -117,37 +144,8 @@ const mockdata = [
     ],
   },
   {
-    label: '매출',
-    icon: <IconTrendingUp {...ic} />,
-    links: [
-      { label: '매출관리', links: [
-        { label: '매출등록', link: '/OutboundRegisterPage', MenuID: 'OUTBOUND_REGISTER' },
-        { label: '매출반품', link: '/OutboundReturnPage', MenuID: 'OUTBOUND_RETURN' },
-        { label: '매출현황', link: '/OutboundSearchPage', MenuID: 'OUTBOUND_SEARCH' },
-        { label: '매출이익률분석', link: '/GrossProfit', MenuID: 'GROSS_PROFIT' },
-        { label: '이익현황', link: '/GrossProfitDashboard', MenuID: 'GROSS_PROFIT_DASHBOARD' },
-      ] },
-    ],
-  },
-  {
-    label: '가공',
-    icon: <IconTool {...ic} />,
-    links: [
-      { label: 'AI 가공솔루션', links: [
-        { label: '주문서인식', link: '/AIOrderPage', MenuID: 'AI_ORDER_RECOGNITION' },
-        { label: '주문서관리', link: '/AIOrderManage', MenuID: 'AI_ORDER_MANAGEMENT' },
-        { label: '가공최적화', link: '/AIOrderOptimization', MenuID: 'AI_OPTIMIZATION' },
-      ] },
-      { label: '가공관리', links: [
-        { label: '재고가공등록', link: '/ItemProcessRegister', MenuID: 'ITEM_PROCESS_REGISTER' },
-        { label: '재고가공현황', link: '/ItemProcessSearch', MenuID: 'ITEM_PROCESS_SEARCH' },
-        { label: '가공공정등록', link: '/ItemProcessMaster', MenuID: 'ITEM_PROCESS_MASTER' },
-      ] },
-    ],
-  },
-  {
     label: '재고',
-    icon: <IconBox {...ic} />,
+    icon: 'stk',
     links: [
       { label: '재고관리', links: [
         { label: '현재고현황', link: '/CurrentStockPage', MenuID: 'STOCK_CURRENT' },
@@ -161,15 +159,33 @@ const mockdata = [
     ],
   },
   {
-    label: '자금',
-    icon: <IconWallet {...ic} />,
+    label: '가공',
+    icon: 'prc',
     links: [
-      { label: '자금관리', links: [
-        { label: '수금지급등록', link: '/ReceiptPayment', MenuID: 'RECEIPT_PAYMENT' },
-        { label: '수금지급현황', link: '/ReceiptPaymentSearch', MenuID: 'RECEIPT_PAYMENT_SEARCH' },
-        { label: '어음수표현황', link: '/InstrumentStatus', MenuID: 'INSTRUMENT_STATUS' },
-        { label: '거래처원장', link: '/CustomerLedger', MenuID: 'CUSTOMER_LEDGER' },
-        { label: '자금현황', link: '/CustomerBalanceDashboard', MenuID: 'CUSTOMER_BALANCE_DASHBOARD' },
+      { label: 'AI 가공솔루션', links: [
+        { label: '주문서인식', link: '/AIOrderPage', MenuID: 'AI_ORDER_RECOGNITION' },
+        { label: '주문서관리', link: '/AIOrderManage', MenuID: 'AI_ORDER_MANAGEMENT' },
+        { label: '가공최적화', link: '/AIOrderOptimization', MenuID: 'AI_OPTIMIZATION' },
+      ] },
+      { label: '가공관리', links: [
+        { label: '재고가공등록', link: '/ItemProcessRegister', MenuID: 'ITEM_PROCESS_REGISTER' },
+        { label: '재고가공현황', link: '/ItemProcessSearch', MenuID: 'ITEM_PROCESS_SEARCH' },
+        { label: '가공공정관리', link: '/ItemProcessMaster', MenuID: 'ITEM_PROCESS_MASTER' },
+      ] },
+    ],
+  },
+  {
+    label: '매출',
+    icon: 'sal',
+    links: [
+      { label: '대시보드', links: [
+        { label: '이익현황', link: '/GrossProfitDashboard', MenuID: 'GROSS_PROFIT_DASHBOARD' },
+      ] },
+      { label: '매출관리', links: [
+        { label: '매출등록', link: '/OutboundRegisterPage', MenuID: 'OUTBOUND_REGISTER' },
+        { label: '매출반품', link: '/OutboundReturnPage', MenuID: 'OUTBOUND_RETURN' },
+        { label: '매출현황', link: '/OutboundSearchPage', MenuID: 'OUTBOUND_SEARCH' },
+        { label: '매출이익률분석', link: '/GrossProfit', MenuID: 'GROSS_PROFIT' },
       ] },
       { label: '계산서관리', links: [
         { label: '전자세금계산서', link: '/TaxInvoice', MenuID: 'TAX_INVOICE' },
@@ -177,79 +193,85 @@ const mockdata = [
     ],
   },
   {
-    label: '인사',
-    icon: <IconUsers {...ic} />,
+    label: '자금',
+    icon: 'cash',
     links: [
-      { label: '인사·휴가', links: [
-        { label: '인사기록부', link: '/UserInfo', MenuID: 'USER_MANAGEMENT' },
-        { label: '나의 휴가', link: '/LeaveStatus', MenuID: 'EAPPROVAL_LEAVE' },
-        { label: '연차관리', link: '/LeaveLedger', MenuID: 'EAPPROVAL_LEAVE_LEDGER' },
-        { label: '휴가설정', link: '/LeaveSetting', MenuID: 'EAPPROVAL_LEAVE_SETTING' },
+      { label: '대시보드', links: [
+        { label: '자금현황', link: '/CustomerBalanceDashboard', MenuID: 'CUSTOMER_BALANCE_DASHBOARD' },
       ] },
-      { label: '급여관리', links: [
-        { label: '급여등록', link: '/PayrollEntry', MenuID: 'PAYROLL' },
-        { label: '급여대장', link: '/PayrollLedger', MenuID: 'PAYROLL_LEDGER' },
-        { label: '나의 급여', link: '/MyPayroll', MenuID: 'PAYROLL_MY' },
-        { label: '급여설정', link: '/PayrollItems', MenuID: 'PAYROLL_ITEMS' },
+      { label: '자금관리', links: [
+        { label: '수금지급등록', link: '/ReceiptPayment', MenuID: 'RECEIPT_PAYMENT' },
+        { label: '수금지급현황', link: '/ReceiptPaymentSearch', MenuID: 'RECEIPT_PAYMENT_SEARCH' },
+        { label: '어음수표현황', link: '/InstrumentStatus', MenuID: 'INSTRUMENT_STATUS' },
+      ] },
+      { label: '장부관리', links: [
+        { label: '거래처원장', link: '/CustomerLedger', MenuID: 'CUSTOMER_LEDGER' },
       ] },
     ],
   },
   {
-    label: '결재',
-    icon: <IconClipboardCheck {...ic} />,
+    label: '인사',
+    icon: 'hr',
     links: [
-      { label: '결재 문서', links: [
-        { label: '문서작성', link: '/EApproval', MenuID: 'EAPPROVAL' },
-        { label: '임시저장함', link: '/EApprovalDrafts', MenuID: 'EAPPROVAL_DRAFTS' },
-        { label: '보낸문서함', link: '/EApprovalMine', MenuID: 'EAPPROVAL_MINE' },
-        { label: '결재대기함', link: '/EApprovalInbox', MenuID: 'EAPPROVAL_INBOX' },
-        { label: '결재완료함', link: '/EApprovalDone', MenuID: 'EAPPROVAL_DONE' },
+      { label: '인사관리', links: [
+        { label: '인사기록부', link: '/UserInfo', MenuID: 'USER_MANAGEMENT' },
       ] },
-      { label: '결재관리', links: [
-        { label: '양식관리', link: '/EApprovalFormManage', MenuID: 'EAPPROVAL_FORM_MANAGE' },
-        // 결재설정: 양식 결재선 + 통제 설정(통제관리 권한) — 둘 중 하나만 있어도 보인다 (탭은 화면이 권한별로)
-        { label: '결재설정', link: '/EApprovalForm', MenuID: 'EAPPROVAL_FORM', anyOf: ['EAPPROVAL_FORM', 'CONTROL_MANAGEMENT'] },
+      { label: '급여관리', links: [
+        { label: '급여등록', link: '/PayrollEntry', MenuID: 'PAYROLL' },
+        { label: '급여대장', link: '/PayrollLedger', MenuID: 'PAYROLL_LEDGER' },
+        { label: '급여설정', link: '/PayrollItems', MenuID: 'PAYROLL_ITEMS' },
+      ] },
+      { label: '휴가관리', links: [
+        { label: '연차관리', link: '/LeaveLedger', MenuID: 'EAPPROVAL_LEAVE_LEDGER' },
+        { label: '휴가설정', link: '/LeaveSetting', MenuID: 'EAPPROVAL_LEAVE_SETTING' },
       ] },
     ],
   },
   {
     label: '게시판',
-    icon: <IconMessage {...ic} />,
+    icon: 'brd',
     links: [
-      { label: '게시판', links: [
-        { label: '상담게시판', link: '/CustomerSupport', MenuID: 'CUSTOMER_SUPPORT' },
+      { label: '커뮤니티', links: [
+        { label: '공지사항', link: '/Notice', MenuID: 'NOTICE' },
         { label: '자료실', disabled: true },
+      ] },
+      { label: '고객센터', links: [
+        { label: '상담게시판', link: '/CustomerSupport', MenuID: 'CUSTOMER_SUPPORT' },
       ] },
     ],
   },
   {
     label: '설정',
-    icon: <IconSettings {...ic} />,
+    icon: 'set',
     links: [
       { label: '기초정보', links: [
+        { label: '회사정보', link: '/Workplace', MenuID: 'WORKPLACE_MANAGEMENT' },
         { label: '공통코드', link: '/CodeMasterPage', MenuID: 'DATA_CODE' },
         { label: '품목코드', link: '/ItemMasterPage', MenuID: 'DATA_ITEM' },
         { label: '거래처관리', link: '/CustomerPage', MenuID: 'DATA_CUSTOMER' },
-        { label: '회사정보', link: '/Workplace', MenuID: 'WORKPLACE_MANAGEMENT' },
+      ] },
+      { label: '시스템관리', links: [
+        { label: '계정관리', link: '/User', MenuID: 'COMPANY_USER_MANAGEMENT' },
+        { label: '권한관리', link: '/UserMenu', MenuID: 'USER_MENU_PERMISSION' },
         { label: '월마감관리', link: '/MonthClose', MenuID: 'MONTH_CLOSING' },
+      ] },
+      { label: '요금관리', links: [
+        { label: '충전금내역', link: '/PlanUsage', MenuID: 'PLAN_USAGE' },
       ] },
     ],
   },
   {
     label: '어드민',
-    icon: <IconShield {...ic} />,
+    icon: 'adm',
     links: [
       { label: '서비스관리', links: [
         { label: '고객사관리', link: '/Company', MenuID: 'COMPANY_REGISTRATION' },
-        { label: '계정관리', link: '/User', MenuID: 'COMPANY_USER_MANAGEMENT' },
-      ] },
-      { label: '권한', links: [
-        { label: '권한관리', link: '/UserMenu', MenuID: 'USER_MENU_PERMISSION' },
+        { label: '충전금관리', link: '/PrepaidBalance', MenuID: 'PREPAID_BALANCE' },
       ] },
       { label: '모니터링', links: [
         { label: '라이선스현황', link: '/LicenseRevenue', MenuID: 'LICENSE_REVENUE' },
-        { label: '타사재고현황', link: '/SharedStock', MenuID: 'SHARED_STOCK' },
         { label: '연동비용현황', link: '/AiCost', MenuID: 'AI_COST' },
+        { label: '타사재고현황', link: '/SharedStock', MenuID: 'SHARED_STOCK' },
         { label: '세금계산서 이용현황', link: '/TaxInvoiceUsage', MenuID: 'TAX_INVOICE_USAGE' },
       ] },
     ],
@@ -286,7 +308,7 @@ function findMenuLabel(items, path) {
   const found = flattenMenuLinks(items)
     .find((item) => item.link && normalizePath(item.link) === canonicalPath);
   if (found) return found.label;
-  return canonicalPath === '/homepage' ? '대시보드' : path;
+  return canonicalPath === '/homepage' ? '메인' : path;
 }
 
 const isHomePath = (path) => String(path || '').replace(/\/+$/, '').toLowerCase() === '/homepage';
@@ -301,11 +323,13 @@ export default function MainLayout({ children }) {
     }
   });
   const [pwModalOpened, { open: openPwModal, close: closePwModal }] = useDisclosure(false);
-  // 화면 색(라이트 / 다크)은 네비 아래 스위치(ThemeSwitch)가 혼자 맡는다 → 전환할 때 이 화면 전체를 다시 그리지 않음
-  // 메뉴 검색 (헤더 검색칸 → 왼쪽 메뉴를 거름, '/' 로 바로 이동)
+  // 화면 색(라이트 / 다크)은 헤더 버튼(ThemeSwitch)가 혼자 맡는다 → 전환할 때 이 화면 전체를 다시 그리지 않음
+  // 메뉴 검색 (헤더 검색칸 → 왼쪽 옆 메뉴에 결과, Ctrl+K · '/' 로 바로 이동)
   // '/' 는 입력칸 · 표 등 화면 안에 포커스가 없을 때(바탕 · 네비 · 헤더 · 탭줄)만 받는다 → 화면에서 '/' 를 입력하는 데 방해되지 않음
   const [menuQuery, setMenuQuery] = useState('');
   const menuSearchRef = useRef(null);
+  const clearMenuQuery = useCallback(() => setMenuQuery(''), []);
+  const focusMenuSearch = () => { menuSearchRef.current?.focus(); menuSearchRef.current?.select(); };
   // 다른 탭에서 다른 법인 · 계정으로 로그인해 이 탭을 다시 연 경우 (sessionGuard.installAccountSwitchGuard) 안내
   useEffect(() => {
     let switched = null;
@@ -353,7 +377,7 @@ export default function MainLayout({ children }) {
     '/inboundregisterpage', '/inboundregister', '/inboundsearchpage', '/inboundsearch', '/inboundreturnpage', '/outboundreturnpage',
     '/customerpage', '/itemmasterpage', '/codemasterpage', '/aiorderpage',
     '/currentstockpage', '/iniopstockpage', '/stockstandpage', '/aiordermanage', '/aiorderoptimization', '/itemprocessmaster', '/itemprocessregister', '/itemprocesssearch', '/customersupport', '/board',
-    '/outboundregisterpage', '/outboundsearchpage', '/inoutmoveregister', '/inoutmovesearch', '/receiptpayment', '/receiptpaymentsearch', '/instrumentstatus', '/customerledger', '/customerbalancedashboard', '/grossprofit', '/grossprofitdashboard', '/company', '/licenserevenue', '/aicost', '/taxinvoice', '/taxinvoiceusage', '/aiassistant', '/sharedstock', '/user', '/usermenu', '/workplace', '/monthclose', '/userinfo', '/controlmanagement', '/eapproval', '/eapprovaldrafts', '/eapprovalmine', '/eapprovalinbox', '/eapprovaldone', '/eapprovalform', '/eapprovalformmanage', '/leavesetting', '/leavestatus', '/leaveledger', '/payrollentry', '/payrollledger', '/payrollitems', '/mypayroll', '/processmap',
+    '/outboundregisterpage', '/outboundsearchpage', '/inoutmoveregister', '/inoutmovesearch', '/receiptpayment', '/receiptpaymentsearch', '/instrumentstatus', '/customerledger', '/customerbalancedashboard', '/grossprofit', '/grossprofitdashboard', '/company', '/licenserevenue', '/aicost', '/taxinvoice', '/taxinvoiceusage', '/aiassistant', '/sharedstock', '/user', '/usermenu', '/workplace', '/monthclose', '/userinfo', '/controlmanagement', '/eapproval', '/eapprovaldrafts', '/eapprovalmine', '/eapprovalinbox', '/eapprovaldone', '/eapprovalform', '/eapprovalformmanage', '/leavesetting', '/leavestatus', '/leaveledger', '/payrollentry', '/payrollledger', '/payrollitems', '/mypayroll', '/processmap', '/notice', '/planusage', '/prepaidbalance',
   ].includes(String(pathname || '').replace(/\/+$/, '').toLowerCase());
   // 탭별 화면 / 리본 보관 (key = 경로)
   const [pageCache, setPageCache] = useState({});
@@ -372,33 +396,16 @@ export default function MainLayout({ children }) {
     setTabState({ pathname, tabs });
   }
   const pageTabs = tabState.tabs;
-  // 대시보드는 왼쪽 고정 홈 버튼으로 열고, 업무 탭 줄에는 나머지 화면만 둔다
+  // 메인은 왼쪽 고정 탭으로 열고, 업무 탭 줄에는 나머지 화면만 둔다
   const workTabs = useMemo(() => pageTabs.filter((tab) => !isHomePath(tab.path)), [pageTabs]);
-  const visiblePageTabs = useMemo(() => {
-    const maxVisible = 10;
-    if (workTabs.length <= maxVisible) return workTabs;
-    const initialTabs = workTabs.slice(0, maxVisible);
-    if (initialTabs.some((tab) => tab.path === pathname)) return initialTabs;
-    return [...workTabs.slice(0, maxVisible - 1), workTabs.find((tab) => tab.path === pathname)].filter(Boolean);
-  }, [workTabs, pathname]);
-  const overflowPageTabs = useMemo(
-    () => workTabs.filter((tab) => !visiblePageTabs.some((visibleTab) => visibleTab.path === tab.path)),
-    [workTabs, visiblePageTabs],
-  );
-  // 탭 끌어서 순서 바꾸기 (홈 탭은 끌 수 없고 홈 앞으로 옮길 수 없음): 원래 자리는 빈 칸, 끄는 모습은 화면 위에 따로
-  const tabsRowRef = useRef(null);
-  const visibleTabPaths = useMemo(() => visiblePageTabs.map((tab) => tab.path), [visiblePageTabs]);
+  // 탭 순서 바꾸기: 보이는 탭 자리만 새 순서로 채운다 (홈 · 폭이 모자라 숨은 탭 자리는 그대로)
   const commitTabOrder = useCallback((order) => setTabState((current) => {
-    // 보이는 탭 자리만 새 순서로 채운다 (홈 · 더보기로 넘친 탭 자리는 그대로)
     const moved = new Set(order);
     const byPath = new Map(current.tabs.map((tab) => [tab.path, tab]));
     let next = 0;
     const tabs = current.tabs.map((tab) => (moved.has(tab.path) ? byPath.get(order[next++]) || tab : tab));
     return { ...current, tabs };
   }), []);
-  const tabSort = usePointerSort({ ids: visibleTabPaths, axis: 'x', containerRef: tabsRowRef, onCommit: commitTabOrder });
-  const sortedPageTabs = tabSort.order.map((path) => visiblePageTabs.find((tab) => tab.path === path)).filter(Boolean);
-
 
   // 저장하지 않은 변경이 있는 탭을 닫을 때 확인 창 ({ kind: 'one', path } | { kind: 'all' })
   const [pendingClose, setPendingClose] = useState(null);
@@ -468,11 +475,9 @@ export default function MainLayout({ children }) {
   }, [pageTabs, pathname, navigate]);
   const closeAllTabs = useCallback((force = false) => closeManyTabs(false, force), [closeManyTabs]);
   const closeOtherTabs = useCallback((force = false) => closeManyTabs(true, force), [closeManyTabs]);
-  // 새로고침: 지금 탭 화면만 처음 상태로 다시 띄운다 (다시 그리면서 최신 데이터를 읽음). 저장 안 한 변경이 있으면 먼저 묻는다.
-  const [refreshSpin, setRefreshSpin] = useState(0);
+  // 초기화 (헤더 버튼 · Alt+R): 지금 탭 화면만 처음 상태로 다시 띄운다 (다시 그리면서 최신 데이터를 읽음). 저장 안 한 변경이 있으면 먼저 묻는다.
   const refreshCurrentTab = useCallback((force = false) => {
     if (force !== true && isDirty(pathname)) { setPendingClose({ kind: 'refresh', path: pathname }); return; }
-    setRefreshSpin((value) => value + 1);
     clearDirty(pathname);
     setPageCache((current) => (current[pathname]
       ? { ...current, [pathname]: { ...current[pathname], version: current[pathname].version + 1 } }
@@ -645,7 +650,7 @@ export default function MainLayout({ children }) {
     }).catch((error) => {
       console.error('메뉴 즐겨찾기 저장 실패:', error);
       if (favoriteIdsRef.current === next) applyFavorites(previous);
-      notifications.show({ title: '내메뉴 저장 실패', message: '잠시 후 다시 시도해 주세요.', color: 'red', position: 'bottom-right' });
+      notifications.show({ title: '즐겨찾기 저장 실패', message: '잠시 후 다시 시도해 주세요.', color: 'red', position: 'bottom-right' });
     });
   }, [applyFavorites]);
   const toggleFavorite = useCallback((menuid) => {
@@ -839,10 +844,19 @@ const canSeeMenu = (link) => {
 // 대메뉴는 실제로 열 수 있는 화면이 하나도 없으면 숨긴다 (예: 권한 없는 사용자의 어드민).
 const hasEnabledLink = (item) => (item.links ? item.links.some(hasEnabledLink) : !item.disabled);
 const filterMenu = (items, depth = 0) => items
-  .map((item) => (item.links ? { ...item, links: filterMenu(item.links, depth + 1) } : item))
+  .map((item) => {
+    if (!item.links) return item;
+    const links = filterMenu(item.links, depth + 1);
+    // 메인처럼 대메뉴 자체가 화면이면: 그 화면 권한이 없으면 펼치기만, 볼 수 있는 하위 메뉴가 없으면 바로 열리는 메뉴로
+    if (depth === 0 && item.link && !canSeeMenu(item)) return { ...item, link: undefined, links };
+    if (depth === 0 && item.link && !links.length) return { ...item, links: undefined };
+    return { ...item, links };
+  })
   .filter((item) => {
     if (!item.links) return item.disabled || canSeeMenu(item);
-    return depth === 0 ? item.links.some(hasEnabledLink) : item.links.length > 0;
+    // 메인처럼 대메뉴 자체가 화면인 경우: 그 화면 권한만 있어도 보인다
+    if (depth === 0) return item.links.some(hasEnabledLink) || Boolean(item.link && canSeeMenu(item));
+    return item.links.length > 0;
   });
 const visibleMockdata = filterMenu(mockdata);
 
@@ -862,6 +876,7 @@ const visibleMockdata = filterMenu(mockdata);
     refreshTab: () => refreshCurrentTab(),
     closeTab: () => { if (!isHomePath(pathname)) closePageTab(null, pathname); },
     home: () => navigate('/HomePage'),
+    search: focusMenuSearch,
     favorite: (index) => {
       const byId = new Map();
       const walk = (list) => list.forEach((item) => { if (item.links) walk(item.links); else if (item.MenuID && item.link && !item.disabled) byId.set(item.MenuID, item); });
@@ -871,6 +886,12 @@ const visibleMockdata = filterMenu(mockdata);
     },
   });
   useRibbonShortcutTitles(headerActionsRef, [pathname]);
+  // 업무흐름도: 지금 화면의 대메뉴 흐름으로 연다
+  const openProcessMap = () => {
+    if (/^\/processmap\/*$/i.test(pathname)) return;
+    const group = MENU_INDEX.get(String(pathname).replace(/\/+$/, '').toLowerCase())?.group || '전체';
+    navigate(`/ProcessMap?flow=${encodeURIComponent(group)}&from=${encodeURIComponent(pathname)}`);
+  };
 
 
 const firstAccessiblePath = flattenMenuLinks(visibleMockdata)
@@ -944,16 +965,41 @@ const menuAccessContextValue = useMemo(() => ({
 // }, [myPermissions]);
 
 
+  // 옆 메뉴 맨 위 = 지금 사업장. 들어갈 수 있는 사업장이 여러 곳이면 눌러서 전환한다 (같은 법인 그룹에서 이 계정에 체크된 사업장)
+  const companyBadge = (name) => <span className={classes.coMark} aria-hidden="true">{String(name || '').replace(/^\s*(\(주\)|㈜|주식회사)\s*/, '').charAt(0)}</span>;
+  const companySwitch = companyName && (sites.length > 1 ? (
+    <Menu position="bottom-start" offset={6} withinPortal shadow="none" classNames={{ dropdown: classes.shellMenu, item: classes.shellMenuItem }}>
+      <Menu.Target>
+        <button type="button" className={`${classes.co} ${classes.coButton}`} title={companyName} aria-label={`사업장 전환 (지금: ${companyName})`}>
+          {companyBadge(companyName)}<span className={classes.coName}>{companyName}</span><IconSelector size={18} stroke={1.75} />
+        </button>
+      </Menu.Target>
+      <Menu.Dropdown>
+        <div className={classes.shellMenuLabel}>사업장 전환</div>
+        {sites.map((site) => {
+          const current = site.companyid === currentCompanyId;
+          return <Menu.Item key={site.companyid} className={current ? classes.siteCurrent : undefined} aria-current={current ? 'true' : undefined}
+            leftSection={companyBadge(site.companyname || site.companyid)} rightSection={current ? <IconCheck size={16} stroke={1.75} /> : null}
+            onClick={() => {
+              if (current) return;
+              if (anyDirty(workTabs.map((tab) => tab.path))) { setPendingClose({ kind: 'site', companyid: site.companyid }); return; }
+              void switchSite(site.companyid);
+            }}>{site.companyname || site.companyid}</Menu.Item>;
+        })}
+      </Menu.Dropdown>
+    </Menu>
+  ) : <div className={classes.co} title={companyName}>{companyBadge(companyName)}<span className={classes.coName}>{companyName}</span></div>);
+
   return (
     <>
     <AppShell
-      layout="alt"
+      layout="default"
       transitionDuration={220}
       transitionTimingFunction="ease"
       className={`${classes.shell} ${isInboundWorkspace || isDashboard ? classes.appShellInbound : ''} ${sidebarCollapsed ? `${classes.sidebarCollapsed} steel119-sidebar-collapsed` : ''}`}
-      header={{ height: 56 }}
+      header={{ height: 52 }}
       navbar={{
-        width: sidebarCollapsed ? 68 : 216,
+        width: sidebarCollapsed ? 64 : 264,
         breakpoint: 'sm',
         collapsed: { mobile: !opened },
       }}
@@ -962,46 +1008,42 @@ const menuAccessContextValue = useMemo(() => ({
       <AppShell.Header className={classes.appHeader} data-shell-chrome="">
         <Burger className={classes.mobileBurger} opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" />
 
-        {companyName && (sites.length > 1 ? (
-          // 사업장 전환 (같은 법인 그룹에서 이 계정에 체크된 사업장)
-          <Menu position="bottom-start" offset={6} width={240} withinPortal>
-            <Menu.Target>
-              <button type="button" className={`${classes.tn} ${classes.tnButton}`} title="사업장 전환" aria-label={`사업장 전환 (지금: ${companyName})`}>
-                <span className={classes.tdot} aria-hidden="true" /><span className={classes.tnName}>{companyName}</span>
-                <IconChevronDown className={classes.tnChev} size={14} stroke={2} />
-              </button>
-            </Menu.Target>
-            <Menu.Dropdown>
-              <Menu.Label>사업장 전환</Menu.Label>
-              {sites.map((site) => {
-                const current = site.companyid === currentCompanyId;
-                return <Menu.Item key={site.companyid} disabled={current} className={current ? classes.siteCurrent : ''}
-                  rightSection={current ? <span className={classes.siteNow}>사용 중</span> : null}
-                  onClick={() => {
-                    if (current) return;
-                    if (anyDirty(workTabs.map((tab) => tab.path))) { setPendingClose({ kind: 'site', companyid: site.companyid }); return; }
-                    void switchSite(site.companyid);
-                  }}>{site.companyname || site.companyid}</Menu.Item>;
-              })}
-            </Menu.Dropdown>
-          </Menu>
-        ) : <div className={classes.tn} title={companyName}>
-          <span className={classes.tdot} aria-hidden="true" /><span className={classes.tnName}>{companyName}</span>
-        </div>)}
+        <button type="button" className={classes.logoLink} aria-label="스틸119 메인으로" onClick={() => navigate('/HomePage')}>
+          <Steel119Logo className={classes.brandLockup} redClass={classes.lgRed} inkClass={classes.lgInk} />
+        </button>
         <label className={classes.hsearch}>
-          <IconSearch size={16} stroke={2} />
-          <input ref={menuSearchRef} type="text" placeholder="메뉴 검색" autoComplete="off" aria-label="메뉴 검색 (단축키 /)" value={menuQuery}
+          <IconSearch size={18} stroke={1.75} />
+          <input ref={menuSearchRef} type="text" placeholder="메뉴 검색" autoComplete="off" aria-label="메뉴 검색 (Ctrl+K)" value={menuQuery}
             onChange={(event) => { setMenuQuery(event.target.value); if (sidebarCollapsed && event.target.value) expandSidebar(); }}
-            onKeyDown={(event) => { if (event.key === 'Escape') { setMenuQuery(''); event.currentTarget.blur(); } }} />
-          <kbd>/</kbd>
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') { setMenuQuery(''); event.currentTarget.blur(); return; }
+              // Enter: 맨 위 결과를 연다 (한글 조합을 끝내는 Enter 는 제외)
+              if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return;
+              const match = firstMenuMatch(visibleMockdata, menuQuery);
+              if (match?.link) { setMenuQuery(''); event.currentTarget.blur(); navigate(match.link); }
+            }} />
+          <kbd>{IS_MAC ? '⌘+K' : 'Ctrl+K'}</kbd>
         </label>
 
         <div className={classes.hright}>
-          <Box ref={headerActionsRef} className={classes.headerActions}>
-            {ribbons[pathname] ?? null}
-          </Box>
+          <div className={classes.ribbon} role="toolbar" aria-label="화면 명령">
+            <button type="button" className={classes.ribbonButton} title="초기화 (Alt+R)" disabled={!pageCache[pathname]} onClick={() => refreshCurrentTab()}>
+              <IconReload size={17} stroke={1.75} />초기화
+            </button>
+            <Box ref={headerActionsRef} className={classes.headerActions}>
+              {ribbons[pathname] ?? null}
+            </Box>
+            <button type="button" className={classes.ribbonButton} title="현재 탭 닫기 (Alt+W)" disabled={isDashboard} onClick={() => closePageTab(null, pathname)}>
+              <IconX size={17} stroke={1.75} />닫기
+            </button>
+          </div>
           <span className={classes.hsep} aria-hidden="true" />
           <ShortcutHelp opened={helpOpen} onChange={setHelpOpen} />
+          <button type="button" className={classes.headerButton} title="업무흐름도" aria-label="업무흐름도"
+            onPointerEnter={() => preloadPage('/ProcessMap')} onFocus={() => preloadPage('/ProcessMap')} onClick={openProcessMap}>
+            <IconSitemap size={20} stroke={1.75} />
+          </button>
+          <ThemeSwitch className={classes.headerButton} />
           {(controlSummary?.active || eapprSummary?.enabled || boardAlerts) && <ApprovalBell summary={controlSummary?.active ? controlSummary : null} eappr={eapprSummary?.enabled ? eapprSummary : null}
             board={boardAlerts} onOpenBoard={openBoardPost}
             onOpen={(item) => navigate(item?.mine || !controlBoxes.inbox ? '/EApprovalMine' : '/EApprovalInbox', { state: { request: item || null } })}
@@ -1013,12 +1055,11 @@ const menuAccessContextValue = useMemo(() => ({
               const path = go.mine ? '/EApprovalMine' : '/EApprovalInbox';
               navigate(path, { state: go.request ? { request: go.request } : { doc: go.doc } });
             }} />
-          <Menu position="bottom-end" offset={8} width={248} shadow="md" withinPortal classNames={{ dropdown: classes.umenu }}>
+          <Menu position="bottom-end" offset={6} withinPortal shadow="none" classNames={{ dropdown: classes.shellMenu, item: classes.shellMenuItem, divider: classes.shellMenuDivider }}>
             <Menu.Target>
-              <button type="button" className={classes.ubtn} aria-label="사용자 메뉴">
-                <IconUserCircle className={classes.uav} size={22} stroke={1.5} />
-                <span>{userInfo.name ? `${userInfo.name}님` : '사용자'}</span>
-                <IconChevronDown className={classes.uchev} size={13} stroke={2} />
+              <button type="button" className={classes.ubtn} aria-label="내 계정">
+                <span className={classes.uav}><IconUser size={16} stroke={2.2} /></span>
+                <span className={classes.uname}>{userInfo.name ? `${userInfo.name}님` : '사용자'}</span>
               </button>
             </Menu.Target>
             <Menu.Dropdown>
@@ -1026,8 +1067,9 @@ const menuAccessContextValue = useMemo(() => ({
                 <b>{userInfo.name ? `${userInfo.name}님` : '사용자'}</b>
                 {userInfo.email && <span>{userInfo.email}</span>}
               </div>
-              <Menu.Item className={classes.ui} leftSection={<IconKey size={18} stroke={1.7} />} onClick={openPwModal}>비밀번호 변경</Menu.Item>
-              <Menu.Item className={`${classes.ui} ${classes.uiDanger}`} leftSection={<IconLogout size={18} stroke={1.7} />} onClick={handleLogout}>로그아웃</Menu.Item>
+              <Menu.Divider />
+              <Menu.Item leftSection={<IconKey size={16} stroke={1.75} />} onClick={openPwModal}>비밀번호 변경</Menu.Item>
+              <Menu.Item className={classes.logoutItem} leftSection={<IconLogout size={16} stroke={1.75} />} onClick={handleLogout}>로그아웃</Menu.Item>
             </Menu.Dropdown>
           </Menu>
         </div>
@@ -1081,90 +1123,14 @@ const menuAccessContextValue = useMemo(() => ({
       </AppShell.Header>
 
       <AppShell.Navbar className={classes.navBar} p={0} data-shell-chrome="">
-        <AppShell.Section className={classes.sideHead}>
-          <div className={classes.logoSlot}>
-            <Steel119Logo className={classes.brandLockup} redClass={classes.lgRed} inkClass={classes.lgInk} />
-          </div>
-          <button
-            type="button"
-            className={classes.sidebarToggle}
-            onClick={toggleSidebar}
-            aria-label={sidebarCollapsed ? '사이드바 펼치기' : '사이드바 접기'}
-            title={sidebarCollapsed ? '사이드바 펼치기' : '사이드바 접기'}
-          >
-            <IconLayoutSidebar size={18} stroke={ic.stroke} />
-          </button>
-        </AppShell.Section>
-        <AppShell.Section grow className={classes.navScroll}>
-          <SidebarNav items={visibleMockdata} pathname={pathname} collapsed={sidebarCollapsed} onExpand={expandSidebar} query={menuQuery}
-            loaded={myPermissionsLoaded || isPlatformMaster}
-            favoriteIds={favoriteIds} onToggleFavorite={toggleFavorite} onReorderFavorites={reorderFavorites} />
-        </AppShell.Section>
+        <SidebarNav items={visibleMockdata} pathname={pathname} navKey={location.key} collapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} onExpand={expandSidebar}
+          query={menuQuery} onClearQuery={clearMenuQuery} loaded={myPermissionsLoaded || isPlatformMaster} company={companySwitch}
+          favoriteIds={favoriteIds} onToggleFavorite={toggleFavorite} onReorderFavorites={reorderFavorites} />
       </AppShell.Navbar>
 
       <AppShell.Main className={`${classes.appMain} ${isDashboard ? classes.appMainDashboard : isInboundWorkspace ? classes.appMainInbound : ''}`}>
-        <div className={classes.pageTabs} data-shell-chrome="">
-         <div ref={tabsRowRef} className={classes.tabsRow} role="tablist" aria-label="열린 메뉴" onClickCapture={tabSort.onClickCapture}>
-          <button type="button" className={`${classes.pageTab} ${classes.homeTab} ${isDashboard ? classes.pageTabActive : ''}`}
-            title="대시보드" aria-label="대시보드" aria-current={isDashboard ? 'page' : undefined} onClick={() => navigate('/HomePage')}>
-            <IconHome size={16} stroke={ic.stroke} />
-          </button>
-          {sortedPageTabs.map((tab) => {
-            const label = findMenuLabel(mockdata, tab.path);
-            // 끌리는 탭의 원래 자리: 같은 크기의 빈 칸 (이름 · 닫기 없음)
-            if (tabSort.draggingId === tab.path) return <div key={tab.path} data-sort-id={tab.path} className={classes.tabPlaceholder} style={tabSort.placeholderSize} aria-hidden="true" />;
-            return (
-              <div key={tab.path} data-sort-id={tab.path} role="tab" aria-selected={pathname === tab.path} tabIndex={0}
-                className={`${classes.pageTab} ${pathname === tab.path ? classes.pageTabActive : ''}`}
-                {...tabSort.handleProps(tab.path)}
-                onClick={() => navigate(tab.path)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) navigate(tab.path); }}>
-                <span className={classes.pageTabLabel} title={label}>{label}</span>
-                <button type="button" className={classes.pageTabClose} aria-label={`${label} 닫기`}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={(event) => closePageTab(event, tab.path)}><IconX size={13} stroke={1.8} /></button>
-              </div>
-            );
-          })}
-         </div>
-         {/* 끌고 있는 탭: 화면 위에 따로 (그림자) */}
-         {tabSort.draggingId && createPortal(<div className={`${classes.pageTab} ${classes.pageTabActive} ${classes.tabFlying}`} style={tabSort.overlayStyle} aria-hidden="true">
-           <span className={classes.pageTabLabel}>{findMenuLabel(mockdata, tabSort.draggingId)}</span>
-           <span className={classes.pageTabClose}><IconX size={13} stroke={1.8} /></span>
-         </div>, document.body)}
-         <div className={classes.tabTools}>
-          <button type="button" className={classes.tabTool} title="새로고침" aria-label="지금 탭 새로고침"
-            onClick={() => refreshCurrentTab()} disabled={!pageCache[pathname] || undefined}>
-            <IconReload key={refreshSpin} className={refreshSpin ? classes.spin : undefined} size={16} stroke={ic.stroke} />
-          </button>
-          <Menu position="bottom-end" withinPortal shadow="none" classNames={{ dropdown: classes.moreTabsDropdown }}>
-            <Menu.Target>
-              <button type="button" className={classes.tabTool} title="탭 닫기"
-                aria-label={overflowPageTabs.length ? `탭 메뉴 · 나머지 열린 화면 ${overflowPageTabs.length}개` : '탭 메뉴'}>
-                <IconDots size={16} stroke={ic.stroke} />{overflowPageTabs.length > 0 && <span className={classes.moreCount}>{overflowPageTabs.length}</span>}
-              </button>
-            </Menu.Target>
-            <Menu.Dropdown>
-              {overflowPageTabs.length > 0 && <>
-                <div className={classes.moreTabsHeading}>열린 화면 {workTabs.length}개</div>
-                {overflowPageTabs.map((tab) => {
-                  const label = findMenuLabel(mockdata, tab.path);
-                  return <div className={classes.moreTabRow} key={tab.path}>
-                    <button type="button" className={classes.moreTabOpen} title={label} onClick={() => navigate(tab.path)}>
-                      <span>{label}</span>
-                    </button>
-                    <button type="button" className={classes.moreTabClose} aria-label={`${label} 닫기`}
-                      onClick={(event) => closePageTab(event, tab.path)}>×</button>
-                  </div>;
-                })}
-                <div className={classes.moreTabsDivider} />
-              </>}
-              <Menu.Item className={classes.closeAllItem} onClick={() => closeOtherTabs()}
-                disabled={!workTabs.some((tab) => tab.path !== pathname)}>현재 탭 제외 모두 닫기</Menu.Item>
-              <Menu.Item className={classes.closeAllItem} onClick={() => closeAllTabs()} disabled={!workTabs.length}>탭 모두 닫기</Menu.Item>
-            </Menu.Dropdown>
-          </Menu>
-         </div>
-        </div>
+        <PageTabs tabs={workTabs} pathname={pathname} homeActive={isDashboard} onOpen={navigate} onClose={closePageTab}
+          onCloseOthers={closeOtherTabs} onCloseAll={closeAllTabs} onReorder={commitTabOrder} />
         {/* 클래스 적용 */}
         <div className={`${classes.contentCard} ${isDashboard ? classes.dashboardContentCard : isInboundWorkspace ? classes.inboundContentCard : ''}`}>
           <MenuAccessContext.Provider value={menuAccessContextValue}>
@@ -1371,8 +1337,8 @@ function ApprovalBell({ summary, eappr, board, onOpen, onOpenEappr, onOpenBoard 
   return <Popover opened={opened} onChange={setOpened} position="bottom-end" offset={6} width={360} shadow="none" withinPortal>
     <Popover.Target>
       <button type="button" className={classes.bell} title={label} aria-label={label} onClick={toggle}>
-        <IconBell size={18} stroke={2} />
-        {count > 0 && <span className={classes.bellBadge}>{count > 99 ? '99+' : count}</span>}
+        <IconBell size={20} stroke={1.75} />
+        {count > 0 && <span className={classes.bellBadge} />}
       </button>
     </Popover.Target>
     <Popover.Dropdown className={classes.bellPanel}>

@@ -245,6 +245,7 @@ export default function InboundSearchPage() {
       notifications.show({ title: '조회 조건 확인', message: '시작일은 종료일보다 늦을 수 없습니다.', color: 'orange' });
       return;
     }
+    summaryKeyRef.current = '';   // [조회]는 조건이 같아도 서버에서 새로 받는다 (기억해 둔 쪽을 쓰지 않음)
     setFilters(Object.fromEntries(Object.entries(filterInputs).map(([key, value]) => [key, String(value || '').trim()])));
     setPage(1);
   }, [filterInputs]);

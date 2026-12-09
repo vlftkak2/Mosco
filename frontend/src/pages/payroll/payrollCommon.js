@@ -43,6 +43,32 @@ export function payItemsFrom(defs) {
     };
   });
 }
+// 보여 줄 급여(rows)에 맞춘 항목: 추가 항목은 급여에 남은 이름(pay_names — 마감된 급여) · 과세 기준(pay_limits)을 쓴다.
+// → 급여설정을 나중에 바꿔도 마감된 명세서는 그대로. 여러 달을 한 표로 볼 때 이름이 다르면 '통신비 / 통신수당'처럼 같이 적는다
+export const itemsForRows = (items, rows) => items.map((item) => {
+  const used = item.builtin ? [] : rows.filter((row) => Number(row?.[item.key] || 0) !== 0);
+  if (!used.length) return item;
+  const label = [...new Set(used.map((row) => row.pay_names?.[item.key] || item.label))].join(' / ');
+  const kept = used[used.length - 1].pay_limits || {};
+  const limit = item.key in kept ? kept[item.key] : item.limit;
+  const nontax = limit !== null && limit !== undefined;
+  return { ...item, label, limit, nontax, hint: nontax ? `비과세 ${manwon(limit)}` : '' };
+});
+
+// 보육수당 비과세 한도는 2026년부터 6세 이하 자녀 1명당 20만원 (서버 taxable_pay 와 같은 규칙)
+export const childcarePerChild = (payym) => String(payym || '') >= '2026-01';
+const limitOf = (item, slip) => (item.key === 'pay_childcare' && childcarePerChild(slip.payym) ? item.limit * (Number(slip.childcare_cnt) || 1) : item.limit);
+export const hintOf = (item, slip) => (item.key === 'pay_childcare' ? `비과세 ${manwon(limitOf(item, slip))}` : item.hint);
+
+// 금액 칸 글자 → 숫자만. 엑셀 값 '1,000,000.00' 을 붙여넣으면 소수점 아래는 반올림 (점을 그냥 지우면 100배가 된다)
+export const moneyDigits = (event) => {
+  const text = event.currentTarget.value;
+  const typedDot = event.nativeEvent?.data === '.';   // 손으로 누른 점은 무시
+  const [, whole, fraction] = (!typedDot && text.match(/^([^.]*)\.(\d*)\D*$/)) || [null, text, ''];
+  const digits = whole.replace(/\D/g, '');
+  return Number(fraction?.[0] || 0) >= 5 ? String(Number(digits) + 1) : digits;
+};
+
 // 보일 항목: 사용 중인 항목 + (삭제됐어도) rows 중 하나라도 금액이 있는 항목
 export const shownPayItems = (items, rows) => items.filter((item) => item.use || rows.some((row) => Number(row?.[item.key] || 0) !== 0));
 
@@ -64,14 +90,15 @@ const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '
 // 급여명세서(임금명세서) 인쇄: 새 창에 그려서 인쇄 대화상자를 연다.
 // 법정 기재사항: 성명 · 생년월일(사원번호) · 지급일 · 임금총액 · 항목별 금액 · 공제 내역 · 계산방법(적요)
 export function printPayslip(slip, companyName = '', payItems = payItemsFrom(null)) {
-  const payRows = payItems.filter((item) => Number(slip[item.key] || 0) !== 0);
+  const payRows = itemsForRows(payItems, [slip]).filter((item) => Number(slip[item.key] || 0) !== 0);
   const dedRows = DED_ITEMS.filter((item) => Number(slip[item.key] || 0) !== 0);
   const lines = Math.max(payRows.length, dedRows.length, 1);
-  const nontaxNote = payRows.filter((item) => item.nontax).map((item) => `${item.label} ${manwon(item.limit)}`).join(' · ');
+  const nontaxNote = payRows.filter((item) => item.nontax).map((item) => `${item.label} ${manwon(limitOf(item, slip))}`).join(' · ');
+  const manualNote = DED_ITEMS.filter((item) => (slip.ded_manual || []).includes(item.key)).map((item) => item.label).join(' · ');
   const body = Array.from({ length: lines }, (_, i) => {
     const p = payRows[i];
     const d = dedRows[i];
-    return `<tr><td>${p ? esc(p.label) + (p.nontax ? ` <small>(비과세 한도 ${esc(limitText(p.limit))})</small>` : '') : ''}</td><td class="n">${p ? won(slip[p.key]) : ''}</td>
+    return `<tr><td>${p ? esc(p.label) + (p.nontax ? ` <small>(비과세 한도 ${esc(limitText(limitOf(p, slip)))})</small>` : '') : ''}</td><td class="n">${p ? won(slip[p.key]) : ''}</td>
       <td>${d ? esc(d.label) : ''}</td><td class="n">${d ? won(slip[d.key]) : ''}</td></tr>`;
   }).join('');
   const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>급여명세서 ${esc(slip.payym)} ${esc(slip.username)}</title>
@@ -91,8 +118,9 @@ export function printPayslip(slip, companyName = '', payItems = payItemsFrom(nul
 <tfoot><tr class="sum"><td>지급 합계</td><td class="n">${won(slip.pay_total)}</td><td>공제 합계</td><td class="n">${won(slip.ded_total)}</td></tr></tfoot></table>
 <div class="net">실지급액 <b>${won(slip.net_pay)}</b> 원</div>
 <div class="note">계산방법: ${esc(slip.remark || '-')}<br>
-국민연금 · 건강보험은 기본급 ${won(slip.pay_base)}원 기준, 고용보험 · 소득세는 과세 지급액 ${won(slip.taxable)}원 기준 ${nontaxNote ? `(${esc(nontaxNote)}까지 월 비과세)` : ''}.<br>
-소득세는 근로소득 간이세액표(공제대상가족 ${esc(slip.family_cnt)}명 · 자녀 ${esc(slip.child_cnt)}명 · ${esc(slip.tax_rate)}%) 기준이며, 지방소득세는 소득세의 10%입니다.</div>
+국민연금 · 건강보험은 기본급 ${won(slip.pay_base)}원 기준, 고용보험 · 소득세는 과세 지급액 ${won(slip.taxable)}원 기준${nontaxNote ? ` (${esc(nontaxNote)}까지 월 비과세)` : ''}.<br>
+소득세는 근로소득 간이세액표(공제대상가족 ${esc(slip.family_cnt)}명 · 자녀 ${esc(slip.child_cnt)}명 · ${esc(slip.tax_rate)}%) 기준이며, 지방소득세는 소득세의 10%입니다.${manualNote ? `<br>
+${esc(manualNote)}: 위 계산 대신 회사가 따로 정한 금액입니다.` : ''}</div>
 <script>window.onload=function(){window.print();}</script>
 </body></html>`;
   const win = window.open('', '_blank', 'width=820,height=900');

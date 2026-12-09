@@ -260,6 +260,6 @@ export const krw = (value) => {
   return `${sign}${eok.toLocaleString('ko-KR')}억${man ? ` ${man.toLocaleString('ko-KR')}만` : ''}원`;
 };
 export const money = (value) => ({ value: krw(value), exact: `${Math.round(Number(value || 0)).toLocaleString('ko-KR')}원` });
-export const krwBig = (value) => krw(value).replace(/원$/, '');   // 카드 큰 숫자 (단위 '원'은 옆에 작게)
+export const krwBig = (value) => krw(value).replace(/원$/, '');   // 증감 금액 (단위 '원'은 따로 붙임)
 
 export const kitClasses = classes;

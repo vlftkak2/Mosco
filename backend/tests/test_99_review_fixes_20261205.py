@@ -134,6 +134,6 @@ def test_payroll_bulk_error_shows_name_and_empno(api, t01_user_empno):
         "payym": "2026-06", "paydate": "2026-06-25", "rows": [{"useremail": T01_USER, "slip": {"pay_base": -1}}]})
     assert response.status_code in (400, 409, 422), response.text
     detail = str(response.json().get("detail"))
-    assert f"{name}(사원번호 {t01_user_empno}) 급여:" in detail, detail
+    assert f"{name}(사원번호 {t01_user_empno})의 급여를 저장하지 못했습니다." in detail, detail
     assert T01_USER not in detail
     assert scalar("SELECT COUNT(*) FROM pay_slip01t WHERE companyid = 'T01' AND payym = '2026-06'") == 0

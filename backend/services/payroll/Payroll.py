@@ -4,6 +4,8 @@
   0) 지급항목 설정(메뉴 PAYROLL_ITEMS = PAYROLL 권한): 항목 추가 · 삭제 · 순서 · 전월 복사 여부.
      기본 항목은 pay_slip01t 칸, 추가 항목(x1, x2 …) 금액은 pay_slip01t.pay_extra(jsonb)에 둔다.
      금액이 있는 급여가 있는 항목은 지워도 행을 남겨(useyn = 'N') 지난 급여 · 급여대장 · 나의 급여에 그대로 보인다.
+     추가 항목의 이름 · 과세 기준은 급여마다 extra_info 에 남긴다: limit = 공제를 계산할 때 쓴 비과세 한도, label = 마감할 때 이름
+     → 설정을 나중에 바꿔도 마감된 명세서는 그대로. 마감취소하면 이름은 지금 설정을 따르고, 과세 기준은 다시 계산할 때 바뀐다.
   1) 전월 불러오기 : 그달 재직자 행을 만든다. 지난달 행이 있으면 고정값(가족 수 · 기본급 · 고정수당 · 계좌)을 복사,
                      연장근무 · 상여 같은 변동분은 0. 공제는 자동 계산.
   2) 입력 · 저장   : 변동분을 넣으면 화면이 /calc 로 공제를 다시 계산해 채운다 (공제 칸은 직접 고칠 수 있다).
@@ -13,12 +15,15 @@
 
 계산 규칙 (요율이 바뀌면 아래 표만 고친다)
   - 비과세: 식대 · 자가운전보조금 · 보육수당 · 연구수당(연구원 등 대상자) 각 월 20만원까지
+            보육수당은 2026년부터 6세 이하 자녀 1명당 20만원 (childcare_cnt)
   - 국민연금 = 기본급(상 · 하한 적용, 천원 미만 절사) × 근로자 요율   ← 4대보험 보수월액 = 기본급 (따로 입력하지 않는다)
   - 건강보험 = 기본급 × 근로자 요율,  장기요양 = 건강보험료 × (장기요양요율 ÷ 건강보험요율)
   - 고용보험 = 과세 지급액 × 0.9%
-  - 소득세   = 국세청 근로소득 간이세액표(과세 지급액 · 공제대상가족 수) − 자녀 공제, × 원천징수 비율(80/100/120%)
+  - 소득세   = 국세청 근로소득 간이세액표(과세 지급액 · 공제대상가족 수) − 자녀 공제, × 원천징수 비율(80/100/120%). 1,000원 미만이면 떼지 않는다(소액부징수)
   - 지방소득세 = 소득세 × 10%
   - 모든 공제액은 10원 미만 절사
+  - 직접 입력한 공제(ded_manual)는 다시 계산하지 않는다. 장기요양 · 지방소득세는 직접 입력한 건강보험 · 소득세를 따라간다.
+    다음 달 불러오기: 4대보험 0원(면제)은 계속, 국민연금 · 건강 · 장기요양 금액은 같은 해 안에서만 이어진다 (_carry_manual)
 """
 import json
 import re
@@ -41,10 +46,13 @@ MENU_MY = "PAYROLL_MY"          # 나의 급여
 PAY_FIELDS = ("pay_base", "pay_position", "pay_duty", "pay_overtime", "pay_bonus", "pay_leave", "pay_etc",
               "pay_meal", "pay_car", "pay_childcare", "pay_research")
 DED_FIELDS = ("ded_pension", "ded_health", "ded_care", "ded_employ", "ded_income", "ded_local", "ded_etc")
-BASIS_FIELDS = ("base_monthly", "family_cnt", "child_cnt", "tax_rate")
+MANUAL_FIELDS = DED_FIELDS[:-1]   # 자동 계산하는 공제 (기타공제는 늘 직접 입력)
+BASIS_FIELDS = ("base_monthly", "family_cnt", "child_cnt", "tax_rate", "childcare_cnt")
 TEXT_FIELDS = ("bankname", "accountno", "remark")
 # 전월 불러오기 때 복사하는 칸 (변동분 · 공제는 빼고)
 COPY_FIELDS = BASIS_FIELDS + ("pay_base", "pay_position", "pay_duty", "pay_meal", "pay_car", "pay_childcare", "pay_research", "bankname", "accountno")
+CHILDCARE_PER_CHILD_FROM = "2026-01"   # 보육수당 비과세: 이 귀속월부터 자녀 1명당 20만원 (그 전은 직원당 20만원)
+MIN_INCOME_TAX = 1_000   # 소액부징수: 한 달 소득세가 이보다 적으면 떼지 않는다
 NONTAX_LIMIT = {"pay_meal": 200_000, "pay_car": 200_000, "pay_childcare": 200_000, "pay_research": 200_000}
 PAY_LABELS = {"pay_base": "기본급", "pay_position": "직책수당", "pay_duty": "업무분담수당", "pay_overtime": "연장근무수당",
               "pay_bonus": "상여", "pay_leave": "연차수당", "pay_etc": "기타지급", "pay_meal": "식대", "pay_car": "자가운전보조금",
@@ -56,6 +64,7 @@ MAX_CUSTOM = 30                                    # 회사별 추가 항목 (�
 INSURANCE_RATES = {
     2025: {"pension": 0.045, "health": 0.03545, "care": (0.9182, 7.09), "employ": 0.009},
     2026: {"pension": 0.0475, "health": 0.03595, "care": (0.9448, 7.19), "employ": 0.009},
+    2027: {"pension": 0.05, "health": 0.03595, "care": (0.9994, 7.19), "employ": 0.009},
 }
 # 국민연금 기준소득월액 상 · 하한 (적용 시작 귀속월 → (하한, 상한)) — 매년 7월에 바뀐다
 PENSION_LIMITS = [("2025-07", 400_000, 6_370_000), ("2026-07", 410_000, 6_590_000)]
@@ -128,6 +137,11 @@ def _extra(slip: dict) -> dict:
     return slip.get("pay_extra") or {}
 
 
+def _kept(slip: dict, what: str) -> dict:
+    """급여에 남긴 추가 항목 기준: what = limit(비과세 한도) · label(마감할 때 이름) → {키: 값}."""
+    return {k: v[what] for k, v in (slip.get("extra_info") or {}).items() if what in v}
+
+
 def pay_sum(slip: dict) -> int:
     """지급 합계 = 기본 항목 칸 + 추가 항목(pay_extra)."""
     return sum(int(slip.get(f) or 0) for f in PAY_FIELDS) + sum(int(v or 0) for v in _extra(slip).values())
@@ -135,12 +149,14 @@ def pay_sum(slip: dict) -> int:
 
 def taxable_pay(slip: dict, limits: dict | None = None) -> int:
     """과세 지급액 = 지급 합계 − 비과세(식대 · 자가운전 · 보육 · 연구 각 20만원까지 + 추가 항목 중 비과세는 그 한도까지).
-    limits: 추가 항목 키 → 월 비과세 한도 (None 또는 없으면 과세)."""
-    limits = limits or {}
+    limits: 추가 항목 키 → 월 비과세 한도 (None 또는 없으면 과세). 급여에 남긴 기준(extra_info)이 있으면 그것이 먼저."""
+    limits = {**(limits or {}), **_kept(slip, "limit")}
     total = 0
     for field in PAY_FIELDS:
         amount = int(slip.get(field) or 0)
         limit = NONTAX_LIMIT.get(field)
+        if field == "pay_childcare" and str(slip.get("payym") or "") >= CHILDCARE_PER_CHILD_FROM:
+            limit *= int(slip.get("childcare_cnt") or 1)
         total += max(0, amount - limit) if limit else amount
     for key, value in _extra(slip).items():
         amount = int(value or 0)
@@ -189,33 +205,49 @@ def income_tax(payym: str, monthly: int, family: int, children: int, rate: int) 
     children = max(0, int(children or 0))
     credit = 0 if children == 0 else one if children == 1 else two + extra * (children - 2)
     tax = max(0, tax - credit)
-    return _floor10(tax * (int(rate or 100) / 100))
+    tax = _floor10(tax * (int(rate or 100) / 100))
+    return tax if tax >= MIN_INCOME_TAX else 0
 
 
 def calc_deductions(payym: str, slip: dict, limits: dict | None = None) -> dict:
-    """공제 자동 계산 (기타공제는 그대로 둔다). 국민연금 · 건강보험은 기본급 기준 (기본급이 없으면 과세 지급액)."""
+    """공제 자동 계산 (기타공제는 그대로 둔다). 국민연금 · 건강보험은 기본급 기준 (기본급이 없으면 과세 지급액).
+    slip['ded_manual'] 에 있는 칸은 직접 입력한 값 그대로."""
     payym = _check_ym(payym)
+    slip = {**slip, "payym": payym}
+    manual = set(slip.get("ded_manual") or ())
+
+    def pick(field: str, auto: int) -> int:
+        return int(slip.get(field) or 0) if field in manual else auto
+
     year = int(payym[:4])
     rates = INSURANCE_RATES.get(year) or INSURANCE_RATES[max(INSURANCE_RATES) if year > max(INSURANCE_RATES) else min(INSURANCE_RATES)]
     taxable = taxable_pay(slip, limits)
     if pay_sum(slip) <= 0:
         # 지급이 없는 달(무급휴직 등)은 보험료 · 세금도 떼지 않는다
-        return {**{f: 0 for f in DED_FIELDS}, "ded_etc": int(slip.get("ded_etc") or 0)}
+        return {**{f: pick(f, 0) for f in MANUAL_FIELDS}, "ded_etc": int(slip.get("ded_etc") or 0)}
     basis = int(slip.get("pay_base") or 0) or taxable
     _, low, high = _pick(PENSION_LIMITS, payym)
     pension_basis = min(max(basis, low), high) // 1000 * 1000 if basis > 0 else 0
-    health = _floor10(basis * rates["health"])
+    health = pick("ded_health", _floor10(basis * rates["health"]))
     care_rate, health_rate = rates["care"]
-    tax = income_tax(payym, taxable, slip.get("family_cnt") or 1, slip.get("child_cnt") or 0, slip.get("tax_rate") or 100)
+    tax = pick("ded_income", income_tax(payym, taxable, slip.get("family_cnt") or 1, slip.get("child_cnt") or 0, slip.get("tax_rate") or 100))
     return {
-        "ded_pension": _floor10(pension_basis * rates["pension"]),
+        "ded_pension": pick("ded_pension", _floor10(pension_basis * rates["pension"])),
         "ded_health": health,
-        "ded_care": _floor10(health * care_rate / health_rate),
-        "ded_employ": _floor10(taxable * rates["employ"]),
+        "ded_care": pick("ded_care", _floor10(health * care_rate / health_rate)),
+        "ded_employ": pick("ded_employ", _floor10(taxable * rates["employ"])),
         "ded_income": tax,
-        "ded_local": _floor10(tax * 0.1),
+        "ded_local": pick("ded_local", _floor10(tax * 0.1)),
         "ded_etc": int(slip.get("ded_etc") or 0),
     }
+
+
+def _carry_manual(base: dict, payym: str) -> dict:
+    """다음 달로 이어 갈 직접 입력 공제 {칸: 금액}. 0원(면제 대상)은 계속 이어지고, 금액은 요율이 바뀌는 새해 전까지만.
+    고용보험 금액 · 소득세 · 지방소득세는 그달 지급액에 따라 달라 매달 새로 계산한다."""
+    same_year = base["payym"][:4] == payym[:4]
+    return {f: int(base[f]) for f in ("ded_pension", "ded_health", "ded_care", "ded_employ")
+            if f in (base["ded_manual"] or ()) and (not base[f] or (same_year and f != "ded_employ"))}
 
 
 def _totals(slip: dict, limits: dict | None = None) -> dict:
@@ -253,6 +285,7 @@ def _clean(data: dict, defs: list | None = None) -> dict:
         out["family_cnt"] = int(data.get("family_cnt") or 1)
         out["child_cnt"] = int(data.get("child_cnt") or 0)
         out["tax_rate"] = int(data.get("tax_rate") or 100)
+        out["childcare_cnt"] = int(data.get("childcare_cnt") or 1)
     except (TypeError, ValueError) as error:
         raise ValueError("공제대상가족 수 · 자녀 수는 숫자로 입력해 주세요.") from error
     if not 1 <= out["family_cnt"] <= 20:
@@ -261,9 +294,15 @@ def _clean(data: dict, defs: list | None = None) -> dict:
         raise ValueError("자녀 수는 공제대상가족 수(본인 포함)보다 1명 이상 적어야 합니다.")
     if out["tax_rate"] not in (80, 100, 120):
         raise ValueError("원천징수 비율은 80 · 100 · 120% 중에서 골라 주세요.")
+    if not 1 <= out["childcare_cnt"] <= 20:
+        raise ValueError("보육수당을 받는 6세 이하 자녀 수는 1~20명으로 입력해 주세요.")
+    manual = data.get("ded_manual")
+    out["ded_manual"] = [f for f in MANUAL_FIELDS if isinstance(manual, list) and f in manual]
     out["base_monthly"] = out["pay_base"]   # 보수월액 칸은 기록용: 항상 기본급과 같다
     given = data.get("pay_extra") if isinstance(data.get("pay_extra"), dict) else {}
-    extra = {}
+    # 과세 기준: 화면이 마지막 공제 계산(/calc) 때 받은 값을 그대로 돌려보낸다 (계좌만 고쳐 저장하면 예전 기준 유지). 없으면 지금 설정
+    basis = data.get("pay_limits") if isinstance(data.get("pay_limits"), dict) else {}
+    extra, info = {}, {}
     for item in defs or ():
         key = item["key"]
         if item["builtin"] or (key not in data and key not in given):
@@ -273,14 +312,16 @@ def _clean(data: dict, defs: list | None = None) -> dict:
             raise ValueError(f"{item['label']} 금액은 0 이상으로 입력해 주세요.")
         if amount:
             extra[key] = amount
-    out["pay_extra"] = extra
+            limit = basis.get(key, item["limit"])
+            info[key] = {"limit": limit if limit is None or (type(limit) is int and 0 <= limit <= 10_000_000) else item["limit"]}
+    out["pay_extra"], out["extra_info"] = extra, info
     for field, size in (("bankname", 50), ("accountno", 50), ("remark", 200)):
         out[field] = str(data.get(field) or "").strip()[:size]
     return out
 
 
 # ── DB ─────────────────────────────────────────────────────────────
-_SLIP_COLS = ", ".join(("s.payym", "s.useremail", "s.paydate") + tuple(f"s.{f}" for f in BASIS_FIELDS + PAY_FIELDS + DED_FIELDS + TEXT_FIELDS) + ("s.pay_extra", "s.closeyn"))
+_SLIP_COLS = ", ".join(("s.payym", "s.useremail", "s.paydate") + tuple(f"s.{f}" for f in BASIS_FIELDS + PAY_FIELDS + DED_FIELDS + TEXT_FIELDS) + ("s.pay_extra", "s.extra_info", "s.ded_manual", "s.closeyn"))
 _USER_COLS = """COALESCE(u.username, s.useremail) AS username, COALESCE(u.empno, '') AS empno, COALESCE(u.team, '') AS team,
                 COALESCE(u.position, '') AS position, COALESCE(u.worktype, 'REGULAR') AS worktype, u.birthdate, u.hiredate, u.retiredate"""
 
@@ -294,6 +335,8 @@ def _out(row: dict, limits: dict | None = None) -> dict:
     """화면용 한 줄: 추가 항목 금액은 키 그대로 펼친다 (x1: 50000) — 화면은 기본 · 추가 항목을 같은 방식으로 읽는다."""
     item = {k: (v.isoformat() if isinstance(v, date) else v) for k, v in row.items()}
     item["pay_extra"] = dict(_extra(row))
+    item.pop("extra_info", None)
+    item["pay_limits"], item["pay_names"] = _kept(row, "limit"), _kept(row, "label")
     for key, value in item["pay_extra"].items():
         item.setdefault(key, value)
     item.update(_totals(row, limits))
@@ -531,10 +574,10 @@ def calc(user: dict, payym: str, data: dict) -> dict:
     _require(user)
     with _db.connect() as connection, connection.cursor() as cursor:
         defs = _item_defs(cursor, user["companyid"])
-    slip = _clean(data, defs)
+    slip = _clean({**data, "pay_limits": None}, defs)   # 계산은 늘 지금 설정으로
     limits = _limits(defs)
     result = calc_deductions(payym, slip, limits)
-    return {**result, **_totals({**slip, **result}, limits)}
+    return {**result, **_totals({**slip, **result, "payym": payym}, limits), "pay_limits": limits}
 
 
 def generate(user: dict, payym: str, paydate: date) -> dict:
@@ -557,7 +600,7 @@ def generate(user: dict, payym: str, paydate: date) -> dict:
         copy_fields = BASIS_FIELDS + copy_pay + ("bankname", "accountno")
         # 직원마다 가장 가까운 급여: 이번 달 이전 것이 있으면 그것, 없으면 이후 가장 가까운 달 (지난 급여를 거꾸로 입력할 때)
         cursor.execute(
-            f"""SELECT DISTINCT ON (useremail) useremail, {', '.join(copy_fields)}, pay_extra
+            f"""SELECT DISTINCT ON (useremail) useremail, payym, {', '.join(copy_fields + MANUAL_FIELDS)}, pay_extra, ded_manual
                   FROM pay_slip01t
                  WHERE companyid = %s AND payym <> %s AND useremail = ANY(%s)
                  ORDER BY useremail, (payym > %s), CASE WHEN payym < %s THEN payym END DESC, payym""",
@@ -568,11 +611,15 @@ def generate(user: dict, payym: str, paydate: date) -> dict:
         for target in targets:
             base = prev.get(target["email"])
             slip = {f: 0 for f in PAY_FIELDS + DED_FIELDS}
-            slip.update({"base_monthly": 0, "family_cnt": 1, "child_cnt": 0, "tax_rate": 100, "bankname": "", "accountno": "", "remark": "", "pay_extra": {}})
+            slip.update({"base_monthly": 0, "family_cnt": 1, "child_cnt": 0, "tax_rate": 100, "childcare_cnt": 1, "bankname": "", "accountno": "", "remark": "",
+                         "pay_extra": {}, "extra_info": {}, "ded_manual": []})
             if base:
                 copied += 1
                 slip.update({f: base[f] for f in copy_fields})
                 slip["pay_extra"] = {k: v for k, v in _extra(base).items() if k in copy_extra and v}
+                slip["extra_info"] = {k: {"limit": limits.get(k)} for k in slip["pay_extra"]}
+                carried = _carry_manual(base, payym) if pay_sum(slip) > 0 else {}
+                slip.update(carried, ded_manual=list(carried))
             year, month = payym.split("-")
             slip["remark"] = f"{year}년 {int(month)}월 급여"
             slip["base_monthly"] = slip["pay_base"]
@@ -582,11 +629,11 @@ def generate(user: dict, payym: str, paydate: date) -> dict:
     return {"created": len(targets), "copied": copied}
 
 
-_WRITE_FIELDS = BASIS_FIELDS + PAY_FIELDS + DED_FIELDS + TEXT_FIELDS + ("pay_extra",)
+_WRITE_FIELDS = BASIS_FIELDS + PAY_FIELDS + DED_FIELDS + TEXT_FIELDS + ("pay_extra", "extra_info", "ded_manual")
 
 
 def _values(slip: dict) -> list:
-    return [Json(slip.get(f) or {}) if f == "pay_extra" else slip[f] for f in _WRITE_FIELDS]
+    return [Json(slip[f]) if f in ("pay_extra", "extra_info", "ded_manual") else slip[f] for f in _WRITE_FIELDS]
 
 
 def _insert(cursor, user: dict, payym: str, email: str, paydate: date, slip: dict):
@@ -670,10 +717,22 @@ def delete(user: dict, payym: str, email: str) -> dict:
 
 
 def set_close(user: dict, payym: str, close: bool) -> dict:
-    """마감 / 마감취소: 그달 전체."""
+    """마감 / 마감취소: 그달 전체. 마감할 때 추가 항목 이름을 급여에 남기고, 마감취소하면 지운다 (이미 마감된 급여를 또 마감해도 이름은 그대로)."""
     _require(user)
     companyid, payym = user["companyid"], _check_ym(payym)
     with _db.connect() as connection, connection.cursor() as cursor:
+        _is_closed(cursor, companyid, payym)   # 그달 행 잠금: 저장 중인 급여가 끝난 뒤 새로 읽는다
+        cursor.execute("SELECT useremail, extra_info, pay_extra FROM pay_slip01t WHERE companyid = %s AND payym = %s AND closeyn <> %s",
+                       (companyid, payym, "Y" if close else "N"))
+        rows = _rows(cursor)
+        defs = {d["key"]: d for d in _item_defs(cursor, companyid)} if rows else {}
+        for row in rows:
+            kept, info = _kept(row, "limit"), {}
+            for key in row["pay_extra"]:
+                item = defs.get(key) or {"label": key, "limit": None}
+                info[key] = {"limit": kept.get(key, item["limit"]), **({"label": item["label"]} if close else {})}
+            cursor.execute("UPDATE pay_slip01t SET extra_info = %s WHERE companyid = %s AND payym = %s AND useremail = %s",
+                           (Json(info), companyid, payym, row["useremail"]))
         cursor.execute(
             """UPDATE pay_slip01t SET closeyn = %s, updatedat = CURRENT_TIMESTAMP, updated_by = %s
                 WHERE companyid = %s AND payym = %s""",

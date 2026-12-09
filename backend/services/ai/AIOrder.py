@@ -18,6 +18,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from config import JWT_SECRET_KEY  # Loads backend/.env before the AI settings are read.
 import db as _shared_db
+from services.masterdata import Prepaid
 
 logger = logging.getLogger(__name__)
 SEOUL = timezone(timedelta(hours=9), name="KST")
@@ -341,8 +342,13 @@ def _reserve_request(
 
                 # 고객사관리의 AI 월 호출 한도: 이번 달 성공한 분석 + 지금 대기 · 분석 중인 요청 (실패는 비용 0이라 빼고 센다)
                 # [새 주문으로 저장] 복사본(error_type 'reorder_copy')은 AI 를 다시 부르지 않아 비용 0 → 횟수에서 뺀다
+                # 충전식 고객사는 월 기본 제공 + 충전 횟수로 본다 (한도 0 = AI 사용 중지만 그대로 적용)
+                prepaid = Prepaid.rates(cursor, companyid)["prepaid"]
+                shortage = Prepaid.ai_check(cursor, companyid, "ORDER")
+                if shortage:
+                    raise AIOrderError(status.HTTP_429_TOO_MANY_REQUESTS, shortage)
                 monthly_limit = _company_monthly_limit(cursor, companyid)
-                if monthly_limit is not None:
+                if monthly_limit is not None and not (prepaid and monthly_limit):
                     month_start = datetime(day.year, day.month, 1, tzinfo=SEOUL)
                     cursor.execute(
                         """SELECT (SELECT COUNT(*) FROM aiorderanalysis01t
@@ -403,6 +409,8 @@ def month_quota(companyid: str) -> dict[str, Any]:
     try:
         with db, db.cursor() as cursor:
             limit = _company_monthly_limit(cursor, companyid)
+            rate = Prepaid.rates(cursor, companyid)
+            prepaid = {**Prepaid.ai_state(cursor, companyid, rate), "order_cost": rate["ai_order_cost"]} if rate["prepaid"] and limit != 0 else None
             cursor.execute(
                 """SELECT (SELECT COUNT(*) FROM aiorderanalysis01t WHERE companyid = %s AND created_at >= %s AND status = 'succeeded'
                                   AND COALESCE(error_type, '') <> 'reorder_copy'),
@@ -413,7 +421,7 @@ def month_quota(companyid: str) -> dict[str, Any]:
     finally:
         db.close()
     used, running = int(used or 0), int(running or 0)
-    return {"month": month.strftime("%Y-%m"), "monthly_limit": limit, "used": used, "running": running,
+    return {"month": month.strftime("%Y-%m"), "monthly_limit": limit, "used": used, "running": running, "prepaid": prepaid,
             "remaining": None if limit is None else max(0, limit - used - running)}
 
 
@@ -890,6 +898,9 @@ def _update_analysis_audit(
                     )
                 if cursor.rowcount != 1:
                     raise RuntimeError("AI order audit request row is missing")
+                if status_value == "succeeded":   # 성공한 분석만 AI 횟수에서 뺀다 (충전식 고객사)
+                    cursor.execute("SELECT useremail FROM aiorderanalysis01t WHERE companyid = %s AND request_id = %s", (companyid, request_id))
+                    Prepaid.ai_use(cursor, companyid, "ORDER", request_id, cursor.fetchone()[0])
     finally:
         connection.close()
 

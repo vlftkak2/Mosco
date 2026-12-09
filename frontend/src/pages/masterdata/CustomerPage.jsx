@@ -894,6 +894,7 @@ export default function CustomerPage() {
   const currentTotalRef = useRef(0);
   const currentTotalFilterKeyRef = useRef(null);
   const forceTotalNextRef = useRef(false);
+  const draftEditedRef = useRef(false);   // 저장하지 않은 입력이 있으면 목록을 새로 받아도 상세 입력칸을 덮지 않는다
   const pageCount = useMemo(
     () => Math.max(1, Math.ceil(total / pageSize)),
     [pageSize, total],
@@ -1076,7 +1077,7 @@ export default function CustomerPage() {
   }, [loadCustomers]);
 
   useEffect(() => {
-    if (isNew) return;
+    if (isNew || draftEditedRef.current) return;
     const selected = customers.find(
       (customer) => customer.customercode === selectedCode,
     );
@@ -1085,6 +1086,7 @@ export default function CustomerPage() {
   }, [customers, isNew, selectedCode]);
 
   const selectCustomer = useCallback((customer) => {
+    draftEditedRef.current = false;
     setSelectedCode(customer.customercode);
     setDraft(customer);
     setIsNew(false);
@@ -1096,10 +1098,19 @@ export default function CustomerPage() {
   const closeOpeningBalances = useCallback(() => setOpeningModalOpen(false), []);
 
   const handleQueryChange = useCallback((value) => setQuery(value), []);
+  // [조회]는 조건이 같아도 서버에서 새로 받는다 (기억해 둔 쪽을 비움)
   const handleSearch = useCallback(() => {
+    customerCacheEpochRef.current += 1;
+    customerPageCacheRef.current.clear();
+    customerPageRequestsRef.current.clear();
+    if (page === 1 && query.trim() === appliedQuery) {
+      void loadCustomers(true);
+      return;
+    }
+    forceTotalNextRef.current = true;
     setPage(1);
     setAppliedQuery(query.trim());
-  }, [query]);
+  }, [appliedQuery, loadCustomers, page, query]);
   const handleStatusChange = useCallback((value) => {
     setStatusFilter(value || "전체");
     setPage(1);
@@ -1113,6 +1124,7 @@ export default function CustomerPage() {
     setPage(1);
   }, []);
   const updateDraft = useCallback((field, value) => {
+    draftEditedRef.current = true;
     setDraft((current) => ({ ...current, [field]: value }));
   }, []);
   // 사용중지 경고: 미수 · 미지급 잔액(부가세 포함)이 남은 거래처를 사용중지로 바꾸면 확인을 받는다 (막지는 않음, 수금 · 지급은 계속 가능)
@@ -1161,6 +1173,7 @@ export default function CustomerPage() {
         ...authConfig(),
         params: { companyid },
       });
+      draftEditedRef.current = false;
       setDraft({ ...emptyCustomer(), customercode: data.customercode });
       setSelectedCode(null);
       setIsNew(true);
@@ -1255,6 +1268,7 @@ export default function CustomerPage() {
       );
       if (data.success === false)
         throw new Error(data.message || "저장하지 못했습니다.");
+      draftEditedRef.current = false;
       // 승인 통제: 승인요청으로 보관됨 (승인되면 반영). 새 거래처는 입력칸을 비워 다시 요청하지 않게
       if (isApprovalPending(data)) {
         notifyApprovalPending(data);
@@ -1325,7 +1339,7 @@ export default function CustomerPage() {
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "거래처");
     XLSX.utils.book_append_sheet(workbook, guideSheet, "작성안내");
-    XLSX.writeFile(workbook, "거래처_일괄등록_양식.xlsx");
+    XLSX.writeFile(workbook, "거래처관리_일괄등록_양식.xlsx");
   }, [banks]);
 
   const exportCustomers = useCallback(async () => {
@@ -1372,10 +1386,10 @@ export default function CustomerPage() {
       applyExcelHeaderStyle(worksheet, headers.length);
       worksheet["!cols"] = [...CUSTOMER_EXCEL_COLUMNS.map((column) => ({ wch: column.width })), { wch: 17 }, { wch: 10 }, { wch: 17 }, { wch: 10 }];
       const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, worksheet, "거래처목록");
+      XLSX.utils.book_append_sheet(workbook, worksheet, "거래처관리");
       const now = kstDate(); // 파일 이름 날짜: 한국 시간 기준 (toISOString 은 UTC 라 새벽에는 전날로 찍힌다)
       const date = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
-      XLSX.writeFile(workbook, `거래처목록_${date}.xlsx`);
+      XLSX.writeFile(workbook, `거래처관리_${date}.xlsx`);
       notifications.show({
         title: "엑셀 다운로드 완료",
         message: `${(data.data || []).length.toLocaleString()}건을 저장했습니다.`,
@@ -1452,12 +1466,19 @@ export default function CustomerPage() {
             return {
               customer,
               excelRow: rowIndex + 2,
+              hasContent: Object.entries(row).some(([header, value]) => {
+                const field = CUSTOMER_HEADER_LOOKUP.get(excelHeaderKey(header));
+                const text = String(value ?? "").trim();
+                if (!field || !text || ["tradetype", "ownertype", "useryn"].includes(field)) return false;
+                return !(["openingreceivable", "openingpayable", "creditlimit"].includes(field) && Number(text) === 0);
+              }),
               bankError: Boolean(importedBankValue && !bankMatch),
               openingError: openingReceivable === null || openingPayable === null,
               creditError: creditLimit === undefined,
             };
           })
-          .filter(({ customer }) => customer.customercode || customer.customername);
+          // 빈 줄(구분 · 사용여부 같은 기본값만 있는 줄 포함)만 건너뛴다. 거래처명만 빠진 줄은 아래에서 사유와 함께 알려 준다
+          .filter(({ hasContent }) => hasContent);
 
         if (!imported.length)
           throw new Error(

@@ -28,6 +28,13 @@ const isValidDate = ([year, month, day]) => {
   return m >= 1 && m <= 12 && d >= 1 && candidate.getFullYear() === y && candidate.getMonth() === m - 1 && candidate.getDate() === d;
 };
 
+// 붙여넣은 글자가 날짜 하나 전체면 [년, 월, 일], 아니면 null. 2026-12-01 · 2026.12.1 · 2026/12/01 · 2026년 12월 1일 · 20261201 (뒤의 시각은 무시)
+const parsePastedDate = (text) => {
+  const match = /^(\d{4})(\d{2})(\d{2})$/.exec(text)
+    || /^(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})\s*[.일]?(?:[T\s]\s*\d{1,2}:\d{2}.*)?$/.exec(text);
+  return match ? [match[1], match[2].padStart(2, '0'), match[3].padStart(2, '0')] : null;
+};
+
 const segmentRange = (index) => [[0, 4], [5, 7], [8, 10]][index];
 
 export default function ErpDateInput({
@@ -37,6 +44,7 @@ export default function ErpDateInput({
   onFocus,
   onClick,
   onBlur,
+  onPaste,
   label,
   disabled,
   required,
@@ -121,15 +129,27 @@ export default function ErpDateInput({
   };
 
   const handleChange = (event) => {
-    // Permit paste of a complete ISO date; normal typing is handled per segment below.
+    // 숫자 입력은 아래 handleKeyDown, 날짜 전체 붙여넣기는 handlePaste 가 맡는다. 여기는 일부만 붙여넣은 경우 등 —
+    // 결과가 정확히 YYYY-MM-DD 일 때만 받는다 (두 날짜가 섞인 '2026-12-01-10-01' 같은 값은 버리고 원래 값을 둔다)
     const pasted = event.currentTarget.value;
-    const parts = splitDate(pasted);
-    if (isValidDate(parts)) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(pasted) && isValidDate(splitDate(pasted))) {
       setDraft(pasted);
       notify(pasted);
       segmentRef.current = 0;
       typedSegmentRef.current = { index: -1, text: '' };
     }
+  };
+
+  // 날짜 전체를 붙여넣으면 커서가 년 · 월 · 일 어디에 있든 통째로 바꾼다. 없는 날짜(2026-02-30)면 원래 값 그대로
+  const handlePaste = (event) => {
+    onPaste?.(event);
+    if (event.defaultPrevented || props.readOnly) return;
+    const parts = parsePastedDate((event.clipboardData?.getData('text') || '').trim());
+    if (!parts) return;
+    event.preventDefault();
+    if (!isValidDate(parts)) return;
+    commitParts(parts);
+    requestAnimationFrame(() => focusSegment(0));
   };
 
   const handleKeyDown = (event) => {
@@ -238,6 +258,7 @@ export default function ErpDateInput({
         typedSegmentRef.current = { index, text: '' };
       }}
       onChange={handleChange}
+      onPaste={handlePaste}
       onKeyDown={handleKeyDown}
       onBlur={(event) => {
         onBlur?.(event);

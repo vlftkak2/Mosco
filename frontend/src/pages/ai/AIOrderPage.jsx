@@ -35,6 +35,13 @@ const authConfig = () => ({ headers: { Authorization: `Bearer ${localStorage.get
 // 이번 달 AI 분석 횟수 (고객사관리의 AI 월 호출 한도 · 성공한 분석만 셈 · 같은 파일을 다시 올려 저장된 결과를 쓰면 안 셈) — 버튼 옆 작은 글자
 function AIQuotaText({ quota }) {
   if (!quota) return null;
+  if (quota.prepaid) {   // 충전식 고객사: 월 기본 제공 + 충전 횟수
+    const { free_left: free, balance, order_cost: cost } = quota.prepaid;
+    const left = free + Math.max(0, balance);
+    return <span className={`${classes.aiqText} ${left < cost ? classes.aiqTextFull : ''}`} title={`기본 제공 ${free}회 + 충전 ${balance}회 · 성공한 분석만 차감합니다`}>
+      AI 남은 횟수 <b>{left.toLocaleString('ko-KR')}회</b> · 1건 {cost}회
+    </span>;
+  }
   const month = Number(String(quota.month).slice(5, 7));
   const used = quota.used + quota.running;
   const unlimited = quota.monthly_limit === null || quota.monthly_limit === undefined;

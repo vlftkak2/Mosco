@@ -445,6 +445,57 @@ def leave_ledger(user: dict, year: int | None = None) -> dict:
     return {"year": year, "today": today.isoformat(), "items": rows}
 
 
+def ledger_leaves(user: dict, email: str, year: int) -> dict:
+    """연차관리 › 직원 휴가 내역: 그 해(시작일 기준) 승인된 휴가 전부 (차감하지 않는 휴가 포함). 신청사유는 싣지 않는다."""
+    _require(user, MENU_LEAVE_LEDGER, "연차관리")
+    with _db.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            """SELECT docno, content, completed_at FROM eappr_doc01t
+                WHERE companyid = %s AND created_by = %s AND formcode = 'LEAVE' AND status = 'APPROVED' AND LEFT(content->>'date_from', 4) = %s
+                ORDER BY content->>'date_from' DESC, docno DESC""",
+            (user["companyid"], email, str(year)),
+        )
+        docs = _rows(cursor)
+    return {"items": [{"docno": d["docno"], "kind_label": LEAVE_KINDS.get(d["content"].get("kind"), d["content"].get("kind")),
+                       "deduct": d["content"].get("kind") in DEDUCT_KINDS, "approved_at": d["completed_at"],
+                       **{k: d["content"].get(k) for k in ("date_from", "date_to", "time_from", "time_to", "days")}} for d in docs]}
+
+
+def cancel_leave(user: dict, docno: str, reason: str) -> dict:
+    """승인된 휴가 취소 (연차관리 담당자): 문서를 반려 상태로 바꿔 연차를 되돌린다. 기존 승인 기록은 두고 마지막 단계로 취소 기록을 덧붙인다.
+    본인 휴가는 다른 담당자가 취소한다 (결재선이 본인뿐이라 스스로 승인된 휴가만 본인이 취소 가능)."""
+    _require(user, MENU_LEAVE_LEDGER, "연차관리")
+    companyid, actor = user["companyid"], user.get("email")
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("취소 사유를 입력해 주세요.")
+    with _db.connect() as connection, connection.cursor() as cursor:
+        status, _step, writer = _lock_doc(cursor, companyid, docno)
+        cursor.execute("SELECT formcode FROM eappr_doc01t WHERE companyid = %s AND docno = %s", (companyid, docno))
+        if cursor.fetchone()[0] != "LEAVE":
+            raise ValueError("휴가신청서만 취소할 수 있습니다.")
+        if status != "APPROVED":
+            raise ValueError("승인된 휴가만 취소할 수 있습니다. 화면을 새로 조회해 주세요.")
+        cursor.execute("SELECT MAX(step), BOOL_OR(approver <> %s) FROM eappr_step01t WHERE companyid = %s AND docno = %s", (writer, companyid, docno))
+        last, others = cursor.fetchone()
+        if writer == actor and others:
+            raise PermissionError("본인 휴가는 직접 취소할 수 없습니다. 다른 담당자에게 요청해 주세요.")
+        name = _user_names(cursor, companyid).get(actor, {}).get("name", actor)
+        # updated_by 를 비워 두면 결재완료함(본인이 결재한 문서)에는 들어가지 않는다 — 관리자 반려와 같게
+        cursor.execute(
+            """INSERT INTO eappr_step01t (companyid, companyname, docno, step, approver, status, acted_at, comment, created_by)
+               VALUES (%s, (SELECT companyname FROM company01t WHERE companyid = %s), %s, %s, %s, 'REJECTED', CURRENT_TIMESTAMP, %s, %s)""",
+            (companyid, companyid, docno, (last or 0) + 1, actor, f"[승인 취소 · {name}] {reason}"[:500], actor),
+        )
+        cursor.execute(
+            """UPDATE eappr_doc01t SET status = 'REJECTED', current_step = NULL, completed_at = CURRENT_TIMESTAMP,
+                      updatedat = CURRENT_TIMESTAMP, updated_by = %s
+               WHERE companyid = %s AND docno = %s""",
+            (actor, companyid, docno),
+        )
+    return {"success": True, "status": "REJECTED"}
+
+
 # ── 양식 내용 검사 ─────────────────────────────────────────────────
 def _date(value, label: str) -> date:
     try:

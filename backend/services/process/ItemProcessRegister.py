@@ -487,7 +487,10 @@ def get_document(companyid: str, processno: str):
             (companyid, processno),
         )
         blocked_outputs = cursor.fetchall()
-        header["can_edit"] = bool(any(detail["linetype"] == "PRODUCT" for detail in details) and not blocked_outputs)
+        output_lines = [d["lineno"] for d in details if d["linetype"] == "PRODUCT"
+                        and not any(c["parentlineno"] == d["lineno"] for c in details if c["linetype"] == "PRODUCT")]
+        header["can_edit"] = bool(output_lines and not blocked_outputs
+                                  and not _reserving_requests(cursor, companyid, processno, output_lines))
         header["delete_lock_label"], header["delete_lock"], header["delete_lock_docs"] = _delete_lock(
             cursor, companyid, processno, header.get("processdate"))
     sources = []
@@ -499,6 +502,32 @@ def get_document(companyid: str, processno: str):
         else:
             products_by_source.setdefault(detail["sourcelineno"], []).append(detail)
     return {"header": header, "sources": sources}
+
+
+def _reserving_requests(cursor, companyid: str, processno: str, output_lines, lock: bool = False) -> list[str]:
+    """이 가공전표의 가공품 재고를 예약한 대기 중 승인요청 번호 (매출 · 반품 요청 등).
+    가공전표를 고쳐 저장하면 가공품 순번이 다시 매겨져, 요청이 가리키던 순번에 다른 제품이 들어갈 수 있다 → 수정 · 삭제를 막는다.
+    lock=True: 가공품 재고 행을 먼저 잠근다 (매출 요청도 재고 행을 잠그고 예약하므로 둘이 순서대로 처리된다)."""
+    lines = sorted({int(line) for line in output_lines})
+    if not lines:
+        return []
+    if lock:
+        cursor.execute(
+            """SELECT 1 FROM CurrentStock01t
+               WHERE companyid=%s AND sourcetype IN ('INBOUND','PROCESS') AND sourceno=%s AND sourceline = ANY(%s)
+               ORDER BY sourcetype, sourceno, sourceline FOR UPDATE""",
+            (companyid, processno, lines),
+        )
+    taken = reservation_module.reserved_by_others(
+        cursor, companyid, [(t, processno, line) for line in lines for t in ("INBOUND", "PROCESS")])
+    return sorted({no.strip() for requests in taken.values() for no in requests.split(",") if no.strip()})
+
+
+def _ensure_not_reserved(cursor, companyid: str, processno: str, output_lines, action: str) -> None:
+    requests = _reserving_requests(cursor, companyid, processno, output_lines, lock=True)
+    if requests:
+        raise ValueError(f"{processno} 가공품이 승인 대기 중인 요청({', '.join(requests)})에 들어 있어 가공전표를 {action}할 수 없습니다. "
+                         "요청이 승인 · 반려 · 취소된 뒤 다시 시도해 주세요.")
 
 
 def _delete_lock(cursor, companyid: str, processno: str, processdate) -> tuple[str | None, str | None, list[dict]]:
@@ -539,6 +568,12 @@ def _delete_lock(cursor, companyid: str, processno: str, processdate) -> tuple[s
         names = "·".join(found["kind"] for found in used)
         return (f"{names} 사용 · 삭제 불가",
                 f"가공품이 {names}에 사용되어 가공전표를 삭제할 수 없습니다. {names} 전표를 먼저 삭제해 주세요.", used)
+    # 가공품이 승인 대기 중인 요청(매출 등)에 들어 있으면 수정 · 삭제 불가
+    requests = _reserving_requests(cursor, companyid, processno, outputs)
+    if requests:
+        return ("승인 대기 · 삭제 불가",
+                "가공품이 승인 대기 중인 요청에 들어 있어 가공전표를 삭제할 수 없습니다. 요청이 승인 · 반려 · 취소된 뒤 다시 시도해 주세요.",
+                [{"kind": "승인요청", "nos": requests[:20], "count": len(requests)}])
     # 가공품 재고가 주문 · 확정 가공계획에 잡혀 있으면 삭제 불가 (ensure_not_linked 와 같은 규칙)
     cursor.execute(
         f"""SELECT {linked_orders_sql('s')} FROM CurrentStock01t s
@@ -593,6 +628,8 @@ def _restore_document_for_edit(cursor, companyid: str, processno: str, actor: st
         raise ValueError("가공전표의 가공품 내역을 찾을 수 없습니다.")
     # 가공품이 주문에 연결됐거나 확정 계획에 잡혀 있으면 수정하지 않는다
     ensure_not_linked(cursor, companyid, {(t, processno, line) for line in output_lines for t in ("INBOUND", "PROCESS")}, action="수정")
+    # 가공품이 승인 대기 중인 요청에 들어 있으면 수정하지 않는다 (다시 저장하면 순번이 바뀌어 승인 때 다른 제품이 나간다)
+    _ensure_not_reserved(cursor, companyid, processno, output_lines, "수정")
 
     # 가공품 재고를 지웠다가 다시 만들므로, 담당자가 적은 비고를 순번별로 보관했다가 되돌린다
     kept_remarks: dict[int, str] = {}
@@ -1537,6 +1574,7 @@ def delete_documents(companyid: str, processnos: list[str], actor: str | None = 
                     )
             ensure_not_linked(cursor, companyid, {(t, processno, line) for line in output_lines for t in ("INBOUND", "PROCESS")},
                               action="삭제")
+            _ensure_not_reserved(cursor, companyid, processno, output_lines, "삭제")
             for output_line in output_lines:
                 cursor.execute(
                     """DELETE FROM CurrentStock01t

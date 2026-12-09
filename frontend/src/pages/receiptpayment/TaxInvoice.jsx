@@ -1,4 +1,4 @@
-// 세금계산서 발행 (메뉴: 자금 › 계산서 관리 › 세금계산서 발행, MenuID TAX_INVOICE) — 볼타 API 대리 정발행
+// 전자세금계산서 (메뉴: 매출 › 계산서관리 › 전자세금계산서, MenuID TAX_INVOICE) — 볼타 API 대리 정발행
 // 화면 틀은 급여등록과 같다 (Payroll.module.css 를 그대로 쓴다)
 //   위  : ‹ 2026년 11월 › · 연동 환경 · 진행 단계(인증서 등록 → 매출 선택 → 발행 · 확인) · [인증서 등록] / 그달 합계 5칸
 //   왼쪽: [발행할 매출 | 발행 내역 | 이용료] 목록
@@ -64,8 +64,8 @@ const INVOICE_COLUMNS = [
 const USAGE_COLUMNS = [
   { key: 'ym', label: '월', width: 140, align: 'center' },
   { key: 'issued', label: '발행', width: 120, align: 'right' }, { key: 'canceled', label: '수정발행', width: 120, align: 'right' },
-  { key: 'failed', label: '실패', width: 120, align: 'right' },
-  { key: 'count', label: '합계', width: 120, align: 'right' }, { key: 'fee', label: '이용료(원, 부가세 별도)', width: 190, align: 'right' },
+  { key: 'failed', label: '실패(무료)', width: 120, align: 'right' },
+  { key: 'count', label: '이용 건수', width: 120, align: 'right' }, { key: 'fee', label: '이용료(원, 부가세 별도)', width: 190, align: 'right' },
 ];
 const ALIGN = { center: pc.center, right: pc.num };
 
@@ -280,7 +280,8 @@ export default function TaxInvoice() {
     if (row.invoiceno) return '';
     if (row.pending) return '승인 대기 중';
     const lack = row.missing.filter((m) => m !== '이메일').map((m) => SHORT[m] || m);
-    if (lack.length) return `${lack.join(' · ')} 없음`;
+    // 번호가 적혀 있는데 부족 목록에 있으면 틀린 번호 → '없음'이 아니라 '확인 필요'
+    if (lack.length) return `${lack.join(' · ')} ${row.businessno && lack.includes('사업자번호') ? '확인 필요' : '없음'}`;
     if (row.supplyamt <= 0) return '금액 없음';
     return '';
   };
@@ -327,7 +328,13 @@ export default function TaxInvoice() {
   const toggleAll = () => setPicked(allPicked ? new Set() : new Set(selectable.map((r) => r.receiptno)));
 
   const ready = Boolean(setup?.configured && !setup?.missing?.length && setup?.issuer?.cert_ok);
+  // 충전식 고객사: 발행 뒤 잔액 · 부족 허용 금액을 넘으면 일부만 발행되지 않게 미리 막는다 (서버도 장마다 검사)
+  const billing = setup?.billing;
+  const issueFee = groups.length * (billing?.issue_fee || 0);
+  const short = Boolean(billing?.prepaid && issueFee && billing.balance - issueFee < -billing.overdraft);
+  const balanceRow = (fee) => (billing?.prepaid ? [['충전금 잔액', `${won(billing.balance)}원 → ${won(billing.balance - fee)}원`]] : []);
   const problems = [
+    short && `충전금이 부족합니다 (잔액 ${won(billing.balance)}원). 충전금내역에서 충전해 주세요.`,
     !setup?.configured && '세금계산서 서비스를 준비하고 있습니다. 관리자에게 문의해 주세요.',
     setup?.missing?.length > 0 && `회사정보에서 ${withJosa(setup.missing.join(' · '), '을/를')} 입력해 주세요.`,
     setup?.configured && !setup?.missing?.length && !setup?.issuer?.cert_ok && '위의 [인증서 등록]으로 공동인증서를 먼저 등록해 주세요.',
@@ -389,6 +396,7 @@ export default function TaxInvoice() {
       setCancelOpen(false);
       notifications.show({ title: '수정발행 접수', message: '수정발행 요청이 접수되었습니다. 발행이 완료되면 매출전표를 다시 수정할 수 있습니다.', color: 'green' });
       void loadMonth(ym);
+      void loadSetup();
     } catch (error) { fail('수정발행 실패', error, '수정발행을 보내지 못했습니다.'); } finally { setBusy(false); }
   };
 
@@ -415,7 +423,7 @@ export default function TaxInvoice() {
 
   return <Box className={`${simpleTheme.simple} ${simpleTheme.noIcons} ${sharedClasses.pageShell} ${userClasses.page}`}>
     <Box component="nav" className={userClasses.breadcrumb}>
-      <Text component="span" className={userClasses.breadcrumbParent}>자금</Text>
+      <Text component="span" className={userClasses.breadcrumbParent}>매출</Text>
       <Text component="span" className={userClasses.breadcrumbChevron}>›</Text>
       <Text component="span" className={userClasses.breadcrumbCurrent}>전자세금계산서</Text>
     </Box>
@@ -498,7 +506,7 @@ export default function TaxInvoice() {
                 };
                 const titles = { customer: row.customname, item: row.itemtext, email: emailOf(row),
                   state: row.pending && !row.invoiceno ? `승인 대기 중인 요청(${row.pending})이 처리된 뒤 발행할 수 있습니다`
-                    : why ? `거래처관리에서 ${withJosa(row.missing.join(' · '), '을/를')} 입력해 주세요` : row.invoiceno || '' };
+                    : why ? `거래처관리에서 ${withJosa(row.missing.join(' · '), '을/를')} 확인해 주세요` : row.invoiceno || '' };
                 return <tr key={row.receiptno} className={`${on ? pc.selected : ''} ${row.invoiceno ? ti.done : ''}`} onClick={() => { if (!row.invoiceno && !why) toggle(row); }}>
                   {TARGET_COLUMNS.map((c, i) => bodyCell(TARGET_COLUMNS, targetCols, i, content[c.key], {
                     title: titles[c.key], className: c.key === 'box' ? ti.boxCell : '', onClick: c.key === 'box' ? (e) => e.stopPropagation() : undefined,
@@ -622,7 +630,7 @@ export default function TaxInvoice() {
                 <button type="button" className={pc.linkBtn} onClick={() => { setManagerEmail(setup?.manageremail || ''); setEmailOpen(true); }}>변경</button>
               </div>
             </div>
-            <p className={ti.notice}>공급자 정보는 한 번만 등록해 두시면 모든 세금계산서에 동일하게 적용됩니다.<br />상호, 사업자번호, 대표자는 [회사정보]에 등록된 정보로 표시됩니다.<br />이용료는 발행 1건당 {won(setup?.fee)}원(부가세 별도)이며, 국세청 처리에 실패한 건에도 동일하게 부과됩니다.</p>
+            <p className={ti.notice}>공급자 정보는 한 번만 등록해 두시면 모든 세금계산서에 동일하게 적용됩니다.<br />상호, 사업자번호, 대표자는 [회사정보]에 등록된 정보로 표시됩니다.<br />이용료는 정발행 {won(setup?.billing?.issue_fee)}원, 수정발행 {won(setup?.billing?.amend_fee)}원(부가세 별도)이며, 발행에 실패한 건은 받지 않습니다.</p>
           </div>
         </div>
         <div className={pc.saveBar}>
@@ -697,7 +705,8 @@ export default function TaxInvoice() {
       <ConfirmSummary rows={[
         ['작성일자', writeDate], ['구분', `${purpose === 'CLAIM' ? '청구' : '영수'} · ${taxtype === 'TAXABLE' ? '과세' : '영세율'}`],
         ['공급가액', `${won(sum.supply)}원`], ['세액', `${won(sum.vat)}원`],
-        ['이용료', `${won(groups.length * (setup?.fee || 0))}원 (부가세 별도)`],
+        ['이용료', `${won(issueFee)}원 (부가세 별도)`],
+        ...balanceRow(issueFee),
       ]} />
     </ConfirmActionModal>
 
@@ -735,7 +744,8 @@ export default function TaxInvoice() {
         ['차감 금액', `−${won(selected?.totalamt)}원`],
         ['작성일자', <input key="d" type="date" className={`${pc.input} ${ti.dateInput}`} value={cancelDate} min={selected?.writedate} max={today}
           onChange={(e) => setCancelDate(e.currentTarget.value)} aria-label="수정발행 작성일자" />],
-        ['이용료', `${won(setup?.fee || 0)}원 (부가세 별도)`],
+        ['이용료', `${won(setup?.billing?.amend_fee || 0)}원 (부가세 별도)`],
+        ...balanceRow(setup?.billing?.amend_fee || 0),
       ]} />
     </ConfirmActionModal>
   </Box>;

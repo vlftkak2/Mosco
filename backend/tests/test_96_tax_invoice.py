@@ -112,16 +112,15 @@ def sale(api, day="2026-11-05", qty=2, weight=200, unitprice="1500"):
 def test_build_items_detail_receipt_rows_and_month_total():
     day = date(2026, 11, 5)
     one_receipt = [{"receiptno": "S1", "receptdate": day, "lines": [
-        {"name": "SPCC", "spec": "1.2 × 1219 × 2438", "qty": 3, "supplyamt": "10000.40", "vat": "1000.04"},
-        {"name": "SECC", "qty": 1, "supplyamt": 5000, "vat": 500}],
+        {"lineno": 1, "name": "SPCC", "spec": "1.2 × 1219 × 2438", "qty": 3, "supplyamt": "10000.40", "vat": "1000.04"},
+        {"lineno": 2, "name": "SECC", "qty": 1, "supplyamt": 5000, "vat": 500}],
         "expenses": [{"name": "운반비", "supplyamt": 20000, "vat": 2000}],
-        "returns": [{"name": "SPCC", "supplyamt": 1000, "vat": 100}]}]
+        "returns": [{"orglineno": 1, "name": "SPCC", "qty": 1, "supplyamt": "1000.70", "vat": "100.07"}]}]
     items = tax_module.build_items(one_receipt, day, "TAXABLE")
-    assert [i["name"] for i in items] == ["SPCC", "SECC", "운반비", "반품 SPCC"]
-    assert items[0] == {"date": "2026-11-05", "name": "SPCC", "supplyCost": 10000, "tax": 1000,
-                        "specification": "1.2 × 1219 × 2438", "quantity": 3.0}
-    assert "quantity" not in items[3] and items[3]["supplyCost"] == -1000
-    assert tax_module.check_amounts(items, "TAXABLE") == (34000, 3400)
+    assert [i["name"] for i in items] == ["SPCC", "SECC", "운반비"]   # 반품은 따로 적지 않고 원래 품목 줄에서 뺀다
+    assert items[0] == {"date": "2026-11-05", "name": "SPCC", "supplyCost": 9000, "tax": 900,
+                        "specification": "1.2 × 1219 × 2438", "quantity": 2.0}
+    assert tax_module.check_amounts(items, "TAXABLE") == (34000, 3400)   # 9,000 + 5,000 + 20,000
 
     many = [{"receiptno": f"S{n}", "receptdate": day, "lines": [{"name": "A", "supplyamt": 100, "vat": 10},
                                                                {"name": "B", "supplyamt": 100, "vat": 10}]} for n in range(3)]
@@ -134,6 +133,70 @@ def test_build_items_detail_receipt_rows_and_month_total():
         tax_module.check_amounts(items, "ZERO_RATE")
     with pytest.raises(ValueError, match="0원 이하"):
         tax_module.check_amounts([{"supplyCost": -10, "tax": -1}], "TAXABLE")
+
+
+def test_build_items_never_sends_minus_lines():
+    """음수 줄이 있는 세금계산서는 볼타에서 '계약의 해제' 수정발행이 안 된다 → 음수 줄은 만들지 않고, 합계는 그대로 (12/08)."""
+    day = date(2026, 11, 5)
+
+    def receipt(no, *lines, expenses=(), returns=()):
+        return {"receiptno": no, "receptdate": day, "expenses": list(expenses), "returns": list(returns),
+                "lines": [{"lineno": n, "name": name, "qty": qty, "supplyamt": s, "vat": s // 10} for n, (name, qty, s) in enumerate(lines, 1)]}
+
+    def back(line, qty, s):
+        return {"orglineno": line, "name": "X", "qty": qty, "supplyamt": s, "vat": s // 10}
+
+    def built(*receipts):
+        return [(i["name"], i["supplyCost"], i["tax"], i.get("quantity")) for i in tax_module.build_items(list(receipts), day, "TAXABLE")]
+
+    discount = {"name": "할인", "supplyamt": -500, "vat": -50}
+    # 전량 반품한 품목은 빠지고, 두 번 나눠 반품해도 합쳐서 뺀다
+    assert built(receipt("S1", ("A", 2, 2000), ("B", 5, 5000), returns=[back(1, 2, 2000), back(2, 1, 1000), back(2, 1, 1000)])) \
+        == [("B", 3000, 300, 3.0)]
+    # 음수 기타비용(할인) → 전표 1줄로, 여러 전표 중 하나가 음수 → 월 합계 1줄로 묶는다
+    assert built(receipt("S2", ("A", 2, 2000), expenses=[discount])) == [("A", 1500, 150, None)]
+    assert built(receipt("S3", ("A", 2, 2000)), receipt("S4", expenses=[discount])) == [("11월 매출 합계 (전표 2건)", 1500, 150, None)]
+    # 원래 줄을 못 찾은 반품도 금액에서는 빠뜨리지 않는다
+    assert built(receipt("S5", ("A", 2, 2000), returns=[back(9, 1, 1000)])) == [("A", 1000, 100, None)]
+
+
+def test_return_before_issue_is_netted_into_its_line(api, fake):
+    no = sale(api, day="2026-11-11")            # 2매 200kg · 300,000원
+    response = api.post("/api/outbound-return/receipts", json={"receptdate": "2026-11-12", "orgreceiptno": no, "description": "",
+                                                               "manager": "", "items": [{"orglineno": 1, "qty": "1", "weight": "100"}]})
+    assert response.status_code in (200, 201), response.text[:300]
+    target = next(t for t in ok(api.get("/api/taxinvoice/targets", params={"date_from": "2026-11-01", "date_to": "2026-11-30"}))["items"]
+                  if t["receiptno"] == no)
+    assert (target["supplyamt"], target["vat"], target["returncnt"]) == (150000, 15000, 1)
+    assert issue(api, [no])["results"][0]["status"] == "REQUESTED"
+    (item,) = fake.sent[-1][0]["items"]
+    assert (item["supplyCost"], item["tax"], item["quantity"]) == (150000, 15000, 1.0) and "반품" not in item["name"]
+
+
+def test_wrong_buyer_number_or_long_email_is_stopped_before_sending(api, fake):
+    """번호가 틀린 거래처 · 100자를 넘는 이메일은 볼타로 보내지 않는다 (거절 건도 이용료에 들어가므로)."""
+    no = sale(api, day="2026-11-13")
+    execute("UPDATE customer01t SET businessno = '2208162518' WHERE companyid = %s AND customercode = 'C001'", (C,))
+    row = next(t for t in ok(api.get("/api/taxinvoice/targets", params={"date_from": "2026-11-01", "date_to": "2026-11-30"}))["items"]
+               if t["receiptno"] == no)
+    assert row["missing"] == ["사업자등록번호"]
+    result = issue(api, [no])["results"][0]
+    assert result["status"] == "FAILED" and "사업자등록번호가 올바르지 않습니다" in result["message"]
+    execute("UPDATE customer01t SET businessno = '2208162517' WHERE companyid = %s AND customercode = 'C001'", (C,))
+    result = issue(api, [no], email="a" * 95 + "@b.test")["results"][0]
+    assert result["status"] == "FAILED" and "이메일" in result["message"]
+    assert fake.sent == [] and not one("SELECT 1 FROM taxinvoice01t WHERE companyid = %s AND receiptnos @> ARRAY[%s]::varchar[]", (C, no))
+
+
+def test_issuer_not_linked_when_number_changes_during_registration(api, fake, monkeypatch):
+    def register(bizno, name, ceo):
+        execute("UPDATE company01t SET businessno = '999-99-99999' WHERE companyid = %s", (C,))
+        return {"issuerId": "issuer-old-number"}
+    monkeypatch.setattr(bolta, "register_issuer", register)
+    execute("UPDATE company01t SET tax_issuerid = NULL, tax_issuerenv = NULL WHERE companyid = %s", (C,))
+    with pytest.raises(ValueError, match="방금 변경"):
+        tax_module.certificate_url({"companyid": C, "menuids": [tax_module.MENU], "email": "a@t01.test"})
+    assert one("SELECT tax_issuerid FROM company01t WHERE companyid = %s", (C,))["tax_issuerid"] is None
 
 
 def test_webhook_signature_rules():
@@ -157,7 +220,7 @@ def test_issue_webhook_protection_and_cancel(api, fake):
     assert result["status"] == "REQUESTED", result
     inv = invoice(result["invoiceno"])
     key = inv["issuancekey"]
-    assert (inv["status"], inv["supplyamt"], inv["vat"], inv["fee"]) == ("REQUESTED", 300000, 30000, tax_module.FEE_PER_INVOICE) and key.startswith("KEY")
+    assert (inv["status"], inv["supplyamt"], inv["vat"], inv["fee"]) == ("REQUESTED", 300000, 30000, 150) and key.startswith("KEY")
     body, clientref = fake.sent[-1]
     # 요청자 관리번호: 회사-임의값-계산서번호 (데이터를 지워 번호가 다시 시작돼도 볼타에서 겹치지 않게), DB 에 저장한 값과 같다
     assert clientref.startswith("T01-") and clientref.endswith(inv["invoiceno"]) and clientref != f"T01-{inv['invoiceno']}"
@@ -207,7 +270,7 @@ def test_issue_webhook_protection_and_cancel(api, fake):
                    VALUES (%s, 'x', 'TXLIVE0004', '2026-10-31', 'CLAIM', 'TAXABLE', 'C001', 'x', '1234567890', 'a@b.c',
                            1000, 100, 1100, 'ISSUED', 'test', 'ref-TXLIVE0004', '2026-11-02 10:00+09', 100, 90)""", (C,))
         after = usage_now()
-        assert tuple(a - b for a, b in zip(after, before)) == (1, 1, 2, 200)
+        assert tuple(a - b for a, b in zip(after, before)) == (1, 1, 1, 100)
         other = usage_now(T02_MASTER)
         execute("DELETE FROM taxinvoice01t WHERE companyid = %s AND invoiceno LIKE 'TXLIVE%%'", (C,))
         assert usage_now(T02_MASTER) == other                           # 다른 회사 숫자는 우리 회사 발행과 무관
@@ -449,6 +512,8 @@ def test_target_amount_rounds_per_line_like_invoice(api, fake):
     assert (target["supplyamt"], target["vat"]) == (2000, 200)                # 원 미만 버림 (12/06): 줄마다 1000.60 → 1000, 합계 2001.20 → 2001 이 아님
     preview = ok(api.post("/api/taxinvoice/preview", json={"writedate": "2026-11-20", "groups": [{"customcode": "C001", "receiptnos": [no]}]}))
     assert (preview["groups"][0]["supplyamt"], preview["groups"][0]["vat"]) == (2000, 200)
+    # 억지로 바꾼 금액을 되돌린다 (안 그러면 뒤 테스트의 정합성 검사가 이 전표에서 걸린다)
+    execute("UPDATE outbound02t SET supplyamt = 150000, vat = 15000 WHERE companyid = %s AND receiptno = %s", (C, no))
 
 
 def test_certificate_registration_runs_once_on_double_click(api, fake, monkeypatch):

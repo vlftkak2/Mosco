@@ -112,7 +112,9 @@ def test_22_amount_thresholds(api):
                              json=outbound_payload("2026-11-05", [outbound_line(key, 4, 400, unitprice="1000")], expenses=expense))))
     assert req_row(rq)["amount"] == D(600_000) and req_row(rq)["payload"]["amounts"] == {"goods": "400000", "expenses": "200000"}
     outno = approve(api, rq)
-    # 매출 수정: 새 금액 50만원(< 60만) → 바로, 70만원 → 요청
+    # 매출 수정: 바꾸기 전 · 후 중 큰 금액으로 본다 (12/08) → 60만 전표를 50만으로 줄여도 요청, 50만이 된 뒤 50만 저장은 바로, 70만원 → 요청
+    approve(api, pending(ok(api.put("/api/outbound-register/receipts", REQ, json=outbound_payload("2026-11-05", [outbound_line(key, 5, 500, unitprice="1000")],
+                                                                                                  receiptno=outno, is_new=False)))))
     direct(ok(api.put("/api/outbound-register/receipts", REQ, json=outbound_payload("2026-11-05", [outbound_line(key, 5, 500, unitprice="1000")],
                                                                                     receiptno=outno, is_new=False))))
     rq = pending(ok(api.put("/api/outbound-register/receipts", REQ, json=outbound_payload("2026-11-05", [outbound_line(key, 7, 700, unitprice="1000")],

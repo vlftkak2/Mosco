@@ -16,6 +16,7 @@ import sharedClasses from '../../styles/pages/ManagementShared.module.css';
 import classes from '../../styles/pages/CustomerPage.module.css';
 import own from '../../styles/pages/Workplace.module.css';
 import { apiErrorMessage } from '../../utils/apiError';
+import { formatBusinessNo, validBusinessNo } from '../../utils/businessNo';
 import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } });
@@ -27,22 +28,13 @@ const errorText = (error, fallback) => apiErrorMessage(error, fallback);
 const digits = (value) => String(value || '').replace(/\D/g, '');
 const dateOnly = (value) => (value ? String(value).slice(0, 10) : '');
 
-// 사업자등록번호 · 법인등록번호 검증번호 (서버와 같은 규칙)
-const validBusinessNo = (value) => {
-  const d = digits(value);
-  if (d.length !== 10) return false;
-  const weights = [1, 3, 7, 1, 3, 7, 1, 3, 5];
-  let total = weights.reduce((sum, weight, index) => sum + Number(d[index]) * weight, 0);
-  total += Math.floor((Number(d[8]) * 5) / 10);
-  return (10 - (total % 10)) % 10 === Number(d[9]);
-};
+// 법인등록번호 검증번호 (서버와 같은 규칙)
 const validCorporationNo = (value) => {
   const d = digits(value);
   if (d.length !== 13) return false;
   const total = [...d.slice(0, 12)].reduce((sum, digit, index) => sum + Number(digit) * (index % 2 === 0 ? 1 : 2), 0);
   return (10 - (total % 10)) % 10 === Number(d[12]);
 };
-const formatBusinessNo = (value) => { const d = digits(value).slice(0, 10); return [d.slice(0, 3), d.slice(3, 5), d.slice(5)].filter(Boolean).join('-'); };
 const formatCorporationNo = (value) => { const d = digits(value).slice(0, 13); return [d.slice(0, 6), d.slice(6)].filter(Boolean).join('-'); };
 
 let postcodeScriptPromise;

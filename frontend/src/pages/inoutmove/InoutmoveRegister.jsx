@@ -870,7 +870,7 @@ export default function InoutmoveRegister() {
     applyExcelHeaderStyle(worksheet, Object.keys(exportRows[0] || {}).length);
     XLSX.utils.book_append_sheet(workbook, worksheet, '재고이동상세');
     // Same naming as the other downloads: <name>_YYYYMMDD (local date).
-    XLSX.writeFile(workbook, `재고이동_${today().replaceAll('-', '')}.xlsx`);
+    XLSX.writeFile(workbook, `재고이동등록_${today().replaceAll('-', '')}.xlsx`);
   }, [items, fromWarehouse, toWarehouse]);
 
   useEffect(() => {

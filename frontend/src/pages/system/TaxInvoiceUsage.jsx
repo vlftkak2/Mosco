@@ -1,5 +1,5 @@
 // 세금계산서 이용현황 (어드민 › 모니터링 · 모스코 전용 메뉴) - 라이선스현황과 같은 모양 · 표 중심 한 화면
-// 고객사별 월 발행 건수 · 이용료 (발행 내역 기준: 발행완료 + 발행 실패(우리 쪽 문제 제외), 작성일자의 달, 부가세 별도). 이번 달은 진행 중 (서버: services/masterdata/TaxInvoiceUsage.py).
+// 고객사별 월 발행 건수 · 이용료 (발행 내역 기준: 발행완료만, 실패는 0원, 작성일자의 달, 부가세 별도). 이번 달은 진행 중 (서버: services/masterdata/TaxInvoiceUsage.py).
 //  ① 요약 카드: 이용 고객사 · 발행 건수 · 이번 달 이용료 · 누적 이용료
 //  ② 월별 요약: 이용료 · 지난달 대비 · 이용 고객사 · 정발행 · 수정발행 · 발행 실패 · 합계 건수
 //  ③ 고객사별 이용료: 분기별 / 월별 탭 · 이번 달 이용료 큰 순 · 12곳씩 페이지
@@ -75,12 +75,13 @@ function SummaryTable({ data }) {
   const count = (value) => (toNumber(value) ? cases(value) : zero);
   const rows = [
     { label: '이용료', strong: true, cell: (row) => won(row.fee), total: won(sum('fee')) },
+    { label: '월말 청구(후불)', cell: (row) => (row.bill ? won(row.bill) : zero), total: won(sum('bill')) },
     { label: '지난달 대비', cell: (row, index) => (index === 0 ? zero : changeText(toNumber(row.fee) - toNumber(trend[index - 1].fee))), total: '' },
     { label: '이용 고객사', cell: (row) => `${row.companies}곳`, total: '' },
     { label: '정발행', cell: (row) => count(row.issued), total: cases(sum('issued')) },
     { label: '수정발행', cell: (row) => count(row.canceled), total: cases(sum('canceled')) },
-    { label: '발행 실패', cell: (row) => count(row.failed), total: cases(sum('failed')) },
-    { label: '합계 건수', cell: (row) => count(row.count), total: cases(sum('count')) },
+    { label: '발행 실패(무료)', cell: (row) => count(row.failed), total: cases(sum('failed')) },
+    { label: '이용 건수', cell: (row) => count(row.count), total: cases(sum('count')) },
   ];
   return <div className={classes.summaryScroll}>
     <table className={`${classes.table} ${classes.summaryTable}`} style={gridStyle(cols)}>
@@ -143,13 +144,13 @@ function CompanySection({ data }) {
   const gridColumns = useMemo(() => [RANK, { key: 'name', label: '고객사', width: 170 }, { key: 'status', label: '상태', width: 92 },
     { key: 'cert', label: '인증서 만료일', width: 112 },
     ...columns.map((column) => ({ key: `${view}-${column.key}`, label: column.label, width: view === 'quarter' ? 130 : 108 })),
-    { key: 'count', label: '발행 건수', width: 96 }, { key: 'total', label: '합계', width: 124 }, { key: 'share', label: '비중', width: 76 }], [columns, view]);
+    { key: 'count', label: '이용 건수', width: 96 }, { key: 'bill', label: '월말 청구', width: 110 }, { key: 'total', label: '합계', width: 124 }, { key: 'share', label: '비중', width: 76 }], [columns, view]);
   const cols = useResizableColumns(gridColumns);
   const head = (index) => gridColumns[index];
   const notes = [summary.cert_soon_count ? `인증서 30일 안 만료 ${summary.cert_soon_count}곳` : '', summary.expired_count ? `인증서 만료 ${summary.expired_count}곳` : '']
     .filter(Boolean).join(' · ');
 
-  return <Section title="고객사별 이용료" sub={`발행 준비 ${summary.ready_count}곳${notes ? ` · ${notes}` : ''} · 1건 ${amount(data.fee_per_invoice)}원 (부가세 별도)`} className={classes.companyPanel}
+  return <Section title="고객사별 이용료" sub={`발행 준비 ${summary.ready_count}곳${notes ? ` · ${notes}` : ''} · 부가세 별도`} className={classes.companyPanel}
     tools={<div className={classes.viewTabs} role="tablist" aria-label="보기">
       {COMPANY_VIEWS.map((item) => <button key={item.value} type="button" role="tab" aria-selected={view === item.value}
         className={`${classes.viewTab} ${view === item.value ? classes.viewTabActive : ''}`} onClick={() => setView(item.value)}>{item.label}</button>)}
@@ -167,7 +168,8 @@ function CompanySection({ data }) {
               title={view === 'quarter' ? `${column.months.map((month) => `${monthNo(month)}월`).join(' · ')}${column.current ? ' · 진행 중인 달 포함' : ''}` : undefined}>
               {column.label}{column.current ? <small>(진행 중)</small> : null}
             </ResizeHead>)}
-            <ResizeHead column={head(gridColumns.length - 3)} cols={cols} className={`${classes.num} ${classes.totalCol}`}>발행 건수</ResizeHead>
+            <ResizeHead column={head(gridColumns.length - 4)} cols={cols} className={`${classes.num} ${classes.totalCol}`}>이용 건수</ResizeHead>
+            <ResizeHead column={head(gridColumns.length - 3)} cols={cols} className={`${classes.num} ${classes.totalCol}`} title="후불로 발행해 아직 받지 않은 이용료 (충전금에서 차감한 금액 제외)">월말 청구</ResizeHead>
             <ResizeHead column={head(gridColumns.length - 2)} cols={cols} className={`${classes.num} ${classes.totalCol}`}>합계</ResizeHead>
             <ResizeHead column={head(gridColumns.length - 1)} cols={cols} className={`${classes.num} ${classes.totalCol}`}>비중</ResizeHead>
           </tr></thead>
@@ -183,15 +185,17 @@ function CompanySection({ data }) {
                   title={fee ? cases(columnSum(row, column, 'counts')) : undefined}>{fee ? amount(fee) : zero}</td>;
               })}
               <td className={`${classes.num} ${classes.totalCol}`}>{row.total_count ? cases(row.total_count) : '-'}</td>
+              <td className={`${classes.num} ${classes.totalCol}`}>{row.total_bill ? amount(row.total_bill) : '-'}</td>
               <td className={`${classes.num} ${classes.totalCol}`}>{row.total_fee ? amount(row.total_fee) : '-'}</td>
               <td className={`${classes.num} ${classes.totalCol}`}>{grandTotal && row.total_fee ? `${((row.total_fee / grandTotal) * 100).toFixed(1)}%` : '-'}</td>
             </tr>
-          )) : <tr><td colSpan={columns.length + 7} className={classes.noRows}>세금계산서 발행을 준비하거나 발행한 고객사가 없습니다.</td></tr>}</tbody>
+          )) : <tr><td colSpan={columns.length + 8} className={classes.noRows}>세금계산서 발행을 준비하거나 발행한 고객사가 없습니다.</td></tr>}</tbody>
           <tfoot><tr>
             <td className={classes.rankCol} />
             <td className={classes.stickyCol}>전체 합계</td><td /><td />
             {columns.map((column) => <td key={column.key} className={classes.num}>{amount(rows.reduce((sum, row) => sum + columnSum(row, column, 'fees'), 0))}</td>)}
             <td className={`${classes.num} ${classes.totalCol}`}>{cases(rows.reduce((sum, row) => sum + toNumber(row.total_count), 0))}</td>
+            <td className={`${classes.num} ${classes.totalCol}`}>{amount(rows.reduce((sum, row) => sum + toNumber(row.total_bill), 0))}</td>
             <td className={`${classes.num} ${classes.totalCol}`}>{amount(grandTotal)}</td>
             <td className={`${classes.num} ${classes.totalCol}`}>{grandTotal ? '100%' : '-'}</td>
           </tr></tfoot>
@@ -262,18 +266,18 @@ export default function TaxInvoiceUsage() {
     };
     const monthLabel = (month) => `${month}${month === data.current_month ? ' (진행 중)' : ''}`;
     addSheet(data.trend.map((row, index) => ({
-      월: monthLabel(row.month), '이용료(원)': toNumber(row.fee),
+      월: monthLabel(row.month), '이용료(원)': toNumber(row.fee), '월말 청구(원)': toNumber(row.bill),
       '지난달 대비(원)': index ? toNumber(row.fee) - toNumber(data.trend[index - 1].fee) : '',
-      '이용 고객사': row.companies, 정발행: row.issued, 수정발행: row.canceled, '발행 실패': row.failed, '합계 건수': row.count,
+      '이용 고객사': row.companies, 정발행: row.issued, 수정발행: row.canceled, '발행 실패(무료)': row.failed, '이용 건수': row.count,
     })), '월별 요약');
     const sheetRows = data.companies.map((row) => ({
       고객사: row.companyname, 상태: row.status, '인증서 만료일': certText(row),
       ...Object.fromEntries(data.months.map((month, index) => [`${monthLabel(month)} 이용료`, toNumber(row.fees[index])])),
-      '발행 건수': row.total_count, '합계(원)': toNumber(row.total_fee),
+      '이용 건수': row.total_count, '월말 청구(원)': toNumber(row.total_bill), '합계(원)': toNumber(row.total_fee),
     }));
     if (sheetRows.length) {
       sheetRows.push({ 고객사: '합계', ...Object.fromEntries(data.months.map((month, index) => [`${monthLabel(month)} 이용료`, data.companies.reduce((sum, row) => sum + toNumber(row.fees[index]), 0)])),
-        '발행 건수': data.companies.reduce((sum, row) => sum + row.total_count, 0), '합계(원)': data.companies.reduce((sum, row) => sum + toNumber(row.total_fee), 0) });
+        '이용 건수': data.companies.reduce((sum, row) => sum + row.total_count, 0), '월말 청구(원)': data.companies.reduce((sum, row) => sum + toNumber(row.total_bill), 0), '합계(원)': data.companies.reduce((sum, row) => sum + toNumber(row.total_fee), 0) });
     }
     addSheet(sheetRows, '고객사별');
     XLSX.writeFile(workbook, `세금계산서이용현황_${data.month_from.replace('-', '')}_${data.month_to.replace('-', '')}.xlsx`);
@@ -286,7 +290,7 @@ export default function TaxInvoiceUsage() {
 
   return (
     <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${searchClasses.page} ${classes.page}`}>
-      <DashboardHeader parent="어드민" title="세금계산서 이용현황">
+      <DashboardHeader parent="어드민" title="세금계산서 이용현황" note="고객사에서 받는 돈">
         <PeriodFilter value={inputs} onChange={setInputs} onSearch={() => { void search(); }} loading={loading}>
           <CustomerPicker label="고객사" picker={picker} onPick={pickCustomer} onClear={clearCustomer} onEnter={() => { void search(); }} />
         </PeriodFilter>
@@ -295,8 +299,8 @@ export default function TaxInvoiceUsage() {
       <div className={classes.scroll}>
         {s ? <KpiGrid count={4}>
           <KpiCard palette={KPI_PALETTE.orange} icon={IconBuildingSkyscraper} label="이용 고객사" basis={`${baseMonth} 기준`} value={String(s.companies_now)} unit="곳" />
-          <KpiCard palette={KPI_PALETTE.slate} icon={IconFileInvoice} label="발행 건수" basis={`${baseMonth} 기준 · 발행 실패 포함`} value={amount(s.count_now)} unit="건" />
-          <KpiCard palette={KPI_PALETTE.blue} icon={IconCoin} label={`${baseMonth} 이용료`} basis={s.base_in_progress ? '진행 중 · 부가세 별도' : '부가세 별도'} value={amount(s.fee_now)} />
+          <KpiCard palette={KPI_PALETTE.slate} icon={IconFileInvoice} label="이용 건수" basis={`${baseMonth} 기준 · 발행 실패 제외`} value={amount(s.count_now)} unit="건" />
+          <KpiCard palette={KPI_PALETTE.blue} icon={IconCoin} label={`${baseMonth} 이용료`} basis={`월말 청구 ${won(s.bill_now)} · 부가세 별도`} value={amount(s.fee_now)} />
           <KpiCard palette={KPI_PALETTE.amber} icon={IconCalendarStats} label="누적 이용료" basis={`${dot(data.month_from)} ~ ${dot(data.base_month || data.month_to)}`} value={amount(s.period_fee)} />
         </KpiGrid> : <Empty loading={loading} />}
 

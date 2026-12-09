@@ -23,7 +23,7 @@ import sharedClasses from '../../styles/pages/ManagementShared.module.css';
 import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import classes from '../../styles/pages/User.module.css';
 import pc from '../../styles/pages/Payroll.module.css';
-import { authConfig, won } from './payrollCommon';
+import { authConfig, moneyDigits, won } from './payrollCommon';
 
 const DEFAULT_LIMIT = 200000;   // 비과세로 바꿀 때 처음 넣는 월 한도
 const MAX_CUSTOM = 30;
@@ -307,7 +307,7 @@ export default function PayrollItems() {
                 {current.builtin || isRemoved ? <span className={pc.formText}>{won(current.limit)}원</span>
                   : <div className={pc.moneyField}>
                     <input className={`${pc.input} ${pc.num}`} inputMode="numeric" aria-label="월 비과세 한도" value={won(current.limit)} onFocus={(e) => e.currentTarget.select()}
-                      onChange={(e) => { const digits = e.currentTarget.value.replace(/\D/g, '').slice(0, 8); update({ limit: Math.min(10000000, Number(digits || 0)) }); }} />
+                      onChange={(e) => { const digits = moneyDigits(e).slice(0, 8); update({ limit: Math.min(10000000, Number(digits || 0)) }); }} />
                     <em>원</em>
                   </div>}
               </label>}

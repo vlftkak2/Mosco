@@ -21,7 +21,7 @@ import outboundClasses from '../../styles/pages/OutboundRegister.module.css';
 import codeClasses from '../../styles/pages/CodeMasterPage.module.css';
 // 품목코드 화면 전용 스타일 (공유 CSS는 수정하지 않고 이 모듈로 덮어씁니다)
 import s from '../../styles/pages/ItemMasterScreen.module.css';
-import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
+import ConfirmDeleteModal, { deleteTargetLabel } from '../../components/common/ConfirmDeleteModal';
 import { apiErrorMessage } from '../../utils/apiError';
 import { todayKST } from '../../utils/dateFormat';
 import { fetchAllPages, loadMaster, peekMaster } from '../../utils/masterCache';
@@ -376,7 +376,8 @@ export default function ItemMaster() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [deleteRequest, setDeleteRequest] = useState(null);
+  const [deleteRequest, setDeleteRequest] = useState({ rows: [], blocked: '' });   // 삭제 확인 창의 대상 · 삭제할 수 없는 사유
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [filterOpen, setFilterOpen] = useState(true);
@@ -428,6 +429,28 @@ export default function ItemMaster() {
       setRows(toItemRows(items));
       setSelectedIds([]);
       selectionAnchorRef.current = '';
+    } catch {
+      notifications.show({ title: '품목 목록 조회 실패', message: '품목 목록을 불러오지 못했습니다.', color: 'red' });
+    } finally {
+      setLoading(false);
+      setShowCachedRows(false);
+    }
+  }, []);
+
+  // [조회]: 서버 목록으로 새로 바꾸되, 저장하지 않은 줄(신규 · 수정)은 그대로 둔다
+  const refreshItems = useCallback(async () => {
+    setShowCachedRows(true);
+    setLoading(true);
+    try {
+      const items = await loadMaster(ITEM_ROWS_CACHE, async () => {
+        const { data } = await axios.get('/api/item-master/items/export', { headers: authHeaders() });
+        return data.items || [];
+      });
+      setRows((current) => {
+        const edited = new Map(current.filter((row) => row.is_dirty && !row.is_new).map((row) => [row.id, row]));
+        const loaded = toItemRows(items).map((row) => edited.get(row.id) || row);
+        return [...loaded, ...current.filter((row) => row.is_new)];
+      });
     } catch {
       notifications.show({ title: '품목 목록 조회 실패', message: '품목 목록을 불러오지 못했습니다.', color: 'red' });
     } finally {
@@ -724,7 +747,7 @@ export default function ItemMaster() {
   }, [rows, filteredRows, loadItems]);
 
   const deleteRows = useCallback(async (selected) => {
-    if (!selected.length || saving) return false;
+    if (!selected.length || saving) return;
     const selectedRowIds = new Set(selected.map((row) => row.id));
     const savedCodes = selected.filter((row) => !row.is_new).map((row) => row.itemcode);
     setSaving(true);
@@ -734,12 +757,16 @@ export default function ItemMaster() {
       }
       setRows((current) => current.filter((row) => !selectedRowIds.has(row.id)));
       setSelectedIds([]);
+      setDeleteOpen(false);
       notifications.show({ title: '삭제 완료', message: `${selected.length.toLocaleString()}개 품목을 삭제했습니다.`, color: 'teal' });
-      return true;
     } catch (error) {
-      // 409 = the item is still used by stock / documents; show the server's reason (where it is used).
-      notifications.show({ title: '삭제 실패', message: apiErrorMessage(error, '품목 삭제 중 오류가 발생했습니다.'), color: 'red', autoClose: 10000 });
-      return false;
+      const message = apiErrorMessage(error, '품목 삭제 중 오류가 발생했습니다.');
+      // 409 = 재고 · 전표에서 쓰는 품목: 같은 창에서 사유(어디에 쓰였는지)를 보여준다
+      if (error.response?.status === 409) setDeleteRequest((current) => ({ ...current, blocked: message }));
+      else {
+        setDeleteOpen(false);
+        notifications.show({ title: '삭제 실패', message, color: 'red', autoClose: 10000 });
+      }
     } finally {
       setSaving(false);
     }
@@ -747,30 +774,24 @@ export default function ItemMaster() {
 
   const requestDeleteRows = useCallback((selected) => {
     if (!selected.length || saving) return;
-    const unsavedRows = selected.filter((row) => row.is_new);
-    const savedRows = selected.filter((row) => !row.is_new);
-    if (savedRows.length) setDeleteRequest(savedRows);
-    if (unsavedRows.length) void deleteRows(unsavedRows);
+    // 저장 전 줄만 고르면 바로 지우고, 저장된 품목이 있으면 확인을 받는다
+    if (selected.every((row) => row.is_new)) { void deleteRows(selected); return; }
+    setDeleteRequest({ rows: selected, blocked: '' });
+    setDeleteOpen(true);
   }, [saving, deleteRows]);
 
   const deleteSelectedRows = useCallback(() => {
-    const selected = filteredRows.filter((row) => selectedIds.includes(row.id));
-    if (selected.length) void deleteRows(selected);
-  }, [filteredRows, selectedIds, deleteRows]);
+    requestDeleteRows(filteredRows.filter((row) => selectedIds.includes(row.id)));
+  }, [filteredRows, selectedIds, requestDeleteRows]);
 
   const deleteOneRow = useCallback((row) => { requestDeleteRows([row]); }, [requestDeleteRows]);
-
-  const confirmDelete = useCallback(async () => {
-    if (!deleteRequest?.length || saving) return;
-    const deleted = await deleteRows(deleteRequest);
-    if (deleted) setDeleteRequest(null);
-  }, [deleteRequest, saving, deleteRows]);
 
   const applySearch = useCallback(() => {
     setQuery(queryInput.trim());
     setSelectedIds([]);
     selectionAnchorRef.current = '';
-  }, [queryInput]);
+    void refreshItems();
+  }, [queryInput, refreshItems]);
 
   const copySelectedRow = useCallback(() => {
     if (selectedIds.length !== 1) return;
@@ -818,9 +839,9 @@ export default function ItemMaster() {
       applyExcelHeaderStyle(sheet, headers.length);
       sheet['!cols'] = [...FIELDS.map(({ width }) => ({ wch: Math.max(12, Math.round(width / 8)) })), { wch: 14 }, { wch: 14 }];
       const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, sheet, '품목목록');
+      XLSX.utils.book_append_sheet(workbook, sheet, '품목코드');
       const date = todayKST().replaceAll('-', '');
-      XLSX.writeFile(workbook, `품목목록_${date}.xlsx`);
+      XLSX.writeFile(workbook, `품목코드_${date}.xlsx`);
     } catch {
       notifications.show({ title: '엑셀 다운로드 실패', message: '엑셀 파일을 생성하지 못했습니다.', color: 'red' });
     } finally {
@@ -1076,8 +1097,8 @@ export default function ItemMaster() {
       </Paper>}
       </Box>
 
-      <ConfirmDeleteModal opened={Boolean(deleteRequest?.length)} onClose={() => setDeleteRequest(null)} onConfirm={confirmDelete} loading={saving}
-        title="품목을 삭제할까요?" target={`선택 ${deleteRequest?.length || 0}개 품목`} message="선택한 저장된 품목이 삭제되며" note="삭제한 품목은 복구할 수 없습니다." />
+      <ConfirmDeleteModal opened={deleteOpen} onClose={() => setDeleteOpen(false)} onConfirm={() => deleteRows(deleteRequest.rows)} loading={saving} blocked={deleteRequest.blocked}
+        title="품목코드를 삭제할까요?" target={deleteTargetLabel(deleteRequest.rows, 'itemname')} note="삭제한 품목코드는 복구할 수 없습니다." />
 
       <ShapePickerModal
         key={shapePickerTarget || 'closed'}

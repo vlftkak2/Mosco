@@ -65,7 +65,8 @@ def report(date_from: date, date_to: date, companyid: str | None = None) -> dict
         cursor.execute(
             """SELECT companyid, MAX(companyname),
                       date_trunc('month', created_at AT TIME ZONE 'Asia/Seoul')::date AS m,
-                      COUNT(*) FILTER (WHERE status = 'succeeded'), COUNT(*) FILTER (WHERE status <> 'succeeded'),
+                      COUNT(*) FILTER (WHERE status = 'succeeded' AND COALESCE(error_type, '') <> 'reorder_copy'),   -- 새 주문으로 저장 복사본은 AI 를 안 불렀으므로 뺀다
+                      COUNT(*) FILTER (WHERE status <> 'succeeded'),
                       COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), COALESCE(SUM(estimated_cost_usd), 0)
                FROM aiorderanalysis01t
                WHERE created_at >= %s AND created_at < %s AND (%s::varchar IS NULL OR companyid = %s)
@@ -100,9 +101,10 @@ def report(date_from: date, date_to: date, companyid: str | None = None) -> dict
         # 사용자별 (회사 · 이메일) — 주문서인식: (companyid, created_at) 인덱스 / 업무비서: usage_month 인덱스
         cursor.execute(
             """SELECT a.companyid, MAX(a.companyname), LOWER(a.useremail), MAX(a.useremail), MAX(a.username),
-                      COUNT(*) FILTER (WHERE a.status = 'succeeded'), COUNT(*) FILTER (WHERE a.status <> 'succeeded'),
+                      COUNT(*) FILTER (WHERE a.status = 'succeeded' AND COALESCE(a.error_type, '') <> 'reorder_copy'),
+                      COUNT(*) FILTER (WHERE a.status <> 'succeeded'),
                       COALESCE(SUM(a.estimated_cost_usd), 0),
-                      COUNT(*) FILTER (WHERE a.status = 'succeeded' AND a.created_at >= %s),
+                      COUNT(*) FILTER (WHERE a.status = 'succeeded' AND COALESCE(a.error_type, '') <> 'reorder_copy' AND a.created_at >= %s),
                       COALESCE(SUM(a.estimated_cost_usd) FILTER (WHERE a.created_at >= %s), 0)
                FROM aiorderanalysis01t a
                WHERE a.created_at >= %s AND a.created_at < %s AND (%s::varchar IS NULL OR a.companyid = %s)

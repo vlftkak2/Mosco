@@ -134,7 +134,7 @@ function buildLines(edges, colW, hover) {
 }
 
 // 업무 흐름 (영림원 프로세스 맵처럼, 우리 ERP 색 · 모양으로): 그림 노드 + 선 + 아래 조회 · 분석 화면.
-//  열기: 왼쪽 메뉴 소제목 · 화면 경로 줄의 '업무 흐름' 링크 → /ProcessMap?flow=가공&from=/AIOrderOptimization
+//  열기: 헤더의 업무흐름도 버튼 → /ProcessMap?flow=가공&from=/AIOrderOptimization
 //  노드를 누르면 그 화면 탭이 열린다. 권한 없는 메뉴는 흐리게 · 누를 수 없음. 다른 업무 화면은 동그라미(연계 업무).
 export default function ProcessMap() {
   const navigate = useNavigate();

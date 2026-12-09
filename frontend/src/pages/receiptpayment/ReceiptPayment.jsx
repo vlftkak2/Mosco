@@ -1928,8 +1928,8 @@ export default function ReceiptPayment() {
     const workbook = XLSX.utils.book_new();
     const worksheet = XLSX.utils.json_to_sheet(rows);
     applyExcelHeaderStyle(worksheet, Object.keys(rows[0] || {}).length);
-    XLSX.utils.book_append_sheet(workbook, worksheet, '수금지급');
-    XLSX.writeFile(workbook, `수금지급_${todayString()}.xlsx`);
+    XLSX.utils.book_append_sheet(workbook, worksheet, '수금지급등록');
+    XLSX.writeFile(workbook, `수금지급등록_${todayString().replaceAll('-', '')}.xlsx`);
   }, [documents, totalRows, filters, header, items, cashForm, cashHasInput]);
 
   // 리본 버튼은 ref를 통해 최신 핸들러를 호출 → 행 추가처럼 핸들러만 바뀔 때는 리본(레이아웃 전체)을 다시 등록하지 않는다.

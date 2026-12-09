@@ -7,8 +7,8 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from config import DB_CONFIG
 from services.inventory.CurrentStock import user_name_sql
-# 법인등록번호 검증 · 표시 형식은 회사정보와 같은 규칙 (같은 company01t.corporationno 칸을 함께 쓴다)
-from services.masterdata.Workplace import _format as _format_number, valid_corporationno
+# 사업자번호 · 법인등록번호 검증과 표시 형식은 회사정보와 같은 규칙 (company01t 의 같은 칸을 함께 쓴다)
+from services.masterdata.Workplace import _format as _format_number, valid_businessno, valid_corporationno
 from services.masterdata import CodeMaster as code_master
 from services.masterdata import LicenseCharge as license_charge
 from services.masterdata.Workplace import ensure_unique_businessno
@@ -37,7 +37,7 @@ class CompanyInput(BaseModel):
     plan_code: str = "BASIC"
     company_status: str = "PENDING"
     licensed_seats: int = Field(default=0, ge=0)
-    # 라이선스: licensed_seats = 라이선스 개수. 과금 기간 + 라이선스 비용(개당 · 월). 월 청구액 = 개수 × 비용 (전월 확정: LicenseCharge.py)
+    # 라이선스: licensed_seats = 라이선스 개수. 과금 기간 + 계정당 월 요금. 월 청구액 = 개수 × 요금 (전월 확정: LicenseCharge.py)
     license_start: date | None = None
     license_end: date | None = None
     license_unit_price: int = Field(default=0, ge=0, le=999_999_999)
@@ -104,7 +104,9 @@ class CompanyInput(BaseModel):
         if self.license_start and self.license_end and self.license_end < self.license_start:
             raise ValueError("과금 종료일은 과금 시작일보다 앞설 수 없습니다.")
         if self.licensed_seats * self.license_unit_price > 0 and not self.license_start:
-            raise ValueError("라이선스 비용을 넣으면 과금 시작일도 입력해 주세요.")
+            raise ValueError("계정당 월 요금을 넣으면 과금 시작일도 입력해 주세요.")
+        if self.company_status in {"SUSPENDED", "CLOSED"} and not self.license_end:
+            raise ValueError("이용정지나 종료 상태로 저장하시려면 과금 종료일을 입력해 주세요.")   # 비우면 매달 계속 청구된다 (12/08)
         if self.stock_open_yn == "Y" and not self.stock_open_date:
             raise ValueError("재고를 공개하면 공개 동의일(서면 계약일)도 입력해 주세요.")
         if self.stock_open_yn == "N":
@@ -112,6 +114,15 @@ class CompanyInput(BaseModel):
         if self.companyid == "001" and self.stock_open_yn == "Y":
             raise ValueError("플랫폼 운영사(모스코)는 재고 공개 대상이 아닙니다.")
         self.group_head_yn = "Y" if str(self.group_head_yn or "").strip().upper() == "Y" and self.company_group else "N"
+        return self
+
+    @model_validator(mode="after")
+    def check_businessno(self):
+        # 비워 두면 그대로 저장 (고객사를 먼저 만들고 번호는 나중에 넣을 수 있게). 입력하면 검증하고 000-00-00000 형식으로 맞춘다
+        if self.businessno:
+            if not valid_businessno(self.businessno):
+                raise ValueError("사업자번호가 올바르지 않습니다. 번호를 다시 확인해 주세요.")
+            self.businessno = _format_number(self.businessno, (3, 5))
         return self
 
     @model_validator(mode="after")
@@ -200,7 +211,11 @@ def list_companies(q: str = "", plan_code: str = "", company_status: str = "", p
                        COUNT(u.email) FILTER (WHERE UPPER(COALESCE(u.useyn, 'N')) = 'Y')::integer AS active_users,
                        COUNT(u.email)::integer AS total_users,
                        MAX(l.unit_price) AS license_unit_price,
-                       MAX(c.licensed_seats * l.unit_price) AS license_fee,
+                       -- 이번 달 청구액 (라이선스현황과 같은 기준: 이번 달이 과금 시작월 ~ 종료월 안일 때만)
+                       MAX(CASE WHEN date_trunc('month', now() AT TIME ZONE 'Asia/Seoul')
+                                     BETWEEN date_trunc('month', c.license_start::timestamp)
+                                         AND COALESCE(date_trunc('month', c.license_end::timestamp), 'infinity'::timestamp)
+                                THEN c.licensed_seats * l.unit_price ELSE 0 END) AS license_fee,
                        MAX(q.monthly_limit) AS ai_monthly_limit,
                        (SELECT COUNT(*) FROM aiorderanalysis01t a
                          WHERE a.companyid = c.companyid AND a.status = 'succeeded' AND COALESCE(a.error_type, '') <> 'reorder_copy'
@@ -313,16 +328,18 @@ def update_company(companyid: str, data: CompanyInput, actor: str | None = None)
         if companyid == "001" and str(data.company_status or "").upper() != "ACTIVE":
             # 운영사를 정지하면 최종관리자를 포함한 전원이 로그인하지 못한다
             raise ValueError("플랫폼 운영사(모스코)의 이용 상태는 '이용중'에서 바꿀 수 없습니다.")
-        # 고치기 전 라이선스 개수 · 비용으로 지난달까지 먼저 확정 → 고친 값은 이번 달부터만 반영
+        # 고치기 전 라이선스 개수 · 요금으로 지난달까지 먼저 확정 → 고친 값은 이번 달부터만 반영
         license_charge.close_months(cursor, companyid, actor)
         cursor.execute(
-            """SELECT license_end, regexp_replace(COALESCE(businessno, ''), '[^0-9]', '', 'g') AS businessno_digits,
+            """SELECT license_start, license_end,
+                      COALESCE(licensed_seats, 0) * COALESCE((SELECT l.unit_price FROM company_license01t l
+                                                               WHERE l.companyid = company01t.companyid), 0) AS license_fee,
+                      regexp_replace(COALESCE(businessno, ''), '[^0-9]', '', 'g') AS businessno_digits,
                       COALESCE(tax_issuerid, '') AS tax_issuerid
                FROM company01t WHERE companyid = %s FOR UPDATE""",
             (companyid,),
         )
         before = cursor.fetchone()
-        old_end = before["license_end"] if before else None
         # 세금계산서 발급자(볼타)는 등록 때의 사업자번호로 발행한다 → 등록 뒤에는 바꾸지 못한다 (회사정보와 같은 규칙, 12/04 L2).
         # 하이픈 등 모양만 다른 것은 같은 번호로 본다.
         new_digits = "".join(ch for ch in str(data.businessno or "") if ch.isdigit())
@@ -362,17 +379,16 @@ def update_company(companyid: str, data: CompanyInput, actor: str | None = None)
         if not row:
             raise LookupError("고객사를 찾을 수 없습니다.")
         license_charge.save_setting(cursor, companyid, data.license_unit_price, actor)
-        license_charge.trim_outside_period(cursor, companyid)   # 과금 기간을 줄였으면 기간 밖 청구 삭제
-        # 과금 종료일을 비우거나 뒤로 미루면(이용정지 → 이용중) 그 사이 지난달은 정지 기간 → 0원으로 확정 (소급 청구 안 함)
-        if old_end and (data.license_end is None or data.license_end > old_end):
-            license_charge.mark_paused(cursor, companyid, old_end, data.license_end, actor)
+        # 과금 기간이 바뀌었으면 확정된 청구를 맞춘다 (지난 매출은 남기고, 쉰 달은 0원 — 규칙은 change_period)
+        license_charge.change_period(cursor, companyid, {"start": before["license_start"], "end": before["license_end"],
+                                                         "amount": before["license_fee"]}, data.license_start, data.license_end, actor)
         license_charge.close_months(cursor, companyid, actor)   # 그 밖에 새로 생긴 지난달은 지금 설정으로
         _save_ai_limit(cursor, companyid, data.ai_monthly_limit, actor)
         return {**dict(row), "ai_monthly_limit": data.ai_monthly_limit}
 
 
 # 고객사를 지울 때 함께 지우는 테이블 (계정 · 메뉴권한). 그 밖에 companyid 칸이 있는 테이블에 자료가 있으면 업무 자료로 보고 삭제를 막는다.
-_COMPANY_ACCOUNT_TABLES = {"company01t", "user01t", "usermenupermission01t", "company_license01t", "company_license_charge01t", "company_ai_quota01t"}
+_COMPANY_ACCOUNT_TABLES = {"company01t", "user01t", "usermenupermission01t", "company_license01t", "company_license_charge01t", "company_ai_quota01t", "billing_rate01t"}
 # 시스템이 자동으로 남기는 기록 (고객사 등록 · 로그인 때 생김) — 업무 자료가 아니므로 삭제를 막지 않고, 지운 뒤에도 그대로 남겨 둔다.
 _COMPANY_LOG_TABLES = {"audit_log01t", "access_log01t"}
 
@@ -396,13 +412,18 @@ def _only_auto_defaults(cursor, companyid: str, table: str) -> bool:
 def delete_company(companyid: str) -> bool:
     """고객사 삭제: 플랫폼 운영사(001, MASTER 소속)는 지울 수 없다.
     업무 자료(전표 · 재고 · 거래처 · 코드 · 게시글 등)나 확정된 라이선스 청구가 하나라도 있으면 막고 이용상태 변경을 안내한다.
+    세금계산서 발급자(공동인증서)가 등록된 고객사도 막는다 (12/08 결정).
     자료가 없으면 메뉴권한 → 계정 → 고객사 순서로 한 번에 지운다."""
     if companyid == "001":
         raise ValueError("플랫폼 운영사(모스코)는 삭제할 수 없습니다.")
     with _connect() as connection, connection.cursor() as cursor:
-        cursor.execute("SELECT companyname FROM company01t WHERE companyid = %s FOR UPDATE", (companyid,))
-        if not cursor.fetchone():
+        cursor.execute("SELECT COALESCE(tax_issuerid, '') FROM company01t WHERE companyid = %s FOR UPDATE", (companyid,))
+        row = cursor.fetchone()
+        if not row:
             return False
+        # 볼타에는 이 회사의 발급자 · 공동인증서가 남는다. 지우면 나중에 같은 사업자번호를 넣은 다른 고객사가 그 인증서에 연결될 수 있다 (12/08)
+        if row[0]:
+            raise ValueError("세금계산서 인증서 등록을 시작한 고객사는 삭제할 수 없습니다. 이용상태를 종료로 변경해 주세요.")
         # 확정된 라이선스 청구(매출 기록)가 있으면 지우지 않는다 (지우면 라이선스 매출현황의 지난 매출도 사라짐)
         cursor.execute("SELECT 1 FROM company_license_charge01t WHERE companyid = %s AND amount > 0 LIMIT 1", (companyid,))
         if cursor.fetchone():
@@ -427,6 +448,7 @@ def delete_company(companyid: str) -> bool:
         cursor.execute("DELETE FROM company_license_charge01t WHERE companyid = %s", (companyid,))
         cursor.execute("DELETE FROM company_license01t WHERE companyid = %s", (companyid,))
         cursor.execute("DELETE FROM company_ai_quota01t WHERE companyid = %s", (companyid,))
+        cursor.execute("DELETE FROM billing_rate01t WHERE companyid = %s", (companyid,))   # 요금 설정만 (충전금 장부가 있으면 위에서 막힘)
         cursor.execute("DELETE FROM codemaster01t WHERE companyid = %s", (companyid,))   # 기본 코드뿐 (위에서 확인)
         cursor.execute("DELETE FROM eappr_form01t WHERE companyid = %s", (companyid,))   # 손대지 않은 기본 양식뿐 (위에서 확인)
         cursor.execute("DELETE FROM usermenupermission01t WHERE companyid = %s", (companyid,))

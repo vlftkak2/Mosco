@@ -16,7 +16,7 @@ import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import classes from '../../styles/pages/CodeMasterPage.module.css';
 // 일반코드 관리 화면 전용 스타일 (공유 CSS는 수정하지 않고 이 모듈로 덮어씁니다)
 import s from '../../styles/pages/CodeMasterScreen.module.css';
-import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
+import ConfirmDeleteModal, { deleteTargetLabel } from '../../components/common/ConfirmDeleteModal';
 import { apiErrorMessage } from '../../utils/apiError';
 import { todayKST } from '../../utils/dateFormat';
 import { invalidateMaster, loadMaster, peekMaster } from '../../utils/masterCache';
@@ -221,7 +221,8 @@ export default function CodeMasterPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploadProgress, setUploadProgress] = useState('');
-  const [deleteRequest, setDeleteRequest] = useState(null);
+  const [deleteRequest, setDeleteRequest] = useState({ groupcode: '', rows: [], blocked: '' });
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const [columnWidths, setColumnWidths] = useState({});
   const uploadInputRef = useRef(null);
   const tableRef = useRef(null);
@@ -381,9 +382,9 @@ export default function CodeMasterPage() {
       applyExcelHeaderStyle(worksheet, headers.length);
       worksheet['!cols'] = headers.map(() => ({ wch: 20 }));
       const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, worksheet, '공통코드목록');
+      XLSX.utils.book_append_sheet(workbook, worksheet, '공통코드');
       const date = todayKST().replaceAll('-', '');
-      XLSX.writeFile(workbook, `공통코드목록_${selectedGroup.name}_${date}.xlsx`);
+      XLSX.writeFile(workbook, `공통코드_${selectedGroup.name}_${date}.xlsx`);
       const total = exportRows.length;
       notifications.show({ title: '엑셀 다운로드 완료', message: `${selectedGroup.name} ${total.toLocaleString()}건을 다운로드했습니다.`, color: 'teal', position: 'bottom-right' });
     } catch (error) {
@@ -749,9 +750,8 @@ export default function CodeMasterPage() {
   };
 
   // 확인된 대상 중 저장된 코드는 서버에서, 미저장 행은 화면 상태에서 삭제합니다.
-  const confirmDelete = async (groupcode = deleteRequest?.groupcode, requestedRows = deleteRequest?.rows) => {
-    const targets = requestedRows || [];
-    if (!targets.length) return;
+  const deleteRows = async (groupcode, targets) => {
+    if (!targets.length || saving) return;
     const savedCodes = targets.filter((row) => !row.isNew).map((row) => row.code);
     const newIds = new Set(targets.filter((row) => row.isNew).map((row) => row.id));
     const targetIds = new Set(targets.map((row) => row.id));
@@ -771,21 +771,28 @@ export default function CodeMasterPage() {
       }
       setSelectedRows([]);
       notifications.show({ title: '삭제 완료', message: `공통코드 ${targets.length}건을 삭제했습니다.`, color: 'teal' });
-      setDeleteRequest(null);
+      setDeleteOpen(false);
     } catch (error) {
-      notifications.show({ title: '삭제 실패', message: errorMessage(error), color: 'red' });
+      // 409 = 다른 자료에서 쓰는 코드: 같은 창에서 사유를 보여준다
+      if (error.response?.status === 409) setDeleteRequest((current) => ({ ...current, blocked: errorMessage(error) }));
+      else {
+        setDeleteOpen(false);
+        notifications.show({ title: '삭제 실패', message: errorMessage(error), color: 'red' });
+      }
     } finally {
       setSaving(false);
     }
   };
 
-  // 실제 삭제는 모달에서 사용자가 확인한 뒤 수행되도록 대상만 기록합니다.
+  // 저장된 코드가 있으면 확인 창을 띄우고, 저장 전 줄만 고르면 바로 지웁니다.
   const requestDeleteSelected = () => {
     if (saving) return;
     // 행마다 배열 includes를 반복하지 않고, 선택 id Set으로 한 번에 확인합니다.
     const rows = visibleRows.filter((row) => selectedRowIds.has(row.id));
     if (!rows.length) return;
-    void confirmDelete(selectedId, rows);
+    if (rows.every((row) => row.isNew)) { void deleteRows(selectedId, rows); return; }
+    setDeleteRequest({ groupcode: selectedId, rows, blocked: '' });
+    setDeleteOpen(true);
   };
 
   // 현재 그룹에서 변경된 행만 API에 전송합니다.
@@ -1017,8 +1024,8 @@ export default function CodeMasterPage() {
         </Paper>
       </div>
 
-      <ConfirmDeleteModal opened={Boolean(deleteRequest)} onClose={() => setDeleteRequest(null)} onConfirm={confirmDelete} loading={saving}
-        title="공통코드를 삭제할까요?" target={`선택 ${deleteRequest?.rows.length || 0}개 코드`} message="선택한 코드가 삭제되며" note="삭제한 코드는 복구할 수 없습니다." />
+      <ConfirmDeleteModal opened={deleteOpen} onClose={() => setDeleteOpen(false)} onConfirm={() => deleteRows(deleteRequest.groupcode, deleteRequest.rows)} loading={saving} blocked={deleteRequest.blocked}
+        title="공통코드를 삭제할까요?" target={deleteTargetLabel(deleteRequest.rows, 'name')} note="삭제한 공통코드는 복구할 수 없습니다." />
     </Box>
   );
 }

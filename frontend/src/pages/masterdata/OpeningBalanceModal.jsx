@@ -63,7 +63,7 @@ export default function OpeningBalanceModal({ opened, onClose, canEdit, onApplie
       applyExcelHeaderStyle(worksheet, 4);
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, worksheet, '기초잔액');
-      XLSX.writeFile(workbook, `거래처_기초잔액_${todayText()}.xlsx`);
+      XLSX.writeFile(workbook, `거래처관리_기초잔액_${todayText()}.xlsx`);
     } catch (error) {
       notifications.show({ title: '양식 받기 실패', message: apiErrorMessage(error, '기초잔액 양식을 만들지 못했습니다.'), color: 'red' });
     } finally {

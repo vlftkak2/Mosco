@@ -1,7 +1,7 @@
 """타사 재고현황 (재고 > 재고관리 · 플랫폼 운영사 001 · 모스코 계정 전용)
 
 재고 공개에 동의한(서면 계약) 고객사의 재고를 모스코가 본다: 지금 재고 + 월말 재고 추이 · 월별 입고 / 판매 출고.
-  - 대상: company01t.stock_open_yn = 'Y' 이고 이용 상태가 ACTIVE 인 고객사 (모스코 001 · 모스코 사업장 제외: security.CUSTOMER_SIDE_SQL)
+  - 대상: company01t.stock_open_yn = 'Y' 이고 이용 상태가 ACTIVE 이며 공개 동의일이 된 고객사 (모스코 001 · 모스코 사업장 제외: security.CUSTOMER_SIDE_SQL)
   - 보여 주는 것: 회사명(company01t) · 품목 · 재질 · 표면 · 규격 · 수량 · 중량 · 입고일 · 재고 일수
   - 빼는 것: 창고 · 단가 · 원가 · 매입처 · 전표번호 (서버가 아예 내려보내지 않는다)
   - 월말 재고 = 그 달까지의 수불(기초 ST + 입고 IN − 출고 OUT) 누계 → 현재고 합계와 같다 (재고이동 · 가공 포함)
@@ -18,7 +18,8 @@ KST = ZoneInfo("Asia/Seoul")
 TREND_MONTHS = 12
 EXPORT_LIMIT = 20000
 
-_OPEN_COMPANY_SQL = CUSTOMER_SIDE_SQL + """ AND c.stock_open_yn = 'Y' AND UPPER(COALESCE(c.company_status, '')) = 'ACTIVE'"""
+_OPEN_COMPANY_SQL = CUSTOMER_SIDE_SQL + """ AND c.stock_open_yn = 'Y' AND UPPER(COALESCE(c.company_status, '')) = 'ACTIVE'
+    AND (c.stock_open_date IS NULL OR c.stock_open_date <= (now() AT TIME ZONE 'Asia/Seoul')::date)"""   # 동의일이 되기 전에는 보이지 않는다
 
 
 def _add_months(value: date, months: int) -> date:
@@ -288,7 +289,7 @@ def items(companyid: str = "", sourcetype: str = "", date_from: date | None = No
                          s.qty, s.weight, s.productname, s.originalqty, s.originalweight,
                          COALESCE(NULLIF(q.code_name, ''), s.qtyunit) AS qtyunit,   -- 수량단위는 코드명 (그 회사 공통코드)
                          ((now() AT TIME ZONE 'Asia/Seoul')::date - COALESCE(o.receiptdate, s.receiptdate)) AS days,
-                         s.companyid || ':' || s.sourcetype || ':' || s.sourceno || ':' || s.sourceline AS rowkey   -- 전표번호는 회사마다 같을 수 있어 회사 코드까지
+                         md5(s.companyid || ':' || s.sourcetype || ':' || s.sourceno || ':' || s.sourceline) AS rowkey   -- 줄 구분용 (전표번호가 보이지 않게 바꿔서)
                   {base}
                   ORDER BY c.companyname, COALESCE(o.receiptdate, s.receiptdate), s.sourceno, s.sourceline
                   LIMIT %s OFFSET %s""",

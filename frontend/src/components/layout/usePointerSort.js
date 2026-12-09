@@ -1,4 +1,4 @@
-// 끌어서 순서 바꾸기 (탭 · 내메뉴 공용, 마우스·터치 포인터).
+// 끌어서 순서 바꾸기 (탭 · 즐겨찾기 공용, 마우스·터치 포인터).
 // - 끌리는 항목의 원래 자리는 같은 크기의 빈 칸(점선)으로 그리고, 끌고 있는 모습은 화면 위에 따로 띄운다 (overlay).
 // - 6px 이상 움직여야 끌기가 시작된다 (그냥 누르기 · 클릭은 그대로).
 // - 다른 항목은 끄는 위치에 따라 바로 밀려서 자리를 비워 준다. 놓으면 onCommit(새 순서).
@@ -32,7 +32,7 @@ export default function usePointerSort({ ids, axis = 'x', containerRef, onCommit
         };
         document.body.style.userSelect = 'none';
       }
-      // 끄는 항목 가운데가 지나간 첫 항목 앞으로 (가로 = 탭, 세로 = 내메뉴)
+      // 끄는 항목 가운데가 지나간 첫 항목 앞으로 (가로 = 탭, 세로 = 즐겨찾기)
       const center = axis === 'x' ? event.clientX - current.ox + current.w / 2 : event.clientY - current.oy + current.h / 2;
       const others = [...(containerRef.current?.querySelectorAll('[data-sort-id]') || [])]
         .filter((element) => element.dataset.sortId !== current.id);

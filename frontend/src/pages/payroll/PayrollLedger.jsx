@@ -18,7 +18,7 @@ import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import classes from '../../styles/pages/User.module.css';
 import pc from '../../styles/pages/Payroll.module.css';
 import dk from '../../styles/components/DashboardKit.module.css';   // 기간 칸 · 조회 버튼: 대시보드와 같은 모양
-import { DED_ITEMS, WORKTYPE_LABELS, authConfig, kstToday, payItemsFrom, printPayslip, won, yymmdd, ymLabel } from './payrollCommon';
+import { DED_ITEMS, WORKTYPE_LABELS, authConfig, itemsForRows, kstToday, payItemsFrom, printPayslip, won, yymmdd, ymLabel } from './payrollCommon';
 
 const FIXED_COLUMNS = [   // 왼쪽 고정
   { key: 'empno', label: '사원번호', width: 86 },
@@ -125,7 +125,7 @@ export default function PayrollLedger() {
 
   const items = useMemo(() => data?.items || [], [data]);
   const payItems = useMemo(() => payItemsFrom(data?.pay_items), [data]);
-  const payAll = useMemo(() => payItems.map((c) => ({ ...c, width: fitWidth(c.label), money: true })), [payItems]);
+  const payAll = useMemo(() => itemsForRows(payItems, items).map((c) => ({ ...c, width: fitWidth(c.label), money: true })), [items, payItems]);
   const allColumns = useMemo(() => [...ALL_COLUMNS, ...payAll], [payAll]);
   const cols = useResizableColumns(allColumns);
   const moneyKeys = useMemo(() => [...SUM_COLUMNS, ...payAll, ...DED_COLS].map((c) => c.key), [payAll]);
@@ -202,7 +202,7 @@ export default function PayrollLedger() {
       else if (r === 2 || r === 3) sheet[ref].s = { font: { bold: true }, fill: { fgColor: { rgb: 'F3F4F6' } }, alignment: { horizontal: 'center' } };
       else if (c >= moneyStart && c < moneyEnd && typeof sheet[ref].v === 'number') sheet[ref].z = '#,##0';
     });
-    sheet['!cols'] = header1.map((_, i) => ({ wch: i < moneyStart ? 11 : i < moneyEnd ? 13 : 16 }));
+    sheet['!cols'] = header1.map((_, i) => ({ wch: i < moneyStart ? 11 : i < moneyEnd ? Math.max(13, header2[i].length * 1.7) : 16 }));
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, sheet, '급여대장');
     XLSX.writeFile(book, isPeriod && shownRange

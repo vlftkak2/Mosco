@@ -303,8 +303,8 @@ export default function GrossProfit() {
     const workbook = XLSX.utils.book_new();
     const worksheet = XLSX.utils.json_to_sheet(sheetRows);
     applyExcelHeaderStyle(worksheet, COLUMNS.length);
-    XLSX.utils.book_append_sheet(workbook, worksheet, '매출이익현황');
-    XLSX.writeFile(workbook, `매출이익현황_${filters.date_from.replaceAll('-', '')}_${filters.date_to.replaceAll('-', '')}.xlsx`);
+    XLSX.utils.book_append_sheet(workbook, worksheet, '매출이익률분석');
+    XLSX.writeFile(workbook, `매출이익률분석_${filters.date_from.replaceAll('-', '')}_${filters.date_to.replaceAll('-', '')}.xlsx`);
   }, [blocks, data.items.length, filters, total]);
 
   // 리본: 최신 핸들러는 ref로, 엑셀 사용 가능 여부가 바뀔 때만 다시 등록

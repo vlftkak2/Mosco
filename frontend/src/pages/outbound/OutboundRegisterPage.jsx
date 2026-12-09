@@ -3019,7 +3019,7 @@ export default function OutboundRegisterPage() {
           .replace(/\s+/g, '_');
         return safePart || '미입력';
       };
-      XLSX.writeFile(workbook, `매출전표_${safeFilePart(rows[0]?.customname || rows[0]?.customcode)}_${safeFilePart(rows[0]?.receptdate || header.receptdate)}_${safeFilePart(header.receiptno)}.xlsx`);
+      XLSX.writeFile(workbook, `매출등록_${safeFilePart(rows[0]?.customname || rows[0]?.customcode)}_${safeFilePart(rows[0]?.receptdate || header.receptdate)}_${safeFilePart(header.receiptno)}.xlsx`);
     } finally { setExporting(false); }
   }, [header, rows, expenses, unitOptions.priceAll]);
 

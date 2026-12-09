@@ -18,6 +18,8 @@
   - 처리 기록: 요청 한 줄에 요청자 · 시각, 처리자 · 시각, 반려 사유, 마지막 승인 실패 사유가 남는다
   - 요청번호: CA-년도-00001 (회사 · 년도(KST)별 일련번호, 전자결재 EA-년도-00001 과 같은 모양)
   - 빈틈 막기
+      · 저장할 수 없는 내용은 요청도 만들지 않는다: 등록 · 수정 · 삭제 모두 승인 때 할 저장을 시험 실행하고 되돌린다 (_trial_run)
+      · 같은 새 전표가 두 번 전송되면(request_key) 요청은 하나만 · 대기 중인 요청끼리 같은 어음번호 · 같은 보유증권을 쓰지 못한다
       · 대기 중인 요청이 걸린 전표 · 거래처는 승인 · 반려 · 취소 전까지 누구도(승인자 포함) 다시 수정 · 삭제할 수 없다
       · 예약 재고: 재고 선택 창에서 못 고르고, 매출 저장은 서버에서 다시 막고, 그 밖의 재고 감소(재고이동 · 가공 · 매입
         수정/삭제 등)는 DB 트리거(fn_check_stock_reservation)가 커밋 때 막는다
@@ -32,7 +34,7 @@
       · 한도가 없는 거래처는 통과. 같은 거래처를 동시에 저장하면 순서대로 (거래처 잠금 + 확인과 저장을 한 트랜잭션)
 """
 import json
-from collections import defaultdict
+from collections import defaultdict, deque
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
@@ -274,6 +276,17 @@ def _stored_amounts(cursor, companyid: str, target: str, receiptno: str) -> tupl
         )
         return _num(cursor.fetchone()[0]), ZERO
     return ZERO, ZERO
+
+
+def _rp_adjustment(cursor, companyid: str, receiptno: str | None, item: dict | None) -> Decimal:
+    """수금/지급의 잡손실 + 잡이익 합계 (입력 내용 또는 저장된 전표)."""
+    if item is not None:
+        return sum((_num(row.get("lossamt")) + _num(row.get("chargeamt")) for row in item.get("items") or []), ZERO)
+    if not receiptno:
+        return ZERO
+    cursor.execute("""SELECT COALESCE(SUM(COALESCE(lossamt, 0) + COALESCE(chargeamt, 0)), 0) FROM receiptpayment02t
+                      WHERE companyid = %s AND receiptno = %s""", (companyid, receiptno))
+    return _num(cursor.fetchone()[0])
 
 
 # ── 통제 여부 · 요청 ─────────────────────────────────────────────
@@ -638,7 +651,7 @@ _CUSTOMER_FIELDS = [
 ]
 _MONEY_FIELDS = {"openingreceivable", "openingpayable", "creditlimit"}
 _RP_KEYS = [("cashamt", "현금"), ("instrumentamt", "어음/수표"), ("bankamt", "은행"), ("cardamt", "카드"),
-            ("offsetamt", "상계"), ("lossamt", "잡손실"), ("chargeamt", "수수료")]
+            ("offsetamt", "상계"), ("lossamt", "잡손실"), ("chargeamt", "잡이익")]
 
 
 def _fmt_num(value, digits: int = 3) -> str:
@@ -659,7 +672,7 @@ def _change(label: str, before, after) -> dict:
 
 
 def _line_text(qty, weight, price) -> str:
-    return f"{_fmt_num(qty, 0)}개 · {_fmt_num(weight, 1)}kg · 단가 {_fmt_num(price, 0)}"
+    return f"{_fmt_num(qty)}개 · {_fmt_num(weight)}kg · 단가 {_fmt_num(price, 2)}원"   # 저장하는 자리까지 (작은 변경도 보이게)
 
 
 def _spec_text(thickness, width, length) -> str:
@@ -697,8 +710,106 @@ def _customer_changes(cursor, companyid: str, data: dict) -> list[dict]:
     return changes
 
 
+def _customer_names(cursor, companyid: str, codes) -> dict:
+    codes = sorted({str(code or "").strip() for code in codes} - {""})
+    if not codes:
+        return {}
+    cursor.execute("SELECT customercode, customername FROM customer01t WHERE companyid = %s AND customercode = ANY(%s)", (companyid, codes))
+    return {code: (name or code) for code, name in cursor.fetchall()}
+
+
+def _row_changes(old_rows: list[dict], new_rows: list[dict], pair_key: str, name, describe) -> list[dict]:
+    """줄 목록 비교 (기타비용 · 어음). 줄 = {칸 이름: 화면에 보일 값}. 똑같은 줄은 지우고, 남은 줄은 pair_key 가 같은 것끼리 → 순서대로 짝지어
+    바뀐 칸만 보여 준다. 짝이 없으면 추가 · 삭제. 순서만 바뀐 것은 변경이 아니다."""
+    left = defaultdict(list)
+    for row in old_rows:
+        left[tuple(row.items())].append(row)
+    added = []
+    for row in new_rows:
+        same = left.get(tuple(row.items()))
+        if same:
+            same.pop()
+        else:
+            added.append(row)
+    kept = {id(row) for rows in left.values() for row in rows}
+    removed = [row for row in old_rows if id(row) in kept]
+    by_key = defaultdict(deque)
+    for row in removed:
+        by_key[row[pair_key]].append(row)
+    partner, used = {}, set()
+    for index, row in enumerate(added):
+        if by_key[row[pair_key]]:
+            partner[index] = by_key[row[pair_key]].popleft()
+            used.add(id(partner[index]))
+    rest = deque(row for row in removed if id(row) not in used)
+    for index in range(len(added)):
+        if index not in partner and rest:
+            partner[index] = rest.popleft()
+    changes = []
+    for index, row in enumerate(added):
+        old = partner.get(index)
+        if old is None:
+            changes.append(_change(name(row), "(없음)", describe(row)))
+        else:
+            changes += [_change(f"{name(old)} {field}", old[field], row[field]) for field in row if old[field] != row[field]]
+    return changes + [_change(name(row), describe(row), "(삭제)") for row in rest]
+
+
+def _expense_changes(cursor, companyid: str, ref_no: str, item: dict) -> list[dict]:
+    """매출 기타비용: 구분 · 금액 · 부가세 · 누가 부담하는지(매출처 부담 / 어느 거래처에 지급) · 비고."""
+    cols = ("costname", "supplyamt", "vat", "purchaseyn", "customcode", "description")
+    cursor.execute(f"SELECT {', '.join(cols)} FROM outbound03t WHERE companyid = %s AND receiptno = %s ORDER BY lineno", (companyid, ref_no))
+    old = [dict(zip(cols, row)) for row in cursor.fetchall()]
+    new = item.get("expenses") or []
+    paid = lambda row: str(row.get("purchaseyn") or "N").strip().upper() == "Y"   # noqa: E731
+    names = _customer_names(cursor, companyid, [row.get("customcode") for row in [*old, *new] if paid(row)])
+
+    def view(row):
+        code = str(row.get("customcode") or "").strip()
+        return {"구분": str(row.get("costname") or "").strip(), "금액": _fmt_num(row.get("supplyamt"), 2) + "원",
+                "부가세": _fmt_num(row.get("vat"), 2) + "원",
+                "부담": f"우리 부담 · {names.get(code, code) or '거래처 없음'} 지급" if paid(row) else "매출처 부담",
+                "비고": str(row.get("description") or "").strip()}
+    return _row_changes([view(r) for r in old], [view(r) for r in new], "구분", lambda r: r["구분"] or "기타비용",
+                        lambda r: f"{r['금액']} · 부가세 {r['부가세']} · {r['부담']}")
+
+
+def _rp_line_changes(cursor, companyid: str, ref_no: str, item: dict) -> list[dict]:
+    """수금/지급 상세: 어음 · 수표는 줄마다 모든 칸, 현금 등은 줄 비고 (금액은 결제수단별 합계로 따로 보여 준다)."""
+    from services.receiptpayment.ReceiptPayment import INSTRUMENT_OPTIONS   # 순환 참조 방지
+
+    cols = ("instrumentamt", "instrumenttype", "instrumentno", "issuedate", "maturitydate", "issuercompany", "issuer", "issuekind",
+            "instrumentstatus", "custodyaccount", "custodybank", "description", "source_receiptno", "source_lineno")
+    cursor.execute(f"SELECT {', '.join(cols)} FROM receiptpayment02t WHERE companyid = %s AND receiptno = %s ORDER BY lineno", (companyid, ref_no))
+    old = [dict(zip(cols, row)) for row in cursor.fetchall()]
+    new = item.get("items") or []
+    receipt = str(item.get("transactiontype") or "").strip().upper() == "RECEIPT"
+    text = lambda row, key: str(row.get(key) or "").strip()   # noqa: E731
+
+    def option(row, key):
+        return INSTRUMENT_OPTIONS[key].get(text(row, key).upper(), text(row, key))
+
+    def view(row, saved):
+        status, kind = option(row, "instrumentstatus"), text(row, "issuekind").upper()
+        if not saved and not status:   # 비워 두면 저장할 때 채우는 값 (ReceiptPayment.save_document 와 같은 규칙)
+            status = ("보관" if kind != "OWN" else "") if receipt else ("배서" if kind == "OTHER" else "보관")
+        source = f"{text(row, 'source_receiptno')} / {row.get('source_lineno')}" if text(row, "source_receiptno") else ""
+        return {"번호": text(row, "instrumentno"), "종류": option(row, "instrumenttype"), "금액": _fmt_num(row.get("instrumentamt"), 2) + "원",
+                "발행일": text(row, "issuedate")[:10], "만기일": text(row, "maturitydate")[:10], "발행회사": text(row, "issuercompany"),
+                "발행자": text(row, "issuer"), "발행구분": option(row, "issuekind"), "처리상태": status,
+                "보관계좌": text(row, "custodyaccount"), "보관은행": text(row, "custodybank"), "보유증권": source, "비고": text(row, "description")}
+
+    note = lambda row: _num(row.get("instrumentamt")) > 0   # noqa: E731
+    changes = _row_changes([view(r, True) for r in old if note(r)], [view(r, False) for r in new if note(r)], "번호",
+                           lambda r: f"{r['종류'] or '어음/수표'} {r['번호']}".strip(),
+                           lambda r: " · ".join(x for x in (r["금액"], r["만기일"] and f"만기 {r['만기일']}", r["발행회사"]) if x))
+    old_memo, new_memo = (" / ".join(text(r, "description") for r in rows if not note(r) and text(r, "description")) for rows in (old, new))
+    return changes + ([_change("상세 비고", old_memo, new_memo)] if old_memo != new_memo else [])
+
+
 def _document_changes(cursor, companyid: str, target: str, data: dict, ref_no: str) -> list[dict]:
-    """매입 · 매출 · 수금/지급 전표 수정: 머리 칸 + 품목 줄(추가 · 삭제 · 수량/중량/단가) + 합계."""
+    """매입 · 매출 · 수금/지급 전표 수정: 머리 칸 + 품목 줄(추가 · 삭제 · 수량/중량/단가 …) + 기타비용 · 어음 + 합계.
+    저장되는 칸은 모두 비교한다 — 빠진 칸이 있으면 결재자가 바뀐 줄 모르고 승인한다 (2026-12-08: 거래처 · 수금/지급 구분 · 비용 부담)."""
     item = data.get("item") or {}
     header = {"INBOUND": ("inbound01t", "receptdate", ["manager", "description"]),
               "OUTBOUND": ("outbound01t", "receptdate", ["manager", "destination", "description"]),
@@ -710,6 +821,18 @@ def _document_changes(cursor, companyid: str, target: str, data: dict, ref_no: s
         return []
     labels = {"manager": "담당자", "destination": "착지", "description": "비고"}
     changes = []
+    if target == "RECEIPT_PAYMENT":   # 돈의 방향 · 상대가 바뀌는 것을 맨 위에
+        cursor.execute("SELECT transactiontype, customcode, customname FROM receiptpayment01t WHERE companyid = %s AND receiptno = %s",
+                       (companyid, ref_no))
+        old_type, old_code, old_name = (str(value or "").strip() for value in cursor.fetchone())
+        new_type, new_code = str(item.get("transactiontype") or "").strip().upper(), str(item.get("customcode") or "").strip()
+        if old_type.upper() != new_type:
+            changes.append(_change("구분", RP_TYPE_LABEL.get(old_type.upper(), old_type), RP_TYPE_LABEL.get(new_type, new_type)))
+        if old_code != new_code:
+            new_name = _customer_names(cursor, companyid, [new_code]).get(new_code) or str(item.get("customname") or "")
+            same_name = old_name == new_name   # 이름이 같은 다른 거래처면 코드까지
+            changes.append(_change("거래처", f"{old_name} ({old_code})" if same_name else old_name,
+                                   f"{new_name} ({new_code})" if same_name else new_name))
     old_date, new_date = str(row[0] or "")[:10], str(item.get(date_col) or "")[:10]
     if old_date != new_date:
         changes.append(_change("일자", old_date, new_date))
@@ -726,27 +849,34 @@ def _document_changes(cursor, companyid: str, target: str, data: dict, ref_no: s
         for (key, label), before in zip(_RP_KEYS, old_sums):
             after = sum((_num(line.get(key)) for line in item.get("items") or []), ZERO)
             if _num(before) != after:
-                changes.append(_change(label, _fmt_num(before, 0) + "원", _fmt_num(after, 0) + "원"))
-        return changes
+                changes.append(_change(label, _fmt_num(before, 2) + "원", _fmt_num(after, 2) + "원"))
+        return changes + _rp_line_changes(cursor, companyid, ref_no, item)
 
     detail = "inbound02t" if target == "INBOUND" else "outbound02t"
     src_cols = "stocksourcetype, stocksourceno, stocksourceline" if target == "OUTBOUND" else "NULL, NULL, NULL"
     cursor.execute(
-        f"""SELECT lineno, itemname, thickness, width, length, qty, weight, unitprice, {src_cols}
+        f"""SELECT lineno, itemname, thickness, width, length, qty, weight, unitprice, {src_cols},
+                   {"unit, adjweight, supplyamt, description" if target == "OUTBOUND" else "NULL, NULL, NULL, NULL"}
             FROM {detail} WHERE companyid = %s AND receiptno = %s ORDER BY lineno""",
         (companyid, ref_no),
     )
     old_lines = cursor.fetchall()
     new_lines = item.get("items") or []
     if target == "OUTBOUND":
-        # 매출: 원천 재고(전표번호 · 순번)로 줄을 맞춘다
-        old_map = {(str(r[8] or "").upper(), str(r[9] or ""), int(r[10] or 0)): r for r in old_lines}
-        new_map = {}
-        for line in new_lines:
-            key = (str(line.get("stocksourcetype") or "").strip().upper(), str(line.get("stocksourceno") or "").strip(),
-                   int(line.get("stocksourceline") or 0))
-            new_map[key] = line
-        missing = [k for k in new_map if k not in old_map]
+        # 매출: 원천 재고(전표번호 · 순번)로 줄을 맞춘다. 같은 재고를 두 줄로 나눠 넣을 수 있어 몇 번째 줄인지도 본다
+        def keyed(rows, source):
+            seen, result = defaultdict(int), {}
+            for row in rows:
+                kind, number, line = source(row)
+                key = (str(kind or "").strip().upper(), str(number or "").strip(), int(line or 0))
+                seen[key] += 1
+                result[(*key, seen[key])] = row
+            return result
+
+        old_map = keyed(old_lines, lambda r: r[8:11])
+        new_map = keyed(_with_lot_length(cursor, companyid, new_lines),
+                        lambda l: (l.get("stocksourcetype"), l.get("stocksourceno"), l.get("stocksourceline")))
+        missing = sorted({k[:3] for k in new_map if k not in old_map})
         names = {}
         if missing:
             cursor.execute(
@@ -756,14 +886,37 @@ def _document_changes(cursor, companyid: str, target: str, data: dict, ref_no: s
                 (companyid, [k[0] for k in missing], [k[1] for k in missing], [k[2] for k in missing]),
             )
             names = {(t, n, int(l)): (name, th, wd, ln) for t, n, l, name, th, wd, ln in cursor.fetchall()}
+        # 단가단위: 저장은 코드명, 입력은 코드 → 이름으로 맞춰 비교
+        cursor.execute("SELECT code, code_name FROM codemaster01t WHERE companyid = %s AND groupcode = 'PRICE_UNIT'", (companyid,))
+        unit_names = {str(code or "").strip(): str(name or "").strip() for code, name in cursor.fetchall()}
+        unit_text = lambda value: unit_names.get(str(value or "").strip()) or str(value or "").strip()   # noqa: E731
+        units = price_unit_module.load(cursor, companyid)
         for key in list(old_map) + [k for k in new_map if k not in old_map]:
             old, new = old_map.get(key), new_map.get(key)
-            name, th, wd, ln = (old[1], old[2], old[3], old[4]) if old else names.get(key, ("", None, None, None))
-            label = " ".join(x for x in (name or f"{key[1]} · {key[2]}", _spec_text(th, wd, ln)) if x)
+            name, th, wd, ln = old[1:5] if old else names.get(key[:3], ("", None, None, None))
+            row_no = old[0] if old else list(new_map).index(key) + 1   # 규격이 같은 줄도 구분되게 (단가 수정과 같은 표시)
+            label = " ".join(x for x in (f"{row_no}행", name or f"{key[1]} · {key[2]}", _spec_text(th, wd, ln)) if x)
             before = _line_text(old[5], old[6], old[7]) if old else "(없음)"
             after = _line_text(new.get("qty"), new.get("weight"), new.get("unitprice")) if new else "(삭제)"
-            if not old or not new or before != after:
+            if not old or not new:
                 changes.append(_change(label, before, after))
+                continue
+            for title, value, field, digits, tail in (("수량", old[5], "qty", 3, "개"), ("중량", old[6], "weight", 3, "kg"), ("단가", old[7], "unitprice", 2, "원")):
+                was, now = _fmt_num(value, digits) + tail, _fmt_num(new.get(field), digits) + tail
+                if was != now:
+                    changes.append(_change(f"{label} {title}", was, now))
+            old_unit, new_unit = unit_text(old[11]), unit_text(new.get("unit"))
+            if old_unit != new_unit:
+                changes.append(_change(label + " 단가단위", old_unit, new_unit))
+            if _num(old[12]) != _num(new.get("adjweight")):
+                changes.append(_change(label + " 조정중량", _fmt_num(old[12]) + "kg", _fmt_num(new.get("adjweight")) + "kg"))
+            # 공급가: 직접 입력했거나, 수량 · 중량 · 단가는 그대로인데 금액만 달라질 때 (나머지는 위 줄과 합계로 보인다)
+            new_supply = _line_amount(new, units)
+            if _num(old[13]) != new_supply and (_num(new.get("supplyamt")) != 0 or before == after):
+                changes.append(_change(label + " 공급가", _fmt_num(old[13], 2) + "원", _fmt_num(new_supply, 2) + "원"))
+            if not _same(old[14], new.get("description")):
+                changes.append(_change(label + " 비고", old[14], new.get("description")))
+        changes += _expense_changes(cursor, companyid, ref_no, item)
     else:
         # 매입: 줄 순서대로 비교 (품목이 바뀌면 품목까지 보여 준다)
         for index in range(max(len(old_lines), len(new_lines))):
@@ -781,6 +934,25 @@ def _document_changes(cursor, companyid: str, target: str, data: dict, ref_no: s
     if (goods_before + exp_before).quantize(Decimal("1")) != (goods_after + exp_after).quantize(Decimal("1")):
         changes.append(_change("금액 합계", _fmt_num(goods_before + exp_before, 0) + "원", _fmt_num(goods_after + exp_after, 0) + "원"))
     return changes
+
+
+def _priced_lines(cursor, companyid: str, receiptno: str, item: dict) -> list[tuple]:
+    """매출 단가 수정 뒤의 품목 [(단가, 공급가)] — 순번 순서. 바꾸지 않은 줄은 저장된 값 그대로 (저장 때와 같은 계산)."""
+    prices = _price_changes(item)
+    cursor.execute("""SELECT lineno, qty, weight, length, unit, unitprice, supplyamt FROM outbound02t
+                      WHERE companyid = %s AND receiptno = %s ORDER BY lineno""", (companyid, receiptno))
+    lines = cursor.fetchall()
+    units = price_unit_module.load(cursor, companyid) if prices else {}
+    result = []
+    for lineno, qty, weight, length, unit, old_price, supply in lines:
+        price, entered = prices.get(int(lineno), (None, None))
+        if entered is not None:
+            result.append((price, entered))
+        elif price is None or (old_price is not None and _num(old_price) == _num(price)):
+            result.append((old_price, _num(supply)))
+        else:
+            result.append((price, price_unit_module.supply_amount(price_unit_module.basis_of(units, unit), weight, qty, length, price)))
+    return result
 
 
 def _compute_changes(cursor, companyid: str, target: str, op: str, action: str, data: dict, ref_no: str | None) -> list[dict]:
@@ -815,11 +987,12 @@ def _compute_changes(cursor, companyid: str, target: str, op: str, action: str, 
                     new_price, entered = prices[int(lineno)]
                     head = " ".join(x for x in (f"{lineno}행 {name or ''}".strip(), _spec_text(th, wd, ln)) if x)
                     if _num(old_price) != _num(new_price):
-                        changes.append(_change(head + " 단가", _fmt_num(old_price, 0), _fmt_num(new_price, 0)))
+                        changes.append(_change(head + " 단가", _fmt_num(old_price, 2) + "원", _fmt_num(new_price, 2) + "원"))
                     if entered is not None and _num(old_supply) != entered:
-                        changes.append(_change(head + " 공급가", _fmt_num(old_supply, 2), _fmt_num(entered, 2)))
-                before = _sales_credit_amount(cursor, companyid, ref_no)
-                after = _sales_credit_amount(cursor, companyid, ref_no, prices)
+                        changes.append(_change(head + " 공급가", _fmt_num(old_supply, 2) + "원", _fmt_num(entered, 2) + "원"))
+                goods, expenses = _stored_amounts(cursor, companyid, target, ref_no)   # 전표 수정 · 요청 금액과 같은 기준 (물품 + 기타비용 전체)
+                before = goods + expenses
+                after = sum((supply for _price, supply in _priced_lines(cursor, companyid, ref_no, item)), ZERO) + expenses
                 if before.quantize(Decimal("1")) != after.quantize(Decimal("1")):
                     changes.append(_change("금액 합계", _fmt_num(before, 0) + "원", _fmt_num(after, 0) + "원"))
         return changes
@@ -993,7 +1166,7 @@ class _TrialRollback(Exception):
 
 
 def _trial_run(target: str, op: str, companyid: str, companyname: str, data: dict, actor: str | None) -> None:
-    """수정 · 삭제 요청: 승인 때 할 저장을 지금 한 번 실행해 보고 바로 되돌린다.
+    """등록 · 수정 · 삭제 요청: 승인 때 할 저장을 지금 한 번 실행해 보고 바로 되돌린다.
     수불 확정 · 사용된 재고 · 주문 연결 · 증권 처리 · 재고 부족 등 할 수 없으면 그 사유(ValueError)를 그대로 올린다
     → 승인할 수 없는 요청은 만들지 않는다. (재고 예약 트리거는 커밋 때 검사하므로 되돌리면 영향 없음)"""
     from services.control import executors   # 순환 참조 방지
@@ -1050,6 +1223,59 @@ def _ensure_customer_codes_free(cursor, companyid: str, data: dict):
                          "해당 요청이 처리된 뒤 다시 등록해 주세요.")
 
 
+def _ensure_not_requested(cursor, companyid: str, item: dict):
+    """같은 새 전표(request_key)의 승인요청이 이미 대기 중이면 막는다 (두 번 누름 · 응답이 끊겨 다시 저장).
+    반려 · 회수한 뒤에는 같은 키로 다시 요청할 수 있고, 승인된 뒤에는 저장 때의 중복 검사(idempotency.claim)가 막는다."""
+    key = str(item.get("request_key") or "").strip()
+    if not key:
+        return
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"approval-key:{companyid}:{key}",))
+    cursor.execute(
+        """SELECT requestno FROM approval_request01t
+           WHERE companyid = %s AND status IN ('PENDING', 'PROCESSING') AND BTRIM(payload#>>'{data,item,request_key}') = %s LIMIT 1""",
+        (companyid, key),
+    )
+    row = cursor.fetchone()
+    if row:
+        raise idempotency.DuplicateRequestError(f"이미 승인을 요청한 전표입니다 ({row[0]}). 보낸문서함에서 확인해 주세요.")
+
+
+def _instrument_keys(item: dict) -> dict:
+    """수금/지급 입력의 증권 {비교 키: 화면에 보일 이름}. 직접 입력 = 구분 + 어음번호 + 발행회사 (저장 때 중복 검사와 같은 기준), 보유증권 = 원래 수금 줄."""
+    kind, keys = str(item.get("transactiontype") or "").strip().upper(), {}
+    text = lambda value: str(value or "").strip()   # noqa: E731
+    for row in item.get("items") or []:
+        if text(row.get("source_receiptno")):
+            keys[("SOURCE", text(row["source_receiptno"]), str(int(row.get("source_lineno") or 0)))] = (
+                f"보유증권({text(row.get('instrumentno')) or text(row['source_receiptno'])})")
+        elif _num(row.get("instrumentamt")) > 0 and text(row.get("instrumentno")):
+            keys[(kind, text(row["instrumentno"]).upper(), text(row.get("issuercompany")).upper())] = (
+                f"어음번호 {text(row['instrumentno'])} · 발행회사 {text(row.get('issuercompany')) or '(없음)'} 어음")
+    return keys
+
+
+def _ensure_instruments_free(cursor, companyid: str, item: dict):
+    """같은 어음번호 · 같은 보유증권이 대기 중인 다른 수금/지급 요청에 있으면 막는다 (둘 다 요청되면 나중 것은 승인할 수 없다).
+    통제가 꺼져 있거나 바로 저장할 때도 막는다 — 대기 요청이 쓸 증권을 먼저 차지하지 않게 (거래처코드와 같음)."""
+    keys = _instrument_keys(item)
+    if not keys:
+        return
+    for key in sorted(keys):   # 같은 증권의 요청 · 저장을 한 줄로 세운다
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"approval-instrument:{companyid}:" + "\t".join(key),))
+    cursor.execute(
+        """SELECT requestno, payload#>'{data,item}' FROM approval_request01t
+           WHERE companyid = %s AND target = 'RECEIPT_PAYMENT' AND op = 'save' AND status IN ('PENDING', 'PROCESSING') ORDER BY requestno""",
+        (companyid,),
+    )
+    from services.receiptpayment.ReceiptPayment import find_instrument_numbers   # 순환 참조 방지
+
+    for requestno, waiting in cursor.fetchall():
+        for key in _instrument_keys(waiting or {}):
+            # 이미 저장된 전표에 있는 번호(그 전표의 수정 요청 등)는 기다려도 쓸 수 없다 → 저장 때의 '이미 … 전표에 있습니다' 안내로
+            if key in keys and (key[0] == "SOURCE" or not find_instrument_numbers(companyid, [key[1:]], key[0], cursor=cursor)):
+                raise ValueError(f"{keys[key]}은 승인 대기 중인 요청({requestno})에 이미 있습니다. 요청이 처리된 뒤 다시 저장해 주세요.")
+
+
 def ensure_bulk_allowed(user: dict, target: str, action: str, what: str) -> None:
     """승인요청으로 만들 수 없는 일괄 작업(예: 기초잔액 일괄반영)을 통제 대상이면 막는다.
     판단은 intercept 와 같다: 통제가 켜져 있고, 결재선에서 사용중지 · 본인 단계를 빼고도 남는 결재자가 있으면
@@ -1084,6 +1310,10 @@ def intercept(user: dict, target: str, action: str, op: str, data: dict, summary
             tax_invoice_guard.ensure_not_invoiced(cursor, companyid, invoiced_no, "반품 등록" if target == "OUTBOUND_RETURN" else "수정 · 삭제")
         if target == "CUSTOMER" and action == "CREATE":
             _ensure_customer_codes_free(cursor, companyid, data)
+        if action == "CREATE" and op == "save":
+            _ensure_not_requested(cursor, companyid, data.get("item") or {})
+        if target == "RECEIPT_PAYMENT" and op == "save":
+            _ensure_instruments_free(cursor, companyid, data.get("item") or {})
         on, min_amount = _policy(cursor, companyid, target, action)
         if ref_no and (on or target == "OUTBOUND"):
             _ensure_exists(cursor, companyid, target, ref_no)   # 없는 전표 · 거래처로는 요청을 만들지 않는다
@@ -1101,13 +1331,20 @@ def intercept(user: dict, target: str, action: str, op: str, data: dict, summary
         amount, breakdown = None, None
         if target in AMOUNT_TARGETS:
             item = data.get("item") or {}
-            goods, expenses = (_payload_amounts(cursor, companyid, target, item) if op == "save"
-                               else _stored_amounts(cursor, companyid, target, ref_no or ""))
+            stored = _stored_amounts(cursor, companyid, target, ref_no) if ref_no else (ZERO, ZERO)
+            goods, expenses = _payload_amounts(cursor, companyid, target, item) if op == "save" else stored
+            if op == "sales_fields":   # 단가 수정: 바뀐 뒤 금액
+                goods = sum((supply for _price, supply in _priced_lines(cursor, companyid, ref_no, item)), ZERO)
             amount = goods + expenses   # 매입 · 매출: 물품 + 기타비용 (공급가 기준)
+            # 금액 조건은 바꾸기 전 · 후 중 큰 금액으로 본다 (한쪽만 보면 크게 올리거나, 작게 줄인 뒤 지워 승인을 피할 수 있다)
+            check_amount = max(amount, sum(stored, ZERO))
+            if target == "RECEIPT_PAYMENT":   # 잡손실 · 잡이익도 미수 · 미지급을 바꾸므로 조건 금액에 더한다 (현금 1원 + 잡손실 1억)
+                check_amount = max(amount + _rp_adjustment(cursor, companyid, None, item) if op == "save" else ZERO,
+                                   sum(stored, ZERO) + _rp_adjustment(cursor, companyid, ref_no, None))
             breakdown = {"goods": str(goods.quantize(Decimal("1"), rounding=ROUND_HALF_UP)),
                          "expenses": str(expenses.quantize(Decimal("1"), rounding=ROUND_HALF_UP))}
         reasons = []
-        if on and (target not in AMOUNT_TARGETS or min_amount <= 0 or amount >= min_amount):
+        if on and (target not in AMOUNT_TARGETS or min_amount <= 0 or check_amount >= min_amount):
             reasons.append("AMOUNT" if target in AMOUNT_TARGETS and min_amount > 0 else "ACTION")
         credit = _credit_check(cursor, companyid, op, data, ref_no, target) if credit_on else None
         if credit and credit.pop("is_over"):
@@ -1118,11 +1355,9 @@ def intercept(user: dict, target: str, action: str, op: str, data: dict, summary
         steps = _request_steps(cursor, companyid, target, reasons, user.get("email"))
         if steps is None:
             return None
-        # 수정 · 삭제할 수 없는 건(수불 확정 · 사용된 재고 · 주문 연결 · 증권 처리 · 재고 부족 …)은 요청을 만들지 않는다:
-        #  승인 때 할 저장을 시험 실행하고 되돌린다 (이 연결은 아직 잠금을 잡지 않아 시험 실행과 서로 기다리지 않는다)
-        # 반품은 등록도 (사용된 재고 · 반품 가능 양), 거래처 등록도 (이미 있는 코드 · 필수값 등 저장 때 검사)
-        if action in ("UPDATE", "DELETE") or target in RETURN_TARGETS or target == "CUSTOMER":
-            _trial_run(target, op, companyid, user.get("companyname") or companyid, data, user.get("email"))
+        # 저장할 수 없는 건(수불 확정 · 사용된 재고 · 재고 부족 · 어음번호 중복 · 없는 거래처/코드 …)은 요청을 만들지 않는다:
+        #  승인 때 할 저장을 시험 실행하고 되돌린다 (이 연결이 잡은 잠금은 요청끼리만 쓰는 것이라 시험 실행과 서로 기다리지 않는다)
+        _trial_run(target, op, companyid, user.get("companyname") or companyid, data, user.get("email"))
         actor = user.get("email")
         # 월마감: 승인해도 반영될 수 없는 요청은 만들지 않는다
         #  등록 · 수정 = 입력한 일자, 삭제 · 수정 · 담당자 변경 · 단가 수정 = 저장된 전표의 지금 일자도
@@ -1144,11 +1379,16 @@ def intercept(user: dict, target: str, action: str, op: str, data: dict, summary
             reservations = []
         party, doc_date = _party_and_date(cursor, companyid, target, op, data, ref_no)
         lines, weight = _lines_and_weight(cursor, companyid, target, op, data, ref_no)
+        doc_lines = _stored_lines(cursor, companyid, target, ref_no) if op != "save" and ref_no else None
+        if op == "sales_fields":   # 품목도 바뀐 단가 · 공급가로 (위의 금액과 맞게, 바뀌기 전 값은 '변경 내용'에)
+            for line, (price, supply) in zip(doc_lines, _priced_lines(cursor, companyid, ref_no, data.get("item") or {})):
+                line.update({"unitprice": str(price) if price is not None else None,
+                             "supply": str(supply.quantize(Decimal("1"), rounding=ROUND_HALF_UP))})
         payload = {"companyname": user.get("companyname") or companyid, "data": data, "amounts": breakdown,
                    "party": party, "doc_date": doc_date, "lines": lines,
                    "weight": str(weight.quantize(Decimal("0.001"))) if weight is not None else None,
                    "reasons": reasons, "credit": credit, "changes": changes,
-                   "doc_lines": _stored_lines(cursor, companyid, target, ref_no) if op != "save" and ref_no else None,
+                   "doc_lines": doc_lines,
                    "doc_header": _stored_header(cursor, companyid, target, ref_no) if op != "save" and ref_no else None,
                    "doc_fingerprint": _doc_fingerprint(cursor, companyid, target, ref_no)}
         cursor.execute(
@@ -1877,6 +2117,63 @@ def get_settings(user: dict) -> dict:
         users = _rows(cursor)
         credit_on = _credit_on(cursor, companyid)
     return {"policies": policies, "users": users, "credit": {"on": credit_on}, "max_steps": MAX_STEPS}
+
+
+def settings_history(user: dict, page: int = 1, page_size: int = 5) -> dict:
+    """통제 설정 변경 이력 (audit_log01t, 0050 부터): 한 번 저장한 것(같은 시각 · 사람)끼리 묶어 바뀐 항목만, 최근 것부터.
+    저장 한 번이 한 건이라 묶은 뒤에 쪽을 나눈다 (설정 변경은 드물어 전체를 읽어도 적다)."""
+    _require_manager(user, "통제 설정 이력 조회")
+    companyid = user["companyid"]
+    with _db.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            """SELECT a.createdat, a.created_by, a.tablename, a.old_data, a.new_data FROM audit_log01t a
+               WHERE a.tablename IN ('control_policy01t', 'control_line01t') AND a.companyid = %s
+               ORDER BY a.createdat DESC, a.auditid""",
+            (companyid,),
+        )
+        rows = cursor.fetchall()
+        cursor.execute("SELECT email, COALESCE(NULLIF(username, ''), email) FROM user01t WHERE companyid = %s", (companyid,))
+        names = dict(cursor.fetchall())
+    saves = {}
+    for at, actor, table, old, new in rows:
+        saves.setdefault((at, actor), []).append((table, old or {}, new or {}))
+    labels = {**TARGET_LABEL, "CREDIT": "여신 통제"}
+    order = {target: index for index, target in enumerate([*TARGET_LABEL, "CREDIT"])}
+
+    def rule(target, row, on_column, min_column):   # 설정 화면과 같은 말로
+        on, amount = row.get(on_column) == "Y", _num(row.get(min_column))
+        if target == "CREDIT":
+            return "한도 초과 시 승인" if on else "사용 안 함"
+        if not on:
+            return "승인 없이 저장"
+        if amount <= 0:
+            return "모든 금액 승인" if target in AMOUNT_TARGETS else "모두 승인"
+        return f"{_fmt_num(amount, 0) + '원' if amount % 10000 else _won_text(amount)} 이상 승인"   # 만원 아래까지 있으면 그대로 (작은 변경도 보이게)
+
+    items = []
+    for (at, actor), logs in saves.items():
+        changes, lines = [], defaultdict(lambda: ([], []))
+        for table, old, new in logs:
+            target = (new or old).get("target")
+            if table == "control_line01t":
+                for side, row in enumerate((old, new)):
+                    if row:
+                        lines[target][side].append((int(row["step"]), names.get(row["approver"], row["approver"])))
+                continue
+            for action, columns in ACTION_COLUMNS.items():
+                before, after = rule(target, old, *columns), rule(target, new, *columns)
+                if before != after:
+                    title = labels.get(target, target) + ("" if target == "CREDIT" else f" {ACTION_LABEL[action]}")
+                    changes.append((order.get(target, 99), _change(title, before, after)))
+        for target, (before, after) in lines.items():
+            before, after = (", ".join(f"{step}차 {name}" for step, name in sorted(side)) for side in (before, after))
+            if before != after:
+                changes.append((order.get(target, 99), _change(f"{labels.get(target, target)} 결재선", before, after)))
+        if changes:
+            items.append({"changed_at": at, "changed_by": names.get(actor, actor or ""),
+                          "changes": [change for _order, change in sorted(changes, key=lambda c: c[0])]})
+    start = (page - 1) * page_size
+    return {"items": items[start:start + page_size], "total": len(items), "page": page, "page_size": page_size}
 
 
 def _save_lines(cursor, companyid: str, lines: dict, actor: str | None):

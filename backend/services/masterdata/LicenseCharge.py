@@ -1,10 +1,11 @@
 """고객사 라이선스 월별 청구 확정 (company_license_charge01t).
 
-달이 넘어가면 전월 청구를 그때의 라이선스 개수(company01t.licensed_seats) × 라이선스 비용(company_license01t.unit_price)으로 한 줄 넣는다.
+달이 넘어가면 전월 청구를 그때의 라이선스 개수(company01t.licensed_seats) × 계정당 월 요금(company_license01t.unit_price)으로 한 줄 넣는다.
   - 매달 1일 00:01 (KST): 서버 안의 예약 작업이 전월분을 넣는다 (start_monthly_close, main.py 시작 때 실행).
   - 서버 시작 때: 꺼져 있던 동안 빠진 달을 채운다.
   - 고객사 저장 전: 고치기 전 값으로 지난달까지 먼저 확정 → 고친 값은 이번 달부터만 반영 (1일 00:01 전에 고쳐도 안전)
-  - 고객사 저장 후: 과금 기간이 바뀌어 새로 생긴 지난달을 새 값으로 채우고, 기간 밖이 된 청구는 지운다
+  - 무료(0원)인 달도 0원으로 한 줄 넣는다 → 나중에 요금을 넣어도 무료였던 달이 소급 청구되지 않는다 (12/08)
+  - 고객사 저장 후: 과금 기간이 바뀌었으면 change_period 로 맞추고, 새로 생긴 지난달을 새 값으로 채운다
 이번 달은 아직 확정 전이라 넣지 않는다 (화면은 지금 값으로 계산해 보여 준다). 이미 있는 달은 건너뛴다 (여러 번 돌아도 같음).
 달 경계는 한국 시간(KST, Asia/Seoul) 기준 — DB 서버 시간대와 상관없다.
 """
@@ -23,36 +24,21 @@ _scheduler_lock = threading.Lock()
 
 _CLOSE_SQL = """
 INSERT INTO company_license_charge01t (companyid, charge_month, quantity, unit_price, amount, created_by)
-SELECT c.companyid, m.month::date, c.licensed_seats, l.unit_price, c.licensed_seats * l.unit_price, %(actor)s
+SELECT c.companyid, m.month::date, COALESCE(c.licensed_seats, 0), COALESCE(l.unit_price, 0), COALESCE(c.licensed_seats * l.unit_price, 0), %(actor)s
 FROM company01t c
-JOIN company_license01t l ON l.companyid = c.companyid
+LEFT JOIN company_license01t l ON l.companyid = c.companyid
 CROSS JOIN LATERAL generate_series(date_trunc('month', c.license_start),
                                    LEAST(COALESCE(date_trunc('month', c.license_end), 'infinity'::timestamp),
                                          date_trunc('month', (now() AT TIME ZONE 'Asia/Seoul')::date) - interval '1 month'),
                                    interval '1 month') AS m(month)
-WHERE c.license_start IS NOT NULL AND COALESCE(c.licensed_seats, 0) * l.unit_price > 0
+WHERE c.license_start IS NOT NULL
   AND (%(companyid)s::varchar IS NULL OR c.companyid = %(companyid)s::varchar)
 ON CONFLICT (companyid, charge_month) DO NOTHING
 """
 
-_TRIM_SQL = """
-DELETE FROM company_license_charge01t x
-USING company01t c
-WHERE c.companyid = x.companyid AND x.companyid = %(companyid)s
-  AND (c.license_start IS NULL OR x.charge_month < date_trunc('month', c.license_start)
-       OR (c.license_end IS NOT NULL AND x.charge_month > date_trunc('month', c.license_end)))
-"""
-
-
 def close_months(cursor, companyid: str | None = None, actor: str | None = None) -> int:
     """지난달까지 아직 없는 청구를 지금 설정으로 넣는다. companyid 가 없으면 모든 고객사."""
     cursor.execute(_CLOSE_SQL, {"companyid": companyid, "actor": actor or "auto"})
-    return cursor.rowcount
-
-
-def trim_outside_period(cursor, companyid: str) -> int:
-    """과금 기간 밖이 된 청구를 지운다 (기간을 고쳐 줄였을 때)."""
-    cursor.execute(_TRIM_SQL, {"companyid": companyid})
     return cursor.rowcount
 
 
@@ -129,3 +115,35 @@ def mark_paused(cursor, companyid: str, old_end, new_end, actor: str | None = No
     """이용정지(과금 종료) 뒤 다시 이용할 때: 예전 종료월 다음 달 ~ 지난달(또는 새 종료월)을 0원 청구로 확정해 소급 청구를 막는다."""
     cursor.execute(_PAUSE_SQL, {"companyid": companyid, "old_end": old_end, "new_end": new_end, "actor": f"pause:{actor or 'auto'}"})
     return cursor.rowcount
+
+
+def change_period(cursor, companyid: str, old: dict, new_start, new_end, actor: str | None = None) -> None:
+    """과금 시작일 · 종료일을 바꿔 저장한 뒤, 확정된 청구를 새 기간에 맞춘다 (12/08: 지난 매출이 사라지지 않게).
+    old = 고치기 전 {start, end, amount(월 청구액)}. 바로 뒤에 close_months 가 빈 달을 지금 요금으로 채운다.
+      - 시작일을 비움: 아무것도 지우지 않는다 (무료로 바꿔도 지난 매출은 남는다)
+      - 새 시작일이 예전 종료일보다 뒤(재계약): 지난 매출은 그대로, 새 시작일부터 청구
+      - 무료이던 고객사의 시작일을 뒤로 바꿈(그때부터 유료): 지난 매출은 그대로, 새 시작월부터의 0원 기록만 지워 다시 채운다
+      - 요금을 받던 고객사의 시작일 · 종료일을 고침(날짜 정정): 예전 기간이었다가 새 기간에서 빠진 달만 지운다
+      - 쉬었다가 다시 이용(종료일을 비우거나 미룸, 비웠던 시작일을 예전 날짜로 다시 넣음): 쉰 달은 0원으로 확정"""
+    if new_start is None:
+        return
+    old_start, old_end = old["start"], old["end"]
+    renewed = old_end is not None and new_start > old_end
+    ids = {"companyid": companyid, "old_start": old_start, "new_start": new_start, "new_end": new_end}
+    if old_start is None:
+        cursor.execute("SELECT MAX(charge_month) FROM company_license_charge01t WHERE companyid = %(companyid)s", ids)
+        last = next(iter(dict(row).values())) if isinstance(row := cursor.fetchone(), dict) else row[0]
+        if last and new_start.replace(day=1) <= last:
+            mark_paused(cursor, companyid, last, new_end, actor)
+    elif not renewed:
+        if new_start.replace(day=1) > old_start.replace(day=1):
+            cursor.execute(
+                """DELETE FROM company_license_charge01t WHERE companyid = %(companyid)s AND """
+                + ("charge_month >= date_trunc('month', %(old_start)s::date) AND charge_month < date_trunc('month', %(new_start)s::date)"
+                   if old["amount"] > 0 else "amount = 0 AND charge_month >= date_trunc('month', %(new_start)s::date)"), ids)
+        if new_end is not None:
+            cursor.execute(
+                """DELETE FROM company_license_charge01t WHERE companyid = %(companyid)s
+                    AND charge_month >= date_trunc('month', %(old_start)s::date) AND charge_month > date_trunc('month', %(new_end)s::date)""", ids)
+    if old_end is not None and not renewed and (new_end is None or new_end > old_end):
+        mark_paused(cursor, companyid, old_end, new_end, actor)

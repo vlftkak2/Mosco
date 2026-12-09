@@ -1,4 +1,4 @@
-// 나의 휴가 (메뉴: 인사 › 나의 휴가, 보이는 권한은 전자결재와 같음)
+// 나의 휴가 (메뉴: 메인 › 나의정보 › 나의 휴가, 보이는 권한은 전자결재와 같음)
 // 왼쪽: 연도 목록(연도별 잔여 · 막대) / 오른쪽: 선택한 해의 요약 + 승인된 휴가 내역.
 // 잔여 = 발생 − 사용 − 결재중 (휴가신청서 · 휴가설정 · 연차관리와 같은 계산). 내역은 승인된 휴가만.
 // 화면 높이는 고정, 목록만 안에서 스크롤.
@@ -102,7 +102,7 @@ export default function LeaveStatus() {
   return <Box className={`${sharedClasses.pageShell} ${classes.page} ${simpleTheme.simple} ${own.page}`}>
     <Box component="nav" aria-label="현재 위치" className={classes.pageBreadcrumb}>
       <Group className={classes.breadcrumbTrail} gap={7}>
-        <Text component="span" className={classes.breadcrumbParent}>인사</Text>
+        <Text component="span" className={classes.breadcrumbParent}>메인</Text>
         <Text component="span" className={classes.breadcrumbChevron}>›</Text>
         <Text component="span" className={classes.breadcrumbCurrent}>나의 휴가</Text>
         <HomeSiteNote home={data?.home} kind="leave" />

@@ -64,6 +64,15 @@ def get_settings(user: dict = Depends(security_module.get_current_user)):
     return _call(approval_module.get_settings, user)
 
 
+@router.get("/settings/history")
+def settings_history(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=5, ge=1, le=200),
+    user: dict = Depends(security_module.get_current_user),
+):
+    return _call(approval_module.settings_history, user, page, page_size)
+
+
 @router.put("/settings")
 def save_settings(data: SettingsInput, user: dict = Depends(security_module.get_current_user)):
     return _call(approval_module.save_settings, user, [p.model_dump() for p in data.policies], data.lines, data.credit_on)

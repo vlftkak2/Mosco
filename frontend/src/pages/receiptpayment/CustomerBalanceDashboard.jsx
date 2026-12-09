@@ -313,7 +313,7 @@ export default function CustomerBalanceDashboard() {
     add(data.aging.map((row) => ({ 경과기간: row.label, 미수금: toNumber(row.amount) })), '미수금경과기간', 2);
     add(data.trend.map((row) => ({ 월: row.month, 매출: toNumber(row.sales), 수금: toNumber(row.receipt), 월말미수금: toNumber(row.recv_balance), 매입: toNumber(row.purchase), 지급: toNumber(row.payment), 월말미지급금: toNumber(row.pay_balance) })), '월별추이', 7);
     add(data.attention.map((row) => ({ 구분: row.kind, 거래처코드: row.customcode, 거래처명: row.customname, 내용: row.text, 미수금: toNumber(row.recv), 미지급금: toNumber(row.pay), 마지막거래: dateText(row.last) })), '주의거래처', 7);
-    XLSX.writeFile(workbook, `채권채무요약${data.customer?.customname ? `_${data.customer.customname.replace(/[\\/:*?"<>|]/g, '')}` : ''}_${String(data.date_from).slice(0, 10).replaceAll('-', '')}_${String(data.as_of).slice(0, 10).replaceAll('-', '')}.xlsx`);
+    XLSX.writeFile(workbook, `자금현황${data.customer?.customname ? `_${data.customer.customname.replace(/[\\/:*?"<>|]/g, '')}` : ''}_${String(data.date_from).slice(0, 10).replaceAll('-', '')}_${String(data.as_of).slice(0, 10).replaceAll('-', '')}.xlsx`);
   }, [data]);
 
   const ribbonActions = useRef({});
@@ -363,7 +363,7 @@ export default function CustomerBalanceDashboard() {
   const net = toNumber(summary?.net);
   return (
     <Box className={`${simpleTheme.simple} ${simpleTheme.kpiColor} ${sharedClasses.pageShell} ${searchClasses.page} ${classes.page}`}>
-      <DashboardHeader parent="자금" title="자금현황" note="잔액은 종료일 기준 · 증감은 시작일 전날 대비">
+      <DashboardHeader parent="자금" title="자금현황">
         <PeriodFilter value={inputs} onChange={setInputs} onSearch={() => { void search(); }} loading={loading}>
           <CustomerPicker picker={picker} onPick={pickCustomer} onClear={clearCustomer} onEnter={() => { void search(); }} />
         </PeriodFilter>
@@ -371,19 +371,19 @@ export default function CustomerBalanceDashboard() {
 
       <div className={classes.scroll}>
         {summary && derived ? <KpiGrid count={5}>
-          <KpiCard breakdown={derived.breakdowns.recv} palette={KPI_PALETTE.blue} icon={IconCoins} label="미수금" value={krwBig(summary.receivable)}
+          <KpiCard breakdown={derived.breakdowns.recv} palette={KPI_PALETTE.blue} icon={IconCoins} label="미수금" value={krw(summary.receivable)} unit=""
             trend={<TrendPill mode="diff" current={summary.receivable} previous={derived.prevRecv} goodWhenUp={false} format={krwBig} unit="원" note="" emptyText="비교 없음" />}
             stats={[{ label: '채권 거래처', value: `${summary.receivable_customers}곳` }, { label: '30일 넘게 밀림', value: derived.late > 0 ? krw(derived.late) : '없음', warn: derived.late > 0 }]} />
-          <KpiCard breakdown={derived.breakdowns.pay} palette={KPI_PALETTE.orange} icon={IconReceipt} label="미지급금" value={krwBig(summary.payable)}
+          <KpiCard breakdown={derived.breakdowns.pay} palette={KPI_PALETTE.orange} icon={IconReceipt} label="미지급금" value={krw(summary.payable)} unit=""
             trend={<TrendPill mode="diff" current={summary.payable} previous={derived.prevPay} neutral format={krwBig} unit="원" note="" emptyText="비교 없음" />}
             stats={[{ label: '채무 거래처', value: `${summary.payable_customers}곳` }, { label: '선급금 거래처', value: derived.prepaid ? `${derived.prepaid}곳` : '없음', warn: derived.prepaid > 0 }]} />
-          <KpiCard breakdown={derived.breakdowns.net} palette={KPI_PALETTE.slate} icon={IconScale} label="순잔액" value={krwBig(net)} negative={net < 0}
+          <KpiCard breakdown={derived.breakdowns.net} palette={KPI_PALETTE.slate} icon={IconScale} label="순잔액" value={krw(net)} unit="" negative={net < 0}
             trend={<TrendPill mode="diff" current={net} previous={derived.prevNet} format={krwBig} unit="원" note="" emptyText="비교 없음" />}
             stats={[{ label: '상태', value: net < 0 ? '채무가 더 많음' : '채권이 더 많음', warn: net < 0, good: net >= 0 }, { label: '기초', value: krw(derived.prevNet) }]} />
-          <KpiCard breakdown={derived.breakdowns.rate} palette={KPI_PALETTE.green} icon={IconPercentage} label="기간 회수율" value={derived.periodRate === null ? '–' : derived.periodRate.toFixed(1)} unit={derived.periodRate === null ? '' : '%'}
+          <KpiCard breakdown={derived.breakdowns.rate} palette={KPI_PALETTE.green} icon={IconPercentage} label="기간 회수율" value={derived.periodRate === null ? '–' : `${derived.periodRate.toFixed(1)}%`} unit=""
             trend={derived.periodRate === null ? <PillNote>기간 매출 없음</PillNote> : null}
             stats={[{ label: '수금', value: krw(summary.period_receipt) }, { label: '매출', value: krw(summary.period_sales) }]} />
-          <KpiCard breakdown={derived.breakdowns.payment} palette={KPI_PALETTE.amber} icon={IconCash} label="기간 지급" value={krwBig(summary.period_payment)}
+          <KpiCard breakdown={derived.breakdowns.payment} palette={KPI_PALETTE.amber} icon={IconCash} label="기간 지급" value={krw(summary.period_payment)} unit=""
             stats={[{ label: '매입', value: krw(summary.period_purchase) }, { label: '매입 대비 지급', value: toNumber(summary.period_purchase) > 0 ? pct((toNumber(summary.period_payment) / toNumber(summary.period_purchase)) * 100) : '–' }]} />
         </KpiGrid> : <Empty loading={loading} />}
 

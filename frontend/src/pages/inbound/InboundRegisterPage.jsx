@@ -3100,7 +3100,7 @@ export default function InboundRegisterPage() {
           .replace(/\s+/g, '_');
         return safePart || '미입력';
       };
-      XLSX.writeFile(workbook, `매입전표_${safeFilePart(header.customname || header.customcode)}_${safeFilePart(header.receptdate)}_${safeFilePart(header.receiptno)}.xlsx`);
+      XLSX.writeFile(workbook, `매입등록_${safeFilePart(header.customname || header.customcode)}_${safeFilePart(header.receptdate)}_${safeFilePart(header.receiptno)}.xlsx`);
     } finally { setExporting(false); }
   }, [header, rows, expenses, unitOptions]);
 

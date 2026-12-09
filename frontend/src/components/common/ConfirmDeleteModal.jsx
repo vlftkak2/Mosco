@@ -2,6 +2,13 @@ import { Modal } from '@mantine/core';
 import { IconLock, IconTrash } from '@tabler/icons-react';
 import classes from '../../styles/components/ConfirmDeleteModal.module.css';
 
+// 여러 줄을 지울 때 대상 표시: 'EGI COIL' · 'EGI COIL 외 2건'
+export const deleteTargetLabel = (rows, nameKey) => {
+  const name = String(rows[0]?.[nameKey] || '').trim();
+  if (!name) return rows.length ? `${rows.length.toLocaleString()}건` : '';
+  return rows.length > 1 ? `${name} 외 ${(rows.length - 1).toLocaleString()}건` : name;
+};
+
 /**
  * 모든 화면 공통 삭제 확인 창 (매입등록 심플형과 같은 디자인).
  *  title   : '입고전표를 삭제할까요?'

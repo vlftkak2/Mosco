@@ -10,21 +10,11 @@
 
 /* 화면 오른쪽 가장자리 탭 */
 .bot {
-  position: fixed; right: 0; top: 50%; transform: translateY(-50%);
-  transition: width .18s; height: 60px; width: 30px; padding: 0; box-sizing: border-box;
-  border: 0; border-radius: 12px 0 0 12px; background: rgba(37, 99, 235, .5); color: #fff;
-  display: flex; align-items: center; justify-content: center; cursor: pointer; overflow: hidden;
-  z-index: 150;
+  position: fixed; top: calc(50% + 26px); right: 0; z-index: 150; display: grid; width: 44px; height: 80px; place-items: center; padding: 0;
+  border: 0; border-radius: 12px 0 0 12px; background: color-mix(in srgb, var(--sh-aic) 65%, transparent); color: #fff; cursor: pointer;
+  transform: translateY(-50%); transition: width .15s, background-color .15s;
 }
-.bot::before {
-  content: ""; position: absolute; inset: 0;
-  background: linear-gradient(160deg, #4f8df7 0%, #2563eb 55%, #1d4ed8 100%);
-  opacity: 0; transition: opacity .2s;
-}
-.bot:hover::before, .bot:focus-visible::before { opacity: 1; }
-.bot > * { position: relative; }
-.bot:hover { width: 34px; }
-.bot svg { width: 26px; height: 26px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.bot:hover, .bot:focus-visible { width: 48px; background: var(--sh-aic); }
 
 /* 대화 창 */
 .panel {

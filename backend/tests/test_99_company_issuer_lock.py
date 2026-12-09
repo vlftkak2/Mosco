@@ -13,9 +13,9 @@ from services.auth import User as account_module
 
 PLATFORM = "l2.platform@mosco-test.local"   # 모스코(001) 직원, 고객사등록 메뉴
 SID = secrets.token_hex(16)
-CODES = ("L2A", "L2B")
+CODES = ("L2A", "L2B", "L2C")
 URL = "/api/companies"
-NUMBER = "999-88-77661"
+NUMBER = "999-88-77003"
 
 
 def _purge():
@@ -66,18 +66,36 @@ def _number(code):
 def test_issuer_registered_company_keeps_businessno(pa):
     ok(pa.post(URL, PLATFORM, json=_body("L2A", NUMBER)), 201)
     execute("UPDATE company01t SET tax_issuerid = 'bolta-test-issuer' WHERE companyid = 'L2A'")
-    for changed in ("999-88-77662", ""):
+    for changed in ("999-88-77018", ""):
         response = pa.put(f"{URL}/L2A", PLATFORM, json=_body("L2A", changed))
         assert response.status_code == 409, response.text
         assert response.json()["detail"] == "이 고객사는 세금계산서 발급자(공동인증서)가 등록되어 있어 사업자번호를 바꿀 수 없습니다."
         assert _number("L2A") == NUMBER
     # 번호가 같으면(하이픈 모양만 다름) 다른 정보는 고칠 수 있다
-    ok(pa.put(f"{URL}/L2A", PLATFORM, json=_body("L2A", "9998877661", ceoname="새대표")))
+    ok(pa.put(f"{URL}/L2A", PLATFORM, json=_body("L2A", "9998877003", ceoname="새대표")))
     assert scalar("SELECT ceoname FROM company01t WHERE companyid = 'L2A'") == "새대표"
-    assert "".join(ch for ch in _number("L2A") if ch.isdigit()) == "9998877661"
+    assert "".join(ch for ch in _number("L2A") if ch.isdigit()) == "9998877003"
 
 
 def test_company_without_issuer_can_change_businessno(pa):
-    ok(pa.post(URL, PLATFORM, json=_body("L2B", "999-88-77663")), 201)
-    ok(pa.put(f"{URL}/L2B", PLATFORM, json=_body("L2B", "999-88-77664")))
-    assert _number("L2B") == "999-88-77664"
+    ok(pa.post(URL, PLATFORM, json=_body("L2B", "999-88-77022")), 201)
+    ok(pa.put(f"{URL}/L2B", PLATFORM, json=_body("L2B", "999-88-77037")))
+    assert _number("L2B") == "999-88-77037"
+
+
+def test_businessno_is_checked_when_entered(pa):
+    """비워 둘 수 있고, 입력하면 검증번호까지 확인한 뒤 000-00-00000 모양으로 저장한다 (12/08)."""
+    ok(pa.put(f"{URL}/L2B", PLATFORM, json=_body("L2B", "")))
+    assert not _number("L2B")
+    good = "9998877037"
+    wrong = good[:-1] + str((int(good[-1]) + 1) % 10)
+    for bad in (wrong, good[:9], good + "1", "abc", "-"):
+        for response in (pa.put(f"{URL}/L2B", PLATFORM, json=_body("L2B", bad)), pa.post(URL, PLATFORM, json=_body("L2C", bad))):
+            assert response.status_code in (400, 422), (bad, response.text)
+            assert "사업자번호가 올바르지 않습니다. 번호를 다시 확인해 주세요." in response.text
+    assert not _number("L2B") and _number("L2C") is None
+    ok(pa.put(f"{URL}/L2B", PLATFORM, json=_body("L2B", f" {good} ")))
+    assert _number("L2B") == "999-88-77037"
+    # 다른 고객사가 쓰는 번호는 모양이 달라도 거절
+    duplicate = pa.put(f"{URL}/L2B", PLATFORM, json=_body("L2B", NUMBER.replace("-", "")))
+    assert duplicate.status_code == 409 and "이미 다른 회사에 등록된 사업자번호" in duplicate.text

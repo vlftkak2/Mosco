@@ -13,7 +13,7 @@ import {
   IconCloudRain, IconCloudStorm, IconCoins, IconExternalLink, IconNews, IconSearch, IconShoppingCart, IconSnowflake,
   IconSun, IconSunHigh, IconTrendingUp,
 } from '@tabler/icons-react';
-import { CustomerPicker, DashboardHeader, KpiCard, KpiGrid, PeriodFilter, PillNote, TrendPill, krw, krwBig, money, useCustomerPicker } from '../../components/common/DashboardKit';
+import { CustomerPicker, DashboardHeader, KpiCard, KpiGrid, PeriodFilter, PillNote, TrendPill, krw, money, useCustomerPicker } from '../../components/common/DashboardKit';
 import useErpPageRibbon from '../../components/common/useErpPageRibbon';
 import usePageReactivated from '../../components/common/usePageReactivated';
 import { MenuAccessContext } from '../../components/layout/MainLayout';
@@ -359,7 +359,7 @@ export default function HomePage() {
       { label: '30일 넘은 미수금', ...(toNumber(balance.late) > 0 ? money(balance.late) : { value: '없음' }), warn: toNumber(balance.late) > 0 },
       { label: '미지급금', ...money(balance.payable) },
       ...(toNumber(balance.advance_amount) ? [{ label: `선수금 ${toNumber(balance.advance_count)}곳 (별도)`, ...money(balance.advance_amount) }] : []),
-    ], note: '매출한 날부터 지난 기간 · 공급가 기준 · 누르면 채권채무요약' };
+    ], note: '매출한 날부터 지난 기간 · 공급가 기준 · 누르면 자금현황' };
     if (stock) breakdowns.stock = { title: '현재고 구성', basis: '오늘 기준', rows: [
       ...(stock.buckets || []).filter((row) => toNumber(row.weight)).map((row) => ({ op: '·', label: row.label, hint: krw(row.amount), exact: won(row.amount), value: kgWeight(row.weight) })),
       { op: '=', label: '재고 중량', hint: `${toNumber(stock.lots).toLocaleString('ko-KR')}개 로트`, value: kgWeight(stock.total_weight), strong: true },
@@ -371,23 +371,23 @@ export default function HomePage() {
 
   const kpis = [];
   if (data) {
-    if (sales) kpis.push({ key: 'sales', tone: 'sales', icon: IconChartBar, label: '매출', value: krwBig(sales.total.sales),
+    if (sales) kpis.push({ key: 'sales', tone: 'sales', icon: IconChartBar, label: '매출', value: krw(sales.total.sales), unit: '',
       trend: <Trend current={sales.total.sales} previous={sales.prev.sales} />,
       stats: [{ label: '판매중량', value: kgWeight(sales.total.weight) }, { label: '매출 전표', value: `${toNumber(sales.total.slips)}장` }],
       onClick: go('OUTBOUND_SEARCH', '/OutboundSearchPage') });
-    if (purchase) kpis.push({ key: 'purchase', tone: 'purchase', icon: IconShoppingCart, label: '매입', value: krwBig(purchase.total.amount),
+    if (purchase) kpis.push({ key: 'purchase', tone: 'purchase', icon: IconShoppingCart, label: '매입', value: krw(purchase.total.amount), unit: '',
       trend: <Trend current={purchase.total.amount} previous={purchase.prev.amount} neutral />,
       stats: [{ label: '매입중량', value: kgWeight(purchase.total.weight) }, { label: '매입 전표', value: `${toNumber(purchase.total.count)}장` }],
       onClick: go('INBOUND_SEARCH', '/InboundSearchPage') });
-    if (profit) kpis.push({ key: 'profit', tone: 'profit', icon: IconTrendingUp, label: '매출이익', value: krwBig(profit.total.profit),
+    if (profit) kpis.push({ key: 'profit', tone: 'profit', icon: IconTrendingUp, label: '매출이익', value: krw(profit.total.profit), unit: '',
       trend: <Trend current={profit.total.profit} previous={profit.prev.profit} />,
       stats: [{ label: '매출이익률', value: pctText(profit.total.margin_rate) }, { label: 'KG당 이익', value: toNumber(sales.total.weight) > 0 ? `${Math.round(toNumber(profit.total.profit) / toNumber(sales.total.weight)).toLocaleString('ko-KR')}원` : '–' }],
       onClick: go('GROSS_PROFIT_DASHBOARD', '/GrossProfitDashboard') });
-    if (balance) kpis.push({ key: 'recv', tone: 'recv', icon: IconCoins, label: '미수금', basis: '오늘 기준', value: krwBig(balance.receivable),
+    if (balance) kpis.push({ key: 'recv', tone: 'recv', icon: IconCoins, label: '미수금', basis: '오늘 기준', value: krw(balance.receivable), unit: '',
       trend: <PillNote>거래처 {balance.receivable_customers}곳</PillNote>,
       stats: [{ label: '30일 넘은 미수금', value: toNumber(balance.late) > 0 ? krw(balance.late) : '없음', warn: toNumber(balance.late) > 0, cardColor: true }, { label: '미지급금', value: krw(balance.payable) }],
       onClick: go('CUSTOMER_BALANCE_DASHBOARD', '/CustomerBalanceDashboard') });
-    if (stock) kpis.push({ key: 'stock', tone: 'stock', icon: IconBox, label: '현재고', basis: period.customer ? '오늘 기준 · 이 거래처 매입분' : '오늘 기준', value: Math.round(toNumber(stock.total_weight)).toLocaleString('ko-KR'), unit: 'kg',
+    if (stock) kpis.push({ key: 'stock', tone: 'stock', icon: IconBox, label: '현재고', basis: period.customer ? '오늘 기준 · 이 거래처 매입분' : '오늘 기준', value: `${Math.round(toNumber(stock.total_weight)).toLocaleString('ko-KR')}kg`, unit: '',
       trend: <PillNote>재고금액 {krw(stock.total_amount)}</PillNote>,
       stats: [{ label: '1년 넘은 재고', value: kgWeight(stock.long_weight), warn: toNumber(stock.long_weight) > 0, cardColor: true }, { label: '장기재고 비중', value: toNumber(stock.total_weight) ? `${((toNumber(stock.long_weight) / toNumber(stock.total_weight)) * 100).toFixed(1)}%` : '–' }],
       onClick: go('STOCK_CURRENT', '/CurrentStockPage') });
@@ -396,7 +396,7 @@ export default function HomePage() {
 
   return (
     <div className={`${simpleTheme.simple} ${simpleTheme.kpiColor} ${sharedClasses.pageShell} ${searchClasses.page} ${classes.page}`}>
-      <DashboardHeader title="대시보드" note="증감은 전월 같은 기간 대비">
+      <DashboardHeader title="대시보드">
         <PeriodFilter value={inputs} onChange={setInputs} onSearch={() => { void search(); }} loading={loading}>
           <CustomerPicker picker={picker} onPick={pickCustomer} onClear={clearCustomer} onEnter={() => { void search(); }} />
         </PeriodFilter>

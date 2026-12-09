@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { apiErrorMessage } from '../../utils/apiError';
+import { formatBusinessNo, validBusinessNo } from '../../utils/businessNo';
 import usePageReactivated from '../../components/common/usePageReactivated';
 import {
   Badge,
@@ -49,7 +50,7 @@ const COMPANY_COLUMNS = [
   { key: 'plan_code', label: '서비스유형', width: 90 },
   { key: 'company_status', label: '이용상태', width: 90 },
   { key: 'licensed_seats', label: '라이선스', width: 80 },
-  { key: 'license_fee', label: '월 라이선스', width: 100 },
+  { key: 'license_fee', label: '월 청구액', width: 100 },
   { key: 'ai_quota', label: 'AI 이번 달', width: 110 },
   { key: 'createdat', label: '등록일자', width: 150 },
   { key: 'created_by', label: '등록자', width: 80 },
@@ -336,8 +337,17 @@ export default function Company() {
       notifications.show({ title: '필수값 확인', message: '고객사 코드와 고객사명을 입력해 주세요.', color: 'red' });
       return;
     }
+    // 사업자번호는 비워 둘 수 있고, 입력했으면 검증번호까지 맞아야 한다 (회사정보와 같은 규칙)
+    if (String(draft.businessno ?? '').trim() && !validBusinessNo(draft.businessno)) {
+      notifications.show({ title: '사업자번호 확인', message: '사업자번호가 올바르지 않습니다. 번호를 다시 확인해 주세요.', color: 'red' });
+      return;
+    }
     if (Number(draft.licensed_seats || 0) * Number(draft.license_unit_price || 0) > 0 && !draft.license_start) {
-      notifications.show({ title: '과금 시작일 확인', message: '라이선스 비용을 넣으면 과금 시작일도 입력해 주세요.', color: 'red' });
+      notifications.show({ title: '과금 시작일 확인', message: '계정당 월 요금을 넣으면 과금 시작일도 입력해 주세요.', color: 'red' });
+      return;
+    }
+    if ((draft.company_status === 'SUSPENDED' || draft.company_status === 'CLOSED') && !draft.license_end) {
+      notifications.show({ title: '과금 종료일 확인', message: '이용정지나 종료 상태로 저장하시려면 과금 종료일을 입력해 주세요.', color: 'red' });
       return;
     }
     if (draft.license_start && draft.license_end && draft.license_end < draft.license_start) {
@@ -596,7 +606,7 @@ export default function Company() {
                   <TextInput label="고객사 코드" withAsterisk value={draft.companyid} onChange={(event) => updateDraft('companyid', event.currentTarget.value)} disabled={!isNew} maxLength={50} />
                   <TextInput label="고객사명" withAsterisk value={draft.companyname} onChange={(event) => updateDraft('companyname', event.currentTarget.value)} maxLength={100} />
                   <TextInput label="대표자명" value={draft.ceoname} onChange={(event) => updateDraft('ceoname', event.currentTarget.value)} maxLength={100} />
-                  <TextInput label="사업자번호" placeholder="000-00-00000" value={draft.businessno} onChange={(event) => updateDraft('businessno', event.currentTarget.value)} maxLength={20} />
+                  <TextInput label="사업자번호" placeholder="000-00-00000" value={draft.businessno} onChange={(event) => updateDraft('businessno', formatBusinessNo(event.currentTarget.value))} maxLength={20} />
                   {/* 법인번호: 회사정보의 법인등록번호와 같은 값 (어느 쪽에서 고쳐도 함께 바뀐다) */}
                   <TextInput label="법인번호" placeholder="000000-0000000" value={draft.corporationno} onChange={(event) => updateDraft('corporationno', event.currentTarget.value)} maxLength={20} />
                   <TextInput label="전화번호" value={draft.phone} onChange={(event) => updateDraft('phone', event.currentTarget.value)} maxLength={30} />
@@ -609,7 +619,7 @@ export default function Company() {
                   <Select label="서비스 유형" withAsterisk data={PLAN_OPTIONS.some((item) => item.value === draft.plan_code) ? PLAN_OPTIONS : [...PLAN_OPTIONS, PLAN_LABELS.find((item) => item.value === draft.plan_code) || { value: draft.plan_code, label: draft.plan_code }]} value={draft.plan_code} onChange={(value) => updateDraft('plan_code', value || 'BASIC')} allowDeselect={false} />
                   <Select label="이용 상태" withAsterisk data={STATUS_OPTIONS} value={draft.company_status} onChange={changeStatus} allowDeselect={false} />
                   <NumberInput label="라이선스 개수" withAsterisk min={0} allowDecimal={false} thousandSeparator="," suffix="개" value={draft.licensed_seats} onChange={(value) => updateDraft('licensed_seats', Number(value || 0))} />
-                  <NumberInput label="라이선스 비용" min={0} allowDecimal={false} allowNegative={false} thousandSeparator="," suffix="원"
+                  <NumberInput label="계정당 월 요금" min={0} allowDecimal={false} allowNegative={false} thousandSeparator="," suffix="원"
                     value={draft.license_unit_price} onChange={(value) => updateDraft('license_unit_price', Number(value || 0))} />
                   <ErpDateInput label="과금 시작일" value={draft.license_start}
                     onChange={(event) => updateDraft('license_start', event.currentTarget.value)} />
@@ -693,7 +703,7 @@ export default function Company() {
 
       <ConfirmDeleteModal opened={deleteOpen} onClose={() => setDeleteOpen(false)} onConfirm={handleDelete} loading={deleting}
         title="고객사를 삭제할까요?" target={`${selectedId} ${draft.companyname || ''}`.trim()}
-        message="고객사와 소속 계정 · 메뉴권한이 모두 삭제되며" note="업무 자료가 있는 고객사는 삭제되지 않습니다." />
+        message="고객사와 소속 계정 · 메뉴권한이 모두 삭제되며" note="업무 자료나 세금계산서 인증서가 있는 고객사는 삭제되지 않습니다." />
     </Box>
   );
 }

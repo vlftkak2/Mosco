@@ -4,6 +4,7 @@ from datetime import date
 from services.inbound import InboundRegister as inbound_module
 import security as security_module
 from services.control import Approval as approval_module
+import db as shared_db
 
 router = APIRouter(
     prefix="/api/inbound-register",
@@ -64,20 +65,22 @@ def save_receipt(
             raise ValueError("저장된 입고전표는 수정할 수 없습니다. 신규 전표로 등록해 주세요.")
         is_create = True
         weight = sum((item.weight or 0) for item in data.items)
-        pending = approval_module.intercept(
-            user, "INBOUND", "CREATE" if is_create else "UPDATE", "save", {"item": data.model_dump(mode="json")},
-            f"{data.customname or data.items[0].customname} · {data.receptdate} · {len(data.items)}건 · {weight:,.0f}kg"
-            + ("" if is_create else f" ({data.receiptno} 수정)"),
-            ref_no=None if is_create else data.receiptno,
-            dates=[data.receptdate, *[item.receptdate for item in data.items if item.receptdate]],
-        )
-        if pending:
-            return pending
-        result = inbound_module.save_receipt(
-            user["companyid"], user.get("companyname") or user["companyid"],
-            data.model_dump(),
-            actor=user.get("email"),
-        )
+        # 통제 확인(시험 저장 · 중복 요청)과 저장을 한 트랜잭션 · 한 연결로 (매출 저장과 같음)
+        with shared_db.shared_transaction():
+            pending = approval_module.intercept(
+                user, "INBOUND", "CREATE" if is_create else "UPDATE", "save", {"item": data.model_dump(mode="json")},
+                f"{data.customname or data.items[0].customname} · {data.receptdate} · {len(data.items)}건 · {weight:,.0f}kg"
+                + ("" if is_create else f" ({data.receiptno} 수정)"),
+                ref_no=None if is_create else data.receiptno,
+                dates=[data.receptdate, *[item.receptdate for item in data.items if item.receptdate]],
+            )
+            if pending:
+                return pending
+            result = inbound_module.save_receipt(
+                user["companyid"], user.get("companyname") or user["companyid"],
+                data.model_dump(),
+                actor=user.get("email"),
+            )
         return {"success": True, **result}
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error

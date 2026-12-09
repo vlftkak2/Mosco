@@ -1895,7 +1895,7 @@ export default function StockStandPage() {
     worksheet['!cols'] = STOCK_EXCEL_COLUMNS.map(([key]) => ({ wch: ['itemname', 'customname', 'warehousecodename', 'materialname', 'surfacename', 'description'].includes(key) ? 24 : 16 }));
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, '기초재고');
-    XLSX.writeFile(workbook, `기초재고_일괄등록_샘플.xlsx`);
+    XLSX.writeFile(workbook, `기초재고등록_일괄등록_샘플.xlsx`);
   }, []);
 
   const exportRows = useCallback(async () => {

@@ -17,7 +17,7 @@ import {
 import {
   Bar, BarChart, CartesianGrid, Cell, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
-import { CustomerPicker, DashboardHeader, FillChart, KPI_PALETTE, KpiCard, KpiGrid, PeriodFilter, TrendPill, krw, krwBig, money, useCustomerPicker } from '../../components/common/DashboardKit';
+import { CustomerPicker, DashboardHeader, FillChart, KPI_PALETTE, KpiCard, KpiGrid, PeriodFilter, TrendPill, krw, money, useCustomerPicker } from '../../components/common/DashboardKit';
 import { PageRibbonContext } from '../../components/layout/MainLayout';
 import sharedClasses from '../../styles/pages/ManagementShared.module.css';
 import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
@@ -318,7 +318,7 @@ export default function GrossProfitDashboard() {
     applyExcelHeaderStyle(worksheet, Object.keys(sheetRows[0]).length);
     XLSX.utils.book_append_sheet(workbook, worksheet, '거래처별 매출이익');
     const customerPart = period.customer?.customname ? `_${period.customer.customname.replace(/[\\/:*?"<>|]/g, '')}` : '';
-    XLSX.writeFile(workbook, `매출이익분석${customerPart}_${period.date_from.replaceAll('-', '')}_${period.date_to.replaceAll('-', '')}.xlsx`);
+    XLSX.writeFile(workbook, `이익현황${customerPart}_${period.date_from.replaceAll('-', '')}_${period.date_to.replaceAll('-', '')}.xlsx`);
   }, [data, period]);
 
   const hasData = Boolean(data?.customers?.length);
@@ -414,19 +414,19 @@ export default function GrossProfitDashboard() {
     ], note: 'KG당 매출 = 매출 ÷ 판매중량' },
   } : {};
   const kpis = total ? [
-    { key: 'sales', palette: KPI_PALETTE.blue, icon: IconCash, label: '매출', value: krwBig(total.sales),
+    { key: 'sales', palette: KPI_PALETTE.blue, icon: IconCash, label: '매출', value: krw(total.sales), unit: '',
       trend: <TrendPill current={total.sales} previous={prev?.sales} note="" emptyText="전월 실적 없음" />,
       stats: [{ label: '판매중량', value: weightText }, { label: '전년 동월 대비', value: yoyText('sales') }] },
-    { key: 'cost', palette: KPI_PALETTE.orange, icon: IconReceipt, label: '비용', value: krwBig(total.cost),
+    { key: 'cost', palette: KPI_PALETTE.orange, icon: IconReceipt, label: '비용', value: krw(total.cost), unit: '',
       trend: <TrendPill current={total.cost} previous={prev?.cost} goodWhenUp={false} note="" emptyText="전월 실적 없음" />,
       stats: [{ label: '매출원가', value: krw(total.cost_of_goods) }, { label: '판매비용', value: krw(total.selling_cost) }] },
-    { key: 'profit', palette: KPI_PALETTE.green, icon: IconTrendingUp, label: '순이익', value: krwBig(total.profit), negative: total.profit < 0,
+    { key: 'profit', palette: KPI_PALETTE.green, icon: IconTrendingUp, label: '순이익', value: krw(total.profit), unit: '', negative: total.profit < 0,
       trend: <TrendPill current={total.profit} previous={prev?.profit} note="" emptyText="전월 실적 없음" />,
       stats: [{ label: '손해 본 거래처', value: total.loss_customer_count ? `${total.loss_customer_count}곳` : '없음', warn: total.loss_customer_count > 0 }, { label: '전년 동월 대비', value: yoyText('profit') }] },
-    { key: 'margin', palette: KPI_PALETTE.slate, icon: IconPercentage, label: '마진율', value: total.margin_rate === null ? '–' : Number(total.margin_rate).toFixed(1), unit: total.margin_rate === null ? '' : '%', negative: total.profit < 0,
+    { key: 'margin', palette: KPI_PALETTE.slate, icon: IconPercentage, label: '마진율', value: total.margin_rate === null ? '–' : `${Number(total.margin_rate).toFixed(1)}%`, unit: '', negative: total.profit < 0,
       trend: <TrendPill mode="point" current={total.margin_rate} previous={prev?.margin_rate} note="" emptyText="전월 실적 없음" />,
       stats: [{ label: '전월 마진율', value: pct(prev?.margin_rate) }, { label: '전년 동월 대비', value: yoyText('margin_rate', '%p') }] },
-    { key: 'perton', palette: KPI_PALETTE.amber, icon: IconScale, label: 'KG당 이익', value: total.profit_per_ton === null ? '–' : kgNumber(perKg(total.profit_per_ton)), unit: total.profit_per_ton === null ? '' : '원', negative: (total.profit_per_ton ?? 0) < 0,
+    { key: 'perton', palette: KPI_PALETTE.amber, icon: IconScale, label: 'KG당 이익', value: total.profit_per_ton === null ? '–' : `${kgNumber(perKg(total.profit_per_ton))}원`, unit: '', negative: (total.profit_per_ton ?? 0) < 0,
       trend: <TrendPill current={total.profit_per_ton} previous={prev?.profit_per_ton} note="" emptyText="전월 실적 없음" />,
       stats: [{ label: 'KG당 매출', value: kgFormat(perKg(total.sales_per_ton)) }, { label: '판매 건수', value: `${Number(total.line_count || 0).toLocaleString('ko-KR')}줄` }] },
   ].map((kpi) => ({ ...kpi, breakdown: breakdowns[kpi.key] })) : [];
@@ -434,7 +434,7 @@ export default function GrossProfitDashboard() {
 
   return (
     <Box className={`${sharedClasses.pageShell} ${classes.page} ${pageClasses.page} ${simpleTheme.simple} ${simpleTheme.kpiColor}`}>
-      <DashboardHeader parent="매출" title="이익현황" note="증감은 전월 같은 기간 대비">
+      <DashboardHeader parent="매출" title="이익현황">
         <PeriodFilter value={inputs} onChange={setInputs} onSearch={() => { void search(); }} loading={loading}>
           <CustomerPicker picker={picker} onPick={pickCustomer} onClear={clearCustomer} onEnter={() => { void search(); }} />
         </PeriodFilter>

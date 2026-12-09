@@ -1,25 +1,29 @@
-/* 셸(네비 · 헤더 · 탭줄) 색 토큰 — 시안 STEEL119_shell_v10 기준.
-   <html data-steel-theme="light|dark"> 에 걸어 두어, 몸체 밖으로 띄우는 창(사용자 메뉴 · 알림 · 탭 메뉴 · 접힌 네비 메뉴)도 같은 색을 쓴다.
-   --sh-c-* 는 본문 쪽(탭줄 · 본문 바탕) 색. 각 화면 안쪽 색은 darkPalette.css (var(--dk-…)) 가 맡는다. */
+/* 셸(네비 · 헤더 · 탭줄) 색 토큰 — 시안 '전체화면 목업 V3' 기준.
+   <html data-steel-theme="light|dark"> 에 걸어 두어, 몸체 밖으로 띄우는 창(사용자 메뉴 · 알림 · 탭 메뉴 · 닫힌 네비 메뉴)도 같은 색을 쓴다.
+   --sh-c-canvas 는 본문 바탕(고른 탭이 이어지는 색). 각 화면 안쪽 색은 darkPalette.css (var(--dk-…)) 가 맡는다.
+   글꼴: Noto Sans KR 은 PC 에 깔린 것만 쓴다 (Windows 기본 포함 · 내려받지 않음), 없으면 맑은 고딕. PageTabs.jsx 의 FONT 와 같게. */
 :root {
-  --sh-red: #D9343A; --sh-star: #F59E0B; --sh-aib: #E6EEFD; --sh-aic: #2563EB; --sh-blue: #2563EB;
-  --sh-nav: #F9F9F9; --sh-tline: #D5D9DF; --sh-ln: #E2E5E9;
-  --sh-t1: #111317; --sh-t2: #4B525E; --sh-t3: #8E95A2; --sh-gray: #6B7585; --sh-dis: #B8BDC8;
-  --sh-pill: #EBEDF0; --sh-fld: #F0F1F3; --sh-fb: #D5D9DF; --sh-inp: #FFFFFF; --sh-ink: #000000;
+  --sh-font: 'Noto Sans KR', 'Malgun Gothic', '맑은 고딕', system-ui, sans-serif;
+  --sh-red: #E3242A; --sh-logo: #DA1F25; --sh-del: #E3242A; --sh-glow: 12%; --sh-star: #F5A524; --sh-focus: #18181B;
+  --sh-aib: #EEF3FD; --sh-aibd: #D6E2FB; --sh-aic: #2563EB; --sh-blue: #2563EB;
+  --sh-base: #FFFFFF; --sh-nav: #FAFAFA; --sh-ln: #E4E4E7; --sh-ln2: #D4D4D8;
+  --sh-t1: #18181B; --sh-t2: #3F3F46; --sh-t4: #5B5B64; --sh-t3: #71717A; --sh-dis: #B8BDC8;
+  --sh-hover: rgba(24, 24, 27, .05); --sh-sel: #E4E4E7; --sh-pill: #EDEDEF; --sh-avatar: #71717A;
+  --sh-fld: #F4F4F5; --sh-fb: #D4D4D8; --sh-inp: #FFFFFF; --sh-ink: #000000;
   --sh-pop: #FFFFFF; --sh-shadow: 0 6px 18px rgba(17, 19, 23, .14);
-  --sh-c-canvas: #F5F6F8; --sh-c-tabbar: #F9F9F9; --sh-c-tabin: #E6E9ED; --sh-c-tabhv: #DEE2E7; --sh-c-tbd: #D5D9DF;
-  --sh-c-t1: #111317; --sh-c-t2: #4B525E; --sh-c-t3: #8E95A2; --sh-c-pop: #FFFFFF; --sh-c-chip: #E4E6EA;
+  --sh-c-canvas: #F4F4F5;
   /* 헤더 알림: 결재(파랑) · 통제(빨강) — 글자 · 숫자 배지 바탕 · 안 읽은 줄 바탕 */
   --sh-ap: #2563EB; --sh-apb: #E6EEFD; --sh-apr: #F5F9FF; --sh-ct: #D9343A; --sh-ctb: #FDEBEC; --sh-ctr: #FFF7F7;
 }
 [data-steel-theme='dark'] {
   color-scheme: dark;   /* 브라우저 기본 부품(날짜 달력 · 스크롤바 · 체크박스)도 어둡게 */
-  --sh-aib: #172236; --sh-aic: #5B9BF8; --sh-blue: #5B9BF8;
-  --sh-nav: #0B0D10; --sh-tline: #2B313B; --sh-ln: #1E2229;
-  --sh-t1: #F1F3F5; --sh-t2: #AEB5C0; --sh-t3: #7C8493; --sh-gray: #8B95A5; --sh-dis: #4A505B;
-  --sh-pill: #242830; --sh-fld: #1A1D23; --sh-fb: #2A2F38; --sh-inp: #111317; --sh-ink: #FFFFFF;
-  --sh-pop: #15181D; --sh-shadow: 0 6px 18px rgba(0, 0, 0, .5);
-  --sh-c-canvas: #111317; --sh-c-tabbar: #090B0D; --sh-c-tabin: #1A1D23; --sh-c-tabhv: #20242B; --sh-c-tbd: #2B313B;
-  --sh-c-t1: #F1F3F5; --sh-c-t2: #AEB5C0; --sh-c-t3: #7C8493; --sh-c-pop: #15181D; --sh-c-chip: #242830;
+  --sh-red: #EC4046; --sh-del: #FF6166; --sh-glow: 20%; --sh-star: #F5B544; --sh-focus: #E4E4E7;
+  --sh-aib: #172236; --sh-aibd: #22355A; --sh-aic: #5B9BF8; --sh-blue: #5B9BF8;
+  --sh-base: #0B0D10; --sh-nav: #111214; --sh-ln: #2A2B2F; --sh-ln2: #3A3B40;
+  --sh-t1: #E4E4E7; --sh-t2: #C9C9CE; --sh-t4: #ADADB5; --sh-t3: #8B8B93; --sh-dis: #4A505B;
+  --sh-hover: rgba(255, 255, 255, .05); --sh-sel: #2A2B2F; --sh-pill: #2A2B2F; --sh-avatar: #52525B;
+  --sh-fld: #17181B; --sh-fb: #3A3B40; --sh-inp: #111317; --sh-ink: #FFFFFF;
+  --sh-pop: #1F2023; --sh-shadow: 0 6px 18px rgba(0, 0, 0, .5);
+  --sh-c-canvas: #111317;   /* 화면 안쪽 다크 색(darkPalette)의 바탕과 같은 값 */
   --sh-ap: #5B9BF8; --sh-apb: #172236; --sh-apr: #141B27; --sh-ct: #E5484D; --sh-ctb: #2A1517; --sh-ctr: #2A1A1D;
 }

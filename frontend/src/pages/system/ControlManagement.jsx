@@ -6,8 +6,10 @@
 //   결재함: 내 차례인 요청 승인 / 반려(사유) · 보낸문서함: 내가 요청한 건의 결과, 진행 중 건 회수
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import axios from 'axios';
-import { Group, Loader, NumberInput, Paper, Popover, Select, Switch, TextInput, Textarea } from '@mantine/core';
+import { Group, Loader, Modal, NumberInput, Pagination, Paper, Popover, Select, Switch, TextInput, Textarea } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
+import { IconHistory } from '@tabler/icons-react';
+import confirm from '../../styles/components/ConfirmDeleteModal.module.css';
 import sharedClasses from '../../styles/pages/ManagementShared.module.css';
 import own from '../../styles/pages/ControlManagement.module.css';
 import ea from '../../styles/pages/EApproval.module.css';
@@ -434,12 +436,59 @@ const settingsBody = (settings) => ({
   credit_on: Boolean(settings.credit?.on),
 });
 
+// 통제 설정 변경 이력: 누가 · 언제 · 무엇을 바꿨는지 (저장 한 번 = 한 건, 최근 것부터 5건씩). 매입등록 삭제 창과 같은 모양
+const HISTORY_PAGE_SIZE = 5;
+function SettingsHistory({ onClose }) {
+  const [page, setPage] = useState(1);
+  const [data, setData] = useState(null);
+  const [failed, setFailed] = useState('');
+  const listRef = useRef(null);
+  useEffect(() => {
+    let alive = true;
+    axios.get('/api/control/settings/history', { ...authConfig(), params: { page, page_size: HISTORY_PAGE_SIZE } })
+      .then((response) => { if (alive) { setData(response.data); setFailed(''); listRef.current?.scrollTo(0, 0); } })
+      .catch((error) => { if (alive) setFailed(errorText(error, '변경 이력을 조회하지 못했습니다.')); });
+    return () => { alive = false; };
+  }, [page]);
+  const total = data?.total || 0;
+  return <Modal opened onClose={onClose} centered size={560} withCloseButton={false} padding={0} radius={16} returnFocus={false}
+    overlayProps={{ backgroundOpacity: 0.2 }} classNames={{ content: confirm.content }}>
+    <div className={confirm.top}>
+      <span className={confirm.icon} aria-hidden="true"><IconHistory size={24} stroke={1.8} /></span>
+      <h2>승인 통제 변경 이력</h2>
+      {data && <span className={confirm.target}>총 {total.toLocaleString('ko-KR')}건</span>}
+      <p>승인 통제 설정과 결재선을 변경한 기록입니다.</p>
+    </div>
+    <div ref={listRef} className={own.historyList}>
+      {failed ? <div className={own.empty}>{failed}</div>
+        : !data ? <div className={own.empty}><Loader size="sm" color="red" /></div>
+          : !total ? <div className={own.empty}>변경 이력이 없습니다.</div>
+            : data.items.map((item) => <section key={item.changed_at} className={own.historyItem}>
+              <div className={own.historyHead}><b>{item.changed_by}</b><span>{kst(item.changed_at)}</span></div>
+              {item.changes.map((change) => <div key={change.label} className={own.historyRow}>
+                <span className={own.changeLabel}>{change.label}</span>
+                <span className={own.changeBefore}>{change.before}</span>
+                <span className={own.changeArrow} aria-hidden="true">→</span>
+                <span className={own.changeAfter}>{change.after}</span>
+              </div>)}
+            </section>)}
+    </div>
+    {total > HISTORY_PAGE_SIZE && <div className={own.historyPager}>
+      <Pagination size="sm" color="red" total={Math.ceil(total / HISTORY_PAGE_SIZE)} value={page} onChange={setPage} />
+    </div>}
+    <div className={`${confirm.actions} ${confirm.actionsSingle}`}>
+      <button type="button" className={confirm.ok} onClick={onClose} data-autofocus>확인</button>
+    </div>
+  </Modal>;
+}
+
 // onDirty(bool): 마지막으로 읽거나 저장한 뒤 바뀌었는지 (결재설정 화면이 바뀐 구역만 저장하려고 씀)
 // bare: 테두리 판 없이 구역만 (결재설정이 전자결재 양식 구역과 한 판에 올린다)
 function SettingsTab({ reloadKey, saveRef, onDirty, bare = false }) {
   const [settings, setSettings] = useState(null);
   const [savedKey, setSavedKey] = useState('');
   const [saving, setSaving] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const load = useCallback(async () => {
     try {
       const { data } = await axios.get('/api/control/settings', authConfig());
@@ -499,8 +548,10 @@ function SettingsTab({ reloadKey, saveRef, onDirty, bare = false }) {
 
   const content = <>
     <section className={own.block}>
-      <div className={own.blockHead}><h3>승인 통제</h3><span>등록 · 수정 · 삭제할 때 승인이 필요한 대상과 금액 조건, 결재선을 설정합니다.</span>
-        {dirty && <span style={{ color: '#e0434b', fontWeight: 700 }}>변경됨</span>}</div>
+      <div className={`${own.blockHead} ${own.ruleHead}`}><h3>승인 통제</h3><span>등록 · 수정 · 삭제할 때 승인이 필요한 대상과 금액 조건, 결재선을 설정합니다.</span>
+        {dirty && <span style={{ color: '#e0434b', fontWeight: 700 }}>변경됨</span>}
+        <button type="button" className={own.historyBtn} onClick={() => setHistoryOpen(true)}>변경 이력</button></div>
+      {historyOpen && <SettingsHistory onClose={() => setHistoryOpen(false)} />}
       {/* 한 장의 표: 대상 × 등록 · 수정 · 삭제 + 여신 통제 (켜진 칸만 빨간 스위치, 금액 조건은 글자를 눌러 바꿈) */}
       <table className={own.ruleTable}>
         <colgroup><col style={{ width: 130 }} /><col style={{ width: 160 }} /><col style={{ width: 160 }} /><col style={{ width: 160 }} /><col /></colgroup>

@@ -462,7 +462,7 @@ export default function AiCost() {
       [`${data.current_month} 사용(USD)`]: Number(toNumber(row.cost_now).toFixed(4)),
       '추정 합계(USD)': Number(toNumber(row.total_cost).toFixed(4)), '추정 합계(원)': Math.round(row.total_cost * rate),
     })), '사용자별');
-    XLSX.writeFile(workbook, `AI추정비용_${data.month_from.replace('-', '')}_${data.month_to.replace('-', '')}.xlsx`);
+    XLSX.writeFile(workbook, `연동비용현황_${data.month_from.replace('-', '')}_${data.month_to.replace('-', '')}.xlsx`);
   }, [data, rate]);
 
   useErpPageRibbon({ onSearch: search, onExcel: data ? exportExcel : undefined, showExcel: true, useSaveColor: false });
@@ -472,7 +472,7 @@ export default function AiCost() {
 
   return (
     <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${searchClasses.page} ${classes.page}`}>
-      <DashboardHeader parent="어드민" title="연동비용현황">
+      <DashboardHeader parent="어드민" title="연동비용현황" note="모스코가 내는 돈">
         <PeriodFilter value={inputs} onChange={setInputs} onSearch={() => { void search(); }} loading={loading}>
           <CustomerPicker label="고객사" picker={picker} onPick={pickCustomer} onClear={clearCustomer} onEnter={() => { void search(); }} />
           <label className={classes.rateBox} title="원화 환산에 쓰는 환율 (이 브라우저에 기억)">

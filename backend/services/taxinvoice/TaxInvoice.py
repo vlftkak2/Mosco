@@ -1,8 +1,9 @@
-"""전자세금계산서 발행 (메뉴: 자금 › 세금계산서 발행 TAX_INVOICE) — 볼타 API 대리 정발행.
+"""전자세금계산서 발행 (메뉴: 매출 › 계산서관리 › 전자세금계산서 TAX_INVOICE) — 볼타 API 대리 정발행.
 
 구조: 모스코가 볼타 API 키 1개로 연동하고, 고객사마다 볼타 '발급자'로 등록한다.
   고객사 담당자가 볼타 화면에서 자기 공동인증서를 직접 등록하면, 모스코가 고객사 명의로 정발행한다.
-  볼타 포인트는 모스코 계정에서만 차감되고, 고객사에는 발행완료 1장당 FEE_PER_INVOICE 원(부가세 별도)을 따로 청구한다.
+  볼타 포인트는 모스코 계정에서만 차감되고, 고객사 이용료는 충전금관리의 단가(발행할 때 fee 에 저장)로 받는다.
+  충전식 고객사는 발행 요청 때 충전금에서 빼고 실패하면 되돌린다, 후불 고객사는 발행완료 건을 월말에 청구한다 (services/masterdata/Prepaid.py).
 
 테이블: taxinvoice01t (한 행 = 볼타로 보낸 세금계산서 1장) + company01t.tax_* (발급자 ID · 인증서 만료일 · 담당자 이메일)
 
@@ -32,6 +33,8 @@ from zoneinfo import ZoneInfo
 from psycopg2.extras import Json
 
 import db as _db
+from services.masterdata import Prepaid
+from services.masterdata.Workplace import valid_businessno
 from services.taxinvoice import bolta
 from validation_messages import josa
 from services.taxinvoice.guard import ALIVE_CONDITION
@@ -40,7 +43,6 @@ logger = logging.getLogger(__name__)
 
 KST = ZoneInfo("Asia/Seoul")
 MENU = "TAX_INVOICE"
-FEE_PER_INVOICE = 200     # 고객사 이용료 (발행완료 1장당, 원, 부가세 별도) — 12/06 결정: 200원
 BOLTA_COST = 90           # 볼타 정발행 · 수정발행 단가 (1장당, 원, 부가세 별도) — 참고용으로 행에 남긴다
 MAX_ITEMS = 16            # 볼타 품목 최대 줄 수
 LIST_LIMIT = 2000         # 발행 내역 한 번에 보여 주는 최대 건수 (넘으면 화면이 안내)
@@ -48,10 +50,12 @@ MAX_RECEIPTS = 500        # 한 장에 묶을 수 있는 매출전표 수 (화�
 # 볼타가 우리 쪽 사정(키 · 포인트 · 요청 과다)으로 받지 않은 건: 고객사 탓이 아니고 볼타 비용도 없다 → 이용료에서 뺀다 (12/06)
 SERVICE_ERROR = "SERVICE_ERROR"
 SERVICE_ERROR_STATUS = (401, 402, 403, 429)
-MANUAL_FAILED = "MANUAL_FAILED"   # 결과가 오지 않아 모스코 운영자가 [실패 처리]한 건 — 12/06 결정: 우리 쪽 문제이므로 이용료 제외
+MANUAL_FAILED = "MANUAL_FAILED"   # 결과가 오지 않아 모스코 운영자가 [실패 처리]한 건 — 12/06 결정: 우리 쪽 문제
+# 12/08: 실패한 건은 사유와 상관없이 이용료 0원. 아래 목록은 '발행 실패' 건수에서도 빼는 우리 쪽 문제
 NOT_BILLED_CODES = ("NOT_RECEIVED", SERVICE_ERROR, MANUAL_FAILED)   # 이용현황(TaxInvoiceUsage.UNBILLED_ERRORS)과 같은 목록
 SENDING_GRACE = timedelta(minutes=2)   # 이 시간이 지나도 볼타에 없으면 '접수 안 됨'으로 본다
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+EMAIL_MAX = 100           # 볼타 이메일 최대 길이
 STATUS_LABELS = {"SENDING": "확인 필요", "REQUESTED": "접수", "ISSUED": "성공", "FAILED": "실패"}   # 12/06: 상태는 성공 · 실패 (결과 전이면 접수 · 확인 필요)
 # 자동 확인 (12/06): 웹훅 없이도 결과를 반영하도록 서버가 10분마다 접수 · 확인 필요 건만 볼타에 묻는다.
 #   발행 1분 뒤부터 하루 동안만 묻고, 하루가 지나도 결과가 없으면 멈추고 '확인 필요'로 보여 준다 (담당자가 직접 확인).
@@ -87,6 +91,17 @@ def _require(user: dict) -> None:
 
 def _digits(value) -> str:
     return re.sub(r"\D", "", str(value or ""))
+
+
+def _email_ok(value) -> bool:
+    email = str(value or "").strip()
+    return bool(EMAIL_RE.match(email)) and len(email) <= EMAIL_MAX
+
+
+def _buyer_number_ok(value) -> bool:
+    """공급받는자 번호: 사업자등록번호 10자리(검증번호까지 확인) 또는 주민등록번호 13자리. 틀린 번호는 볼타가 거절하므로 보내기 전에 막는다."""
+    digits = _digits(value)
+    return len(digits) == 13 or valid_businessno(digits)
 
 
 def _won(value) -> int:
@@ -161,6 +176,9 @@ def get_setup(user: dict) -> dict:
     _require(user)
     with _db.connect() as connection, connection.cursor() as cursor:
         company = _company(cursor, user["companyid"])
+        rate = Prepaid.rates(cursor, user["companyid"])
+        billing = {k: rate[k] for k in ("prepaid", "issue_fee", "amend_fee", "overdraft", "low_balance")}
+        billing["balance"] = Prepaid.balance_of(cursor, user["companyid"], "TAX") if rate["prepaid"] else None
     return {
         "configured": bolta.configured(),
         "env": bolta.env(),
@@ -176,14 +194,14 @@ def get_setup(user: dict) -> dict:
         "issuer": _issuer_state(company),
         "manageremail": company["manageremail"] or user.get("email") or "",   # 회사에 저장한 값 (없으면 로그인한 계정 이메일)
         "manageremail_saved": bool(company["manageremail"]),
-        "fee": FEE_PER_INVOICE,   # 이번 달 이용료는 [이용료] 탭(usage)이 한 기준으로 센다
+        "billing": billing,       # 단가 · 충전식이면 잔액 (이번 달 이용료는 [이용료] 탭)
     }
 
 
 def save_setup(user: dict, manageremail: str) -> dict:
     _require(user)
     email = str(manageremail or "").strip()
-    if not EMAIL_RE.match(email) or len(email) > 255:
+    if not _email_ok(email):
         raise ValueError("담당자 이메일을 확인해 주세요.")
     with _db.connect() as connection, connection.cursor() as cursor:
         cursor.execute("UPDATE company01t SET tax_manageremail = %s WHERE companyid = %s", (email, user["companyid"]))
@@ -228,9 +246,11 @@ def certificate_url(user: dict) -> dict:
                                      "사업자번호를 확인하거나 관리자에게 문의해 주세요.")
                 cursor.execute(
                     """UPDATE company01t SET tax_issuerid = %s, tax_issuerenv = %s, tax_certexpires = NULL
-                        WHERE companyid = %s""",
-                    (issuer_id, bolta.env(), companyid),
+                        WHERE companyid = %s AND regexp_replace(COALESCE(businessno, ''), '[^0-9]', '', 'g') = %s""",
+                    (issuer_id, bolta.env(), companyid, bizno),
                 )
+                if cursor.rowcount != 1:   # 등록하는 사이 회사의 사업자번호가 바뀌었으면 옛 번호의 발급자를 연결하지 않는다
+                    raise ValueError("사업자등록번호가 방금 변경되었습니다. 회사정보를 확인하신 뒤 다시 눌러 주세요.")
         url = bolta.certificate_url(issuer_id)
     except bolta.BoltaError as error:
         logger.warning("bolta certificate url failed company=%s status=%s code=%s", companyid, error.status, error.code)
@@ -306,11 +326,11 @@ def _customer_missing(row: dict) -> list[str]:
     missing = []
     if not row.get("hascustomer"):
         return ["거래처 등록"]
-    if len(_digits(row.get("businessno"))) not in (10, 13):
+    if not _buyer_number_ok(row.get("businessno")):
         missing.append("사업자등록번호")
     if not str(row.get("ceoname") or "").strip():
         missing.append("대표자명")
-    if not EMAIL_RE.match(str(row.get("email") or "").strip()):
+    if not _email_ok(row.get("email")):
         missing.append("이메일")
     return missing
 
@@ -371,7 +391,9 @@ def _spec(line: dict) -> str:
 
 def build_items(receipts: list[dict], write_date: date, taxtype: str) -> list[dict]:
     """receipts: [{receiptno, receptdate, lines:[{name, spec?, qty?, supplyamt, vat}], expenses:[…], returns:[…]}]
-    → 볼타 items. 금액은 정수 원 (줄마다 반올림, 합계는 줄의 합)."""
+    → 볼타 items. 금액은 정수 원 (줄마다 원 미만 버림, 합계는 줄의 합).
+    음수 줄이 있는 세금계산서는 볼타에서 '계약의 해제' 수정발행이 안 된다 (12/08) → 반품은 원래 품목 줄에서 빼고,
+    그래도 음수 줄이 남으면 품목별 → 전표별 1줄 → 월 합계 1줄 순서로 더 묶는다. 합계 금액은 어느 방식이든 같다."""
     def item(day: date, name: str, supply, tax, spec: str = "", qty=None, description: str = "") -> dict:
         out = {"date": day.isoformat(), "name": _cut(name, 100) or "매출", "supplyCost": _won(supply), "tax": _won(tax)}
         if spec:
@@ -384,11 +406,22 @@ def build_items(receipts: list[dict], write_date: date, taxtype: str) -> list[di
 
     def receipt_lines(receipt: dict) -> list[dict]:
         day = receipt["receptdate"]
-        lines = [item(day, l["name"], l["supplyamt"], l["vat"], l.get("spec") or "", l.get("qty")) for l in receipt["lines"]]
+        returned = {}
+        for r in receipt.get("returns") or ():
+            returned.setdefault(r["orglineno"], []).append(r)
+        lines = []
+        for l in receipt["lines"]:
+            back = returned.pop(l.get("lineno"), ())
+            qty = Decimal(str(l.get("qty") or 0)) - sum(Decimal(str(r.get("qty") or 0)) for r in back)
+            lines.append(item(day, l["name"], _won(l["supplyamt"]) - sum(_won(r["supplyamt"]) for r in back),
+                              _won(l["vat"]) - sum(_won(r["vat"]) for r in back), l.get("spec") or "", qty))
         lines += [item(day, e["name"], e["supplyamt"], e["vat"]) for e in receipt.get("expenses") or ()]
-        lines += [item(day, f"반품 {r['name']}", -Decimal(str(r["supplyamt"])), -Decimal(str(r["vat"])), r.get("spec") or "")
-                  for r in receipt.get("returns") or ()]
+        lines += [item(day, f"반품 {r['name']}", -_won(r["supplyamt"]), -_won(r["vat"]), r.get("spec") or "")
+                  for back in returned.values() for r in back]   # 원래 품목 줄을 못 찾은 반품 (정상 자료에는 없음) → 금액은 빠뜨리지 않는다
         return [line for line in lines if line["supplyCost"] or line["tax"]]
+
+    def no_minus(lines: list[dict]) -> bool:
+        return all(line["supplyCost"] >= 0 and line["tax"] >= 0 for line in lines)
 
     def totals(receipt: dict) -> tuple[int, int]:
         lines = receipt_lines(receipt)
@@ -396,7 +429,7 @@ def build_items(receipts: list[dict], write_date: date, taxtype: str) -> list[di
 
     if len(receipts) == 1:
         lines = receipt_lines(receipts[0])
-        if len(lines) <= MAX_ITEMS:
+        if len(lines) <= MAX_ITEMS and no_minus(lines):
             return lines
     if len(receipts) <= MAX_ITEMS:
         result = []
@@ -408,7 +441,8 @@ def build_items(receipts: list[dict], write_date: date, taxtype: str) -> list[di
             name = (names[0] if names else "매출") + (f" 외 {len(names) - 1}건" if len(names) > 1 else "")
             result.append({"date": receipt["receptdate"].isoformat(), "name": _cut(name, 100), "supplyCost": supply,
                            "tax": tax, "description": _cut(f"전표 {receipt['receiptno']}", 100)})
-        return result
+        if len(receipts) == 1 or no_minus(result):
+            return result
     supply = tax = 0
     for receipt in receipts:
         s, t = totals(receipt)
@@ -444,12 +478,12 @@ def _load_receipts(cursor, companyid: str, receiptnos: list[str], lock: bool = T
     if missing:
         raise ValueError(f"매출전표를 찾을 수 없습니다: {', '.join(missing[:5])} (목록을 새로고침해 주세요)")
     cursor.execute(
-        """SELECT receiptno, itemname, thickness, width, length, qty, supplyamt, vat FROM Outbound02t
+        """SELECT receiptno, lineno, itemname, thickness, width, length, qty, supplyamt, vat FROM Outbound02t
             WHERE companyid = %s AND receiptno = ANY(%s) ORDER BY receiptno, lineno""",
         (companyid, receiptnos),
     )
-    for no, name, thickness, width, length, qty, supply, vat in cursor.fetchall():
-        line = {"name": name, "thickness": thickness, "width": width, "length": length, "qty": qty, "supplyamt": supply or 0, "vat": vat or 0}
+    for no, lineno, name, thickness, width, length, qty, supply, vat in cursor.fetchall():
+        line = {"lineno": lineno, "name": name, "thickness": thickness, "width": width, "length": length, "qty": qty, "supplyamt": supply or 0, "vat": vat or 0}
         line["spec"] = _spec(line)
         receipts[no]["lines"].append(line)
     cursor.execute(
@@ -461,12 +495,12 @@ def _load_receipts(cursor, companyid: str, receiptnos: list[str], lock: bool = T
     for no, name, supply, vat in cursor.fetchall():
         receipts[no]["expenses"].append({"name": name, "supplyamt": supply or 0, "vat": vat or 0})
     cursor.execute(
-        """SELECT orgreceiptno, itemname, thickness, width, length, supplyamt, vat FROM outboundreturn02t
+        """SELECT orgreceiptno, orglineno, itemname, thickness, width, length, qty, supplyamt, vat FROM outboundreturn02t
             WHERE companyid = %s AND orgreceiptno = ANY(%s) ORDER BY orgreceiptno, receiptno, lineno""",
         (companyid, receiptnos),
     )
-    for no, name, thickness, width, length, supply, vat in cursor.fetchall():
-        line = {"name": name, "thickness": thickness, "width": width, "length": length, "supplyamt": supply or 0, "vat": vat or 0}
+    for no, orglineno, name, thickness, width, length, qty, supply, vat in cursor.fetchall():
+        line = {"orglineno": orglineno, "name": name, "thickness": thickness, "width": width, "length": length, "qty": qty, "supplyamt": supply or 0, "vat": vat or 0}
         line["spec"] = _spec(line)
         receipts[no]["returns"].append(line)
     return list(receipts.values())
@@ -488,9 +522,9 @@ def preview(user: dict, payload: dict) -> dict:
                 continue
             receipts = _load_receipts(cursor, user["companyid"], receiptnos, lock=False)
             items = build_items(receipts, write_date, taxtype)
-            # build_items 가 고른 방식: 전표별 줄에는 비고 '전표 …' 가 붙는다
-            mode = ("월 합계 1줄" if len(receipts) > MAX_ITEMS
-                    else "전표별 1줄" if any(str(i.get("description") or "").startswith("전표 ") for i in items) else "품목별")
+            # build_items 가 고른 방식: 전표별 줄에는 비고 '전표 …' 가 붙고, 여러 전표인데 비고가 없으면 월 합계
+            mode = ("전표별 1줄" if any(str(i.get("description") or "").startswith("전표 ") for i in items)
+                    else "월 합계 1줄" if len(receipts) > 1 else "품목별")
             out.append({"customcode": group.get("customcode"), "items": items, "mode": mode,
                         "supplyamt": sum(i["supplyCost"] for i in items), "vat": sum(i["tax"] for i in items)})
     return {"groups": out}
@@ -603,14 +637,16 @@ def _prepare(user: dict, company: dict, write_date: date, purpose: str, taxtype:
             raise ValueError("거래처를 찾을 수 없습니다. 거래처관리를 확인해 주세요.")
         customer = dict(zip(("customercode", "customername", "businessno", "ceoname", "email", "address", "address2",
                              "businesstype", "industry"), row))
-        if len(_digits(customer["businessno"])) not in (10, 13):
+        if not _digits(customer["businessno"]):
             raise ValueError(f"{customer['customername']}: 거래처관리에 사업자등록번호를 입력해 주세요.")
+        if not _buyer_number_ok(customer["businessno"]):
+            raise ValueError(f"{customer['customername']}: 사업자등록번호가 올바르지 않습니다. 거래처관리에서 번호를 확인해 주세요.")
         if not str(customer["ceoname"] or "").strip():
             raise ValueError(f"{customer['customername']}: 거래처관리에 대표자명을 입력해 주세요.")
         email = str(group.get("email") or customer["email"] or "").strip()
         email2 = str(group.get("email2") or "").strip()
         for value in [email] + ([email2] if email2 else []):
-            if not EMAIL_RE.match(value) or len(value) > 255:
+            if not _email_ok(value):
                 raise ValueError(f"{customer['customername']}: 받는 사람 이메일을 확인해 주세요 ({value or '없음'}).")
         items = build_items(receipts, write_date, taxtype)
         supply, tax = check_amounts(items, taxtype)
@@ -635,8 +671,9 @@ def _prepare(user: dict, company: dict, write_date: date, purpose: str, taxtype:
             (companyid, user.get("companyname") or company["companyname"], invoiceno, write_date, purpose, taxtype,
              customcode, customer["customername"], _digits(customer["businessno"]), customer["ceoname"] or "", email,
              email2 if email2 != email else "", supply, tax, supply + tax, receiptnos, Json(items), description,
-             bolta.env(), clientref, FEE_PER_INVOICE, BOLTA_COST, user.get("email")),
+             bolta.env(), clientref, Prepaid.rates(cursor, companyid)["issue_fee"], BOLTA_COST, user.get("email")),
         )
+        Prepaid.sync_invoice(cursor, companyid, invoiceno, user.get("email"), first=True)   # 잔액이 모자라면 ValueError → 행도 남지 않는다
     return {"invoiceno": invoiceno, "clientref": clientref, "body": body, "customname": customer["customername"],
             "supplyamt": supply, "vat": tax}
 
@@ -687,6 +724,8 @@ def _mark_failed(cursor, companyid: str, invoiceno: str, code: str, message: str
             "UPDATE taxinvoice01t SET cancelno = NULL, updatedat = now() WHERE companyid = %s AND invoiceno = %s AND cancelno = %s",
             (companyid, row[1], invoiceno),
         )
+    if row:
+        Prepaid.sync_invoice(cursor, companyid, invoiceno, actor)   # 충전금에서 뺀 건이면 되돌린다
 
 
 def _ready_company(user: dict, cursor) -> dict:
@@ -699,7 +738,7 @@ def _ready_company(user: dict, cursor) -> dict:
     state = _issuer_state(company)
     if not state["registered"] or not state["cert_ok"]:
         raise ValueError("공동인증서가 등록되지 않았거나 만료되었습니다. 위의 [인증서 등록]을 먼저 해 주세요.")
-    if not EMAIL_RE.match(str(company["manageremail"] or user.get("email") or "")):
+    if not _email_ok(company["manageremail"] or user.get("email")):
         raise ValueError("공급자 담당자 이메일을 입력해 주세요.")
     return company
 
@@ -817,6 +856,7 @@ def _apply_issued(companyid: str, invoiceno: str, detail: dict, url: str | None 
                 WHERE companyid = %s AND invoiceno = %s""",
             (detail.get("ntsTransactionId") or None, url or None, _parse_dt(detail.get("issuedAt")), actor, companyid, invoiceno),
         )
+        Prepaid.sync_invoice(cursor, companyid, invoiceno, actor)   # 실패로 되돌렸던 건이 뒤늦게 발행완료되면 다시 뺀다
 
 
 def _check(companyid: str, invoiceno: str, actor: str | None) -> None:
@@ -982,10 +1022,11 @@ def cancel(user: dict, invoiceno: str, write_date_value) -> dict:
                       customcode, customname, supplied_bizno, supplied_ceo, supplied_email, supplied_email2,
                       -supplyamt, -vat, -totalamt, receiptnos, '[]'::jsonb, '계약의 해제', 'SENDING', env, %s, %s, %s, %s
                  FROM taxinvoice01t WHERE companyid = %s AND invoiceno = %s""",
-            (cancelno, write_date, clientref, FEE_PER_INVOICE, BOLTA_COST, user.get("email"), companyid, invoiceno),
+            (cancelno, write_date, clientref, Prepaid.rates(cursor, companyid)["amend_fee"], BOLTA_COST, user.get("email"), companyid, invoiceno),
         )
         cursor.execute("UPDATE taxinvoice01t SET cancelno = %s, updatedat = now(), updated_by = %s WHERE companyid = %s AND invoiceno = %s",
                        (cancelno, user.get("email"), companyid, invoiceno))
+        Prepaid.sync_invoice(cursor, companyid, cancelno, user.get("email"), first=True)   # 수정발행은 잔액이 모자라도 막지 않는다
         issuance_key = original["issuancekey"]
     key, failure = None, None
     try:
@@ -1031,6 +1072,7 @@ def handle_webhook(headers: dict, body: bytes) -> tuple[int, dict]:
                 WHERE companyid = %s AND invoiceno = %s""",
             (_cut(data.get("taxInvoiceUrl"), 500) or None, companyid, invoiceno),
         )
+        Prepaid.sync_invoice(cursor, companyid, invoiceno, "bolta-webhook")
     try:   # 국세청 승인번호 (실패해도 웹훅은 성공으로 답하고, [상태 확인]이 나중에 채운다)
         detail = bolta.retrieve(key)
         _apply_issued(companyid, invoiceno, detail)
@@ -1043,8 +1085,8 @@ def handle_webhook(headers: dict, body: bytes) -> tuple[int, dict]:
 def usage(user: dict, ym: str) -> dict:
     """그달 우리 회사의 이용료. 어느 회사든 자기 회사 것만 본다.
     12/06 결정(발행 내역 기준): 테스트 · 운영 발행을 구분하지 않고 모두 세고, 달은 작성일자(writedate)로 나눈다 (발행 내역 탭과 같은 달).
-    12/06 결정: 볼타 API 를 부른 건은 결과와 상관없이 비용이 드므로 모두 센다 — 정발행 완료 · 수정발행 완료 · 발행 실패.
-    단 볼타에 접수조차 안 된 건(NOT_RECEIVED), 볼타가 우리 쪽 사정으로 받지 않은 건(SERVICE_ERROR: 키 · 포인트 · 요청 과다),
+    이용 건수 · 이용료는 발행완료(정발행 · 수정발행)만. 12/08: 발행 실패는 이용료 0원이고 건수만 참고로 보여 준다.
+    발행 실패 건수에서 볼타에 접수조차 안 된 건(NOT_RECEIVED), 볼타가 우리 쪽 사정으로 받지 않은 건(SERVICE_ERROR: 키 · 포인트 · 요청 과다),
     아직 결과를 모르는 건(확인 필요 · 접수)은 세지 않는다.
     이용현황(TaxInvoiceUsage)도 같은 기준."""
     _require(user)
@@ -1059,7 +1101,7 @@ def usage(user: dict, ym: str) -> dict:
             """SELECT COUNT(*) FILTER (WHERE status = 'ISSUED' AND kind = 'ISSUE'),
                       COUNT(*) FILTER (WHERE status = 'ISSUED' AND kind = 'CANCEL'),
                       COUNT(*) FILTER (WHERE status = 'FAILED'),
-                      COUNT(*), COALESCE(SUM(fee), 0)
+                      COUNT(*) FILTER (WHERE status = 'ISSUED'), COALESCE(SUM(fee) FILTER (WHERE status = 'ISSUED'), 0)
                  FROM taxinvoice01t
                 WHERE companyid = %s
                   AND (status = 'ISSUED' OR (status = 'FAILED' AND COALESCE(errorcode, '') <> ALL(%s::text[])))

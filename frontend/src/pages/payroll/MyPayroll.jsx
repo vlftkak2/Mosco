@@ -15,7 +15,7 @@ import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import classes from '../../styles/pages/User.module.css';
 import pc from '../../styles/pages/Payroll.module.css';
 import PayTrendChart from './PayTrendChart';
-import { DED_ITEMS, authConfig, payItemsFrom, printPayslip, won, ymLabel } from './payrollCommon';
+import { DED_ITEMS, authConfig, itemsForRows, payItemsFrom, printPayslip, won, ymLabel } from './payrollCommon';
 import { HomeSiteNote } from '../../components/common/HomeSiteNote';
 
 const sum = (rows, key) => rows.reduce((s, r) => s + Number(r[key] || 0), 0);
@@ -74,7 +74,7 @@ export default function MyPayroll() {
     return [
       { key: 'payym', label: '귀속월', width: 92 },
       { key: 'paydate', label: '지급일', width: 96 },
-      ...payItems.filter(used).map((c) => ({ ...c, width: 96, money: true })),
+      ...itemsForRows(payItems, yearRows).filter(used).map((c) => ({ ...c, width: Math.max(96, c.label.length * 13 + 24), money: true })),
       { key: 'pay_total', label: '지급 합계', width: 104, money: true, strong: true },
       ...DED_ITEMS.filter(used).map((c) => ({ ...c, width: 92, money: true })),
       { key: 'ded_total', label: '공제 합계', width: 100, money: true, strong: true },
@@ -83,13 +83,13 @@ export default function MyPayroll() {
   }, [yearRows, payItems]);
   const cols = useResizableColumns(tableColumns);
 
-  const payRows = slip ? payItems.filter((i) => Number(slip[i.key] || 0) !== 0) : [];
+  const payRows = slip ? itemsForRows(payItems, [slip]).filter((i) => Number(slip[i.key] || 0) !== 0) : [];
   const dedRows = slip ? DED_ITEMS.filter((i) => Number(slip[i.key] || 0) !== 0) : [];
   const lineCount = Math.max(payRows.length, dedRows.length, 1);
 
   return <Box className={`${simpleTheme.simple} ${simpleTheme.noIcons} ${sharedClasses.pageShell} ${classes.page}`}>
     <Box component="nav" className={classes.breadcrumb}>
-      <Text component="span" className={classes.breadcrumbParent}>인사</Text>
+      <Text component="span" className={classes.breadcrumbParent}>메인</Text>
       <Text component="span" className={classes.breadcrumbChevron}>›</Text>
       <Text component="span" className={classes.breadcrumbCurrent}>나의 급여</Text>
       <HomeSiteNote home={home} kind="pay" />

@@ -24,6 +24,7 @@ from openai import AsyncOpenAI
 from config import JWT_SECRET_KEY  # noqa: F401  (backend/.env 를 먼저 읽는다)
 import db as _shared_db
 from services.ai import AIChatTools as tools_module
+from services.masterdata import Prepaid
 
 logger = logging.getLogger(__name__)
 SEOUL = timezone(timedelta(hours=9), name="KST")
@@ -240,6 +241,9 @@ def _reserve(companyid: str, companyname: str, username: str, user_email: str, r
             spent = float(cursor.fetchone()[0] or 0)
             if spent + REQUEST_RESERVE_USD > MONTHLY_BUDGET_USD:
                 raise AIChatError(status.HTTP_429_TOO_MANY_REQUESTS, "이번 달 AI 업무비서 예산 한도에 도달했습니다. 관리자에게 문의해 주세요.")
+            shortage = Prepaid.ai_check(cursor, companyid, "CHAT")   # 충전식 고객사만 (모스코는 해당 없음)
+            if shortage:
+                raise AIChatError(status.HTTP_429_TOO_MANY_REQUESTS, shortage)
             cursor.execute(
                 """INSERT INTO aichatusage01t
                        (request_id, companyid, companyname, username, user_email, usage_day, usage_month, question, status, model, reserved_usd, createdat)
@@ -265,11 +269,14 @@ def _finish(request_id: str, usage: dict, success: bool, tool_names: list[str], 
                       SET status = %s, estimated_cost_usd = %s, reserved_usd = 0,
                           input_tokens = %s, cached_input_tokens = %s, output_tokens = %s, reasoning_tokens = %s,
                           api_calls = %s, tool_names = %s, error_type = %s, updatedat = %s
-                    WHERE request_id = %s""",
+                    WHERE request_id = %s RETURNING companyid, user_email""",
                 ("complete" if success else "failed", cost, usage["input_tokens"], usage["cached_input_tokens"],
                  usage["output_tokens"], usage["reasoning_tokens"], usage["api_calls"],
                  ",".join(tool_names)[:300] or None, (error_type or None) and error_type[:100], datetime.now(SEOUL), request_id),
             )
+            row = cursor.fetchone()
+            if success and row:
+                Prepaid.ai_use(cursor, row[0], "CHAT", request_id, row[1])
     finally:
         db.close()
     return cost

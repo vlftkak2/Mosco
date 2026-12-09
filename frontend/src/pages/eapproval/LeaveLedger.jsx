@@ -3,10 +3,11 @@
 // 아래: 검색 · 재직구분 · 부서별 집계 / 표(사원번호 · 사원명 왼쪽 고정, 머리 누르면 정렬, 오른쪽 끝 끌면 너비 조절)
 //   부여 · 소진(사용 · 결재중) · 잔여 · 사용률 · 월별 사용(1~12월)
 // 연차에서 빼는 휴가(연차 · 반차 · 반반차)만, 휴가가 속한 해는 시작일 기준 (나의 휴가와 같은 규칙). 월별은 승인된 휴가를 평일 기준으로 달에 나눈 값.
+// 사원명을 누르면 그 해 승인된 휴가 내역 → [승인 취소] (사유 필수, 연차가 되돌아가고 직원 문서는 반려로 바뀐다)
 // 서버: backend/services/eapproval/EApproval.py (leave_ledger)
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
-import { Box, Text } from '@mantine/core';
+import { Box, Modal, Text, Textarea } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import useErpPageRibbon from '../../components/common/useErpPageRibbon';
 import usePageReactivated from '../../components/common/usePageReactivated';
@@ -16,6 +17,7 @@ import sharedClasses from '../../styles/pages/ManagementShared.module.css';
 import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import classes from '../../styles/pages/User.module.css';
 import pc from '../../styles/pages/Payroll.module.css';
+import ea from '../../styles/pages/EApproval.module.css';   // 관리자 반려 창과 같은 모양
 import { authConfig, kstToday } from '../payroll/payrollCommon';
 
 const STATUS_LABELS = { ACTIVE: '재직', RETIRED: '퇴사' };
@@ -51,6 +53,68 @@ const addUp = (rows) => {
 const days = (value) => Number(value || 0).toLocaleString('ko-KR', { maximumFractionDigits: 2 });
 const cellText = (column, row) => (column.format ? column.format(row[column.key]) : row[column.key] ?? '');
 
+const period = (leave) => `${leave.date_from}${leave.date_to !== leave.date_from ? ` ~ ${leave.date_to}` : ''}${leave.time_from ? ` ${leave.time_from}~${leave.time_to}` : ''}`;
+
+// 직원 한 명의 승인된 휴가 + 승인 취소
+function LeaveDocs({ person, year, onClose, onCanceled }) {
+  const [items, setItems] = useState(null);
+  const [target, setTarget] = useState(null);   // 취소할 휴가
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    try {
+      const { data } = await axios.get('/api/eapproval/leave-ledger/docs', { ...authConfig(), params: { email: person.useremail, year } });
+      setItems(data.items);
+    } catch (error) {
+      notifications.show({ title: '휴가 내역 조회 실패', message: apiErrorMessage(error, '휴가 내역을 불러오지 못했습니다.'), color: 'red' });
+      onClose();
+    }
+  }, [onClose, person.useremail, year]);
+  useEffect(() => { void load(); }, [load]);
+  const cancel = async () => {
+    setBusy(true);
+    try {
+      await axios.post(`/api/eapproval/leave-ledger/docs/${target.docno}/cancel`, { comment: reason }, authConfig());
+      notifications.show({ title: '승인 취소 완료', message: `${person.username} 님의 휴가 승인을 취소했습니다.`, color: 'teal' });
+      setTarget(null);
+      onCanceled();
+      await load();
+    } catch (error) {
+      notifications.show({ title: '승인 취소 실패', message: apiErrorMessage(error, '휴가 승인을 취소하지 못했습니다.'), color: 'red' });
+    } finally { setBusy(false); }
+  };
+  return <Modal opened onClose={() => { if (!busy) onClose(); }} centered size={target ? 420 : 600} withCloseButton={false} padding={0} radius={16} returnFocus={false}
+    overlayProps={{ backgroundOpacity: 0.2 }} closeOnEscape={!busy} closeOnClickOutside={!busy} classNames={{ content: ea.pmContent }}>
+    <div className={ea.pmTop}>
+      <h2>{target ? '휴가 승인을 취소할까요?' : `${year}년 승인된 휴가`}</h2>
+      <span className={ea.pmTarget}>{target ? `${person.username} · ${target.kind_label} ${period(target)}` : person.username}</span>
+      {target && <p>{target.deduct ? `연차 ${days(target.days)}일이 되돌아가고, ` : ''}직원의 보낸문서함에 반려로 표시됩니다.</p>}
+    </div>
+    <div className={ea.pmBody}>
+      {target ? <>
+        <div className={ea.pmLabel}>취소 사유 <i>*</i></div>
+        <Textarea autosize minRows={3} maxRows={6} maxLength={400} data-autofocus value={reason} aria-label="취소 사유" placeholder="예: 일정이 바뀌어 출근했습니다."
+          onChange={(event) => setReason(event.currentTarget.value)} />
+      </> : <div style={{ maxHeight: 360, overflow: 'auto' }}><table className={pc.grid} style={{ width: '100%' }}>
+        <colgroup><col style={{ width: 84 }} /><col /><col style={{ width: 60 }} /><col style={{ width: 78 }} /><col style={{ width: 84 }} /></colgroup>
+        <thead><tr><th>휴가 종류</th><th>기간</th><th>일수</th><th>연차 차감</th><th>처리</th></tr></thead>
+        <tbody>
+          {(items || []).map((leave) => <tr key={leave.docno} title={leave.docno}>
+            <td className={pc.center}>{leave.kind_label}</td><td className={pc.center}>{period(leave)}</td><td className={pc.num}>{days(leave.days)}</td>
+            <td className={pc.center}>{leave.deduct ? '차감' : '-'}</td>
+            <td className={pc.center}><button type="button" className={pc.linkBtn} onClick={() => { setReason(''); setTarget(leave); }}>승인 취소</button></td>
+          </tr>)}
+          {!items?.length && <tr><td colSpan={5} className={pc.emptyCell}>{items ? '승인된 휴가가 없습니다.' : '조회 중...'}</td></tr>}
+        </tbody>
+      </table></div>}
+    </div>
+    <div className={ea.pmActions}>
+      <button type="button" className={ea.pmCancel} style={target ? undefined : { gridColumn: '1 / -1' }} onClick={() => (target ? setTarget(null) : onClose())} disabled={busy}>{target ? '돌아가기' : '닫기'}</button>
+      {target && <button type="button" className={ea.pmConfirm} onClick={cancel} disabled={busy || !reason.trim()}>{busy && <span className={ea.pmSpinner} aria-hidden="true" />}승인 취소</button>}
+    </div>
+  </Modal>;
+}
+
 export default function LeaveLedger() {
   const thisYear = Number(kstToday().slice(0, 4));
   const [year, setYear] = useState(thisYear);
@@ -60,6 +124,8 @@ export default function LeaveLedger() {
   const [status, setStatus] = useState('');   // '' 전체 · ACTIVE 재직 · RETIRED 퇴사
   const [byTeam, setByTeam] = useState(false);
   const [sort, setSort] = useState({ key: '', dir: 1 });
+  const [person, setPerson] = useState(null);   // 휴가 내역을 연 직원
+  const closePerson = useCallback(() => setPerson(null), []);
   const seq = useRef(0);
 
   const load = useCallback(async (targetYear) => {
@@ -263,7 +329,7 @@ export default function LeaveLedger() {
                 <td colSpan={INFO_COLUMNS.length} />{dayCells(line.row)}
               </tr>
               : <tr key={line.row.useremail} className={line.row.status === 'RETIRED' ? `${pc.faded} ${pc.lgRetired}` : ''} title={line.row.status === 'RETIRED' ? `퇴사일 ${line.row.retiredate}` : undefined}>
-                {fixedColumns.map((c, i) => fixedCell(c, i, c.key === 'username' ? <b className={pc.name}>{line.row.username}</b> : line.row[c.key], pc.center))}
+                {fixedColumns.map((c, i) => fixedCell(c, i, c.key === 'username' ? <button type="button" className={pc.linkBtn} title="승인된 휴가 보기 · 승인 취소" onClick={() => setPerson(line.row)}>{line.row.username}</button> : line.row[c.key], pc.center))}
                 {INFO_COLUMNS.map((c) => <td key={c.key} className={pc.center} title={String(cellText(c, line.row))}>{cellText(c, line.row)}</td>)}
                 {dayCells(line.row, true)}
               </tr>))}
@@ -278,5 +344,6 @@ export default function LeaveLedger() {
         </table>
       </div>
     </div>
+    {person && <LeaveDocs person={person} year={year} onClose={closePerson} onCanceled={reload} />}
   </Box>;
 }

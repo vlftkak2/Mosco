@@ -15,7 +15,7 @@ from services.auth import User as account_module
 PLATFORM = "m2.platform@mosco-test.local"   # 모스코(001) 직원, 고객사등록 메뉴
 SID = secrets.token_hex(16)
 PASSWORD = "CompanyDel#2026"
-CODES = ("M2A", "M2B", "M2C", "M2D", "M2E", "M2F")
+CODES = ("M2A", "M2B", "M2C", "M2D", "M2E", "M2F", "M2G")
 URL = "/api/companies"
 BLOCKED = "업무 자료가 있는 고객사는 삭제할 수 없습니다. 이용상태를 종료로 변경해 주세요."
 
@@ -149,3 +149,25 @@ def test_company_with_own_codes_cannot_be_deleted(pa):
                VALUES ('M2F', '삭제시험M2F', 'QTY', '수량단위', '2', 'B/D', 2, 'Y')""")
     response = pa.delete(f"{URL}/M2F", PLATFORM)
     assert response.status_code == 409 and response.json()["detail"] == BLOCKED
+
+
+def test_7_company_with_tax_issuer_is_blocked(pa):
+    """세금계산서 발급자(공동인증서)가 있는 고객사는 업무 자료가 없어도 지우지 않고, 계정 · 권한도 그대로 둔다 (12/08)."""
+    _create(pa, "M2G")
+    _add_user("M2G", "m2g.user@mosco-test.local")
+    for env, expires in (("test", None), ("live", "2099-12-31")):     # 인증서를 아직 안 올렸어도, 어느 환경이어도 막는다
+        execute("UPDATE company01t SET tax_issuerid = 'iss-m2g', tax_issuerenv = %s, tax_certexpires = %s WHERE companyid = 'M2G'", (env, expires))
+        response = pa.delete(f"{URL}/M2G", PLATFORM)
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == "세금계산서 인증서 등록을 시작한 고객사는 삭제할 수 없습니다. 이용상태를 종료로 변경해 주세요."
+        assert _exists("M2G")
+    for table in ("user01t", "usermenupermission01t", "company_license01t"):
+        assert scalar(f"SELECT COUNT(*) FROM {table} WHERE companyid = 'M2G'") >= 1, table
+    # 안내대로 '종료'로 바꿀 수 있고, 종료한 뒤에도 삭제는 막힌다
+    ok(pa.put(f"{URL}/M2G", PLATFORM, json={"companyid": "M2G", "companyname": "삭제시험M2G", "company_status": "CLOSED", "licensed_seats": 3,
+                                                "license_end": "2026-12-08"}))
+    assert pa.delete(f"{URL}/M2G", PLATFORM).status_code == 409
+    for empty in ("", None):                                           # 발급자가 없으면 지금처럼 삭제된다
+        execute("UPDATE company01t SET tax_issuerid = %s WHERE companyid = 'M2G'", (empty,))
+    ok(pa.delete(f"{URL}/M2G", PLATFORM))
+    assert not _exists("M2G")

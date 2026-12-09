@@ -28,6 +28,7 @@ from routes.masterdata import Company_routes as company_routes
 from routes.masterdata import LicenseRevenue_routes as license_revenue_routes
 from routes.masterdata import AiCost_routes as ai_cost_routes
 from routes.masterdata import TaxInvoiceUsage_routes as tax_invoice_usage_routes
+from routes.masterdata import Prepaid_routes
 from services.masterdata import LicenseCharge as license_charge_module
 from routes.auth import user_routes as company_user_routes
 from routes.auth import UserMenu_routes as user_menu_routes
@@ -220,6 +221,8 @@ app.include_router(AIChat_routes.router)  # AI 업무비서 (모스코 전용)
 app.include_router(Approval_routes.router)  # 통제관리 (승인요청 · 승인)
 app.include_router(EApproval_routes.router)  # 전자결재 (휴가 · 출장 · 업무보고)
 app.include_router(Payroll_routes.router)  # 급여관리 (급여입력 · 급여대장 · 나의 급여)
+app.include_router(Prepaid_routes.admin)  # 충전금관리 (모스코: 단가 · 충전 · 환불)
+app.include_router(Prepaid_routes.router)  # 충전금내역 (고객사: 잔액 · 충전 요청)
 app.include_router(TaxInvoice_routes.router)  # 세금계산서 발행 (볼타 API · 웹훅 /api/taxinvoice/webhook/bolta)
 # 세금계산서 자동 확인: 10분마다 접수 · 확인 필요 건만 볼타에 결과를 묻는다 (웹훅이 빠져도 성공이 반영되게)
 app.add_event_handler("startup", TaxInvoice_routes.tax_module.start_auto_check)

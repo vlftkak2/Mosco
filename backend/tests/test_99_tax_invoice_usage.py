@@ -92,7 +92,7 @@ def tiu(api):
     _invoice("T02", _kst(THIS, 11), kind="CANCEL")
     _invoice("T02", _kst(PREV, 9))
     _invoice("T02", _kst(THIS, 12), env="test")                                     # 테스트 발행도 센다
-    _invoice("T02", _kst(THIS, 13), status="FAILED", errorcode="INVALID_INPUT")     # 볼타 입력값 오류 → 청구
+    _invoice("T02", _kst(THIS, 13), status="FAILED", errorcode="INVALID_INPUT")     # 볼타 입력값 오류 → 0원 · 건수만 (12/08)
     _invoice("T02", _kst(THIS, 12), status="FAILED", errorcode="NOT_RECEIVED")
     _invoice("T02", _kst(THIS, 12), status="FAILED", errorcode="SERVICE_ERROR")   # 볼타가 우리 쪽 사정으로 거절 → 안 셈
     _invoice("T02", _kst(THIS, 12), status="FAILED", errorcode="MANUAL_FAILED")   # 결과가 안 와서 운영자가 실패 처리 → 안 셈
@@ -123,12 +123,12 @@ def test_1_counts_fees_and_month_boundary(tiu):
     report = usage.report(PREV, THIS)
     by = _rows(report)
     t02 = by["T02"]
-    assert t02["counts"] == [2, 6] and t02["issued"] == [2, 4] and t02["canceled"] == [0, 1] and t02["failed"] == [0, 1]
-    assert t02["fees"] == [200, 600] and t02["total_fee"] == 800 and t02["fee_now"] == 600
+    assert t02["counts"] == [2, 5] and t02["issued"] == [2, 4] and t02["canceled"] == [0, 1] and t02["failed"] == [0, 1]
+    assert t02["fees"] == [200, 500] and t02["total_fee"] == 700 and t02["fee_now"] == 500
     assert by["T03"]["fees"] == [200, 0] and by["T03"]["total_fee"] == 200
     current = report["trend"][-1]
-    assert current["current"] and current["in_progress"] and current["count"] == 6 and current["failed"] == 1 and current["fee"] == 600 and current["companies"] == 1
-    assert report["summary"]["period_fee"] == 1000 and report["summary"]["count_now"] == 6
+    assert current["current"] and current["in_progress"] and current["count"] == 5 and current["failed"] == 1 and current["fee"] == 500 and current["companies"] == 1
+    assert report["summary"]["period_fee"] == 900 and report["summary"]["count_now"] == 5
     assert report["companies"][0]["companyid"] == "T02"      # 이번 달 이용료 큰 순
 
 

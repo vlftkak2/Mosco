@@ -16,6 +16,7 @@ import sharedClasses from '../../styles/pages/ManagementShared.module.css';
 import simpleTheme from '../../styles/pages/SimpleTheme.module.css';
 import classes from '../../styles/pages/ItemProcessMaster.module.css';
 import ConfirmDeleteModal from '../../components/common/ConfirmDeleteModal';
+import UnsavedConfirmModal from '../../components/common/UnsavedConfirmModal';
 import { cachedDateFormat, kstDate } from '../../utils/dateFormat';
 import { apiErrorMessage } from '../../utils/apiError';
 import { loadMaster, peekMaster } from '../../utils/masterCache';
@@ -360,6 +361,7 @@ export default function ItemProcessMaster() {
   const [pickerTarget, setPickerTarget] = useState('');
   const [processPickerTarget, setProcessPickerTarget] = useState('');
   const [deleteRequest, setDeleteRequest] = useState(null);
+  const [searchAsk, setSearchAsk] = useState(false);   // 저장하지 않은 줄이 있을 때 [조회] 확인 창
   const tableViewportRef = useRef(null);
   const pendingNewRowRef = useRef('');
   const loadRowsRequestRef = useRef(0);
@@ -558,16 +560,27 @@ export default function ItemProcessMaster() {
     const today = kstDate();
     const fileDate = `${today.getFullYear()}${String(today.getMonth() + 1).padStart(2, '0')}${String(today.getDate()).padStart(2, '0')}`;
     const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, '가공공정');
-    XLSX.writeFile(workbook, `가공공정_${fileDate}.xlsx`);
+    XLSX.utils.book_append_sheet(workbook, worksheet, '가공공정관리');
+    XLSX.writeFile(workbook, `가공공정관리_${fileDate}.xlsx`);
   }, [rows]);
 
+  const runSearch = useCallback(() => {
+    setSearchAsk(false);
+    const next = [queryInput, processFilterInput, itemtypeFilterInput, outputNameFilterInput].map((value) => value.trim());
+    // 조건이 그대로면 위 useEffect 가 돌지 않으므로 직접 다시 불러온다
+    if ([query, processFilter, itemtypeFilter, outputNameFilter].every((value, index) => value === next[index])) {
+      void loadRows();
+      return;
+    }
+    setQuery(next[0]);
+    setProcessFilter(next[1]);
+    setItemtypeFilter(next[2]);
+    setOutputNameFilter(next[3]);
+  }, [queryInput, processFilterInput, itemtypeFilterInput, outputNameFilterInput, query, processFilter, itemtypeFilter, outputNameFilter, loadRows]);
   const applySearch = useCallback(() => {
-    setQuery(queryInput.trim());
-    setProcessFilter(processFilterInput.trim());
-    setItemtypeFilter(itemtypeFilterInput.trim());
-    setOutputNameFilter(outputNameFilterInput.trim());
-  }, [queryInput, processFilterInput, itemtypeFilterInput, outputNameFilterInput]);
+    if (rowsRef.current.some((row) => row.is_new || row.is_dirty)) setSearchAsk(true);
+    else runSearch();
+  }, [runSearch]);
   useEffect(() => {
     if (!registerPageRibbon) return undefined;
     registerPageRibbon(<ErpRibbon onSearch={applySearch} onAdd={addRow} onCopy={copyRow} onExcel={exportRows} useSaveColor={false}
@@ -811,7 +824,7 @@ export default function ItemProcessMaster() {
 
   return (
     <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${classes.page}`}>
-      <ErpBreadcrumb parent="가공" current="가공공정등록" filterOpen={filterOpen} onOpenFilters={() => setFilterOpen(true)} />
+      <ErpBreadcrumb parent="가공" current="가공공정관리" filterOpen={filterOpen} onOpenFilters={() => setFilterOpen(true)} />
       <Box className={classes.workspace}>
         <Paper className={`${sharedClasses.panel} ${classes.panel}`} withBorder>
           <Group className={classes.header} justify="space-between" align="flex-start">
@@ -876,6 +889,7 @@ export default function ItemProcessMaster() {
         options={processOptions} onSelect={(option) => { if (processPickerTarget) selectProcess(processPickerTarget, option); }} />
       <ConfirmDeleteModal opened={Boolean(deleteRequest?.length)} onClose={() => setDeleteRequest(null)} onConfirm={confirmDelete} loading={saving}
         title="가공공정을 삭제할까요?" target={`선택 ${deleteRequest?.length || 0}개 가공공정`} message="선택한 가공공정이 삭제되며" note="삭제한 가공공정은 복구할 수 없습니다." />
+      <UnsavedConfirmModal opened={searchAsk} onClose={() => setSearchAsk(false)} onConfirm={runSearch} />
     </Box>
   );
 }
