@@ -932,7 +932,7 @@ export default function ItemProcessRegister() {
   const openStockLookup = useCallback(() => {
     if (saving) return;
     if (readOnly) {
-      notifications.show({ title: '새 가공을 시작해 주세요', message: '저장된 전표에는 원소재를 추가할 수 없습니다. [추가]를 누른 뒤 가공일자·가공처를 입력하고 현재고 조회를 눌러 주세요.', color: 'orange' });
+      notifications.show({ title: '새 가공을 시작해 주세요', message: '저장된 전표에는 원소재를 추가할 수 없습니다.', color: 'orange' });
       return;
     }
     if (planLink) { notifyPlanLocked(); return; }
@@ -1426,7 +1426,6 @@ export default function ItemProcessRegister() {
       if (element && Math.abs(element.scrollLeft - left) > 0.5) element.scrollLeft = left;
     }
   }, []);
-  const hasSources = sources.length > 0;
 
   const documentListPanel = useMemo(() => (
     <Paper className={`${sharedClasses.panel} ${inboundClasses.topReceiptPanel}`} withBorder>
@@ -1496,11 +1495,11 @@ export default function ItemProcessRegister() {
             <ErpDateInput className={inboundClasses.pointerField} label="가공일자" disabled={readOnly} value={header.processdate} onChange={(e) => { const { value: nextValue } = e.currentTarget; setHeader((h) => ({ ...h, processdate: nextValue })); }} />
             <LazySelect ref={customerRef} className={inboundClasses.pointerField} label="가공처" searchable autoSelectOnBlur disabled={readOnly} data={customerData}
               dropdownOpened={customerDropdownOpen} onDropdownOpen={() => { if (!suppressCustomerDropdownRef.current) setCustomerDropdownOpen(true); }} onDropdownClose={() => setCustomerDropdownOpen(false)} value={header.customcode || null} onChange={(value) => { const item = options.customers.find((x) => x.code === value); setHeader((h) => ({ ...h, customcode: value || '', customname: item?.name || (value && value === h.customcode ? h.customname : '') })); }} />
-            <LazySelect className={inboundClasses.pointerField} label="입고창고" searchable autoSelectOnBlur disabled={readOnly || hasSources} data={warehouseData} value={header.warehousecode || null} onChange={(value) => { const item = options.warehouses.find((x) => x.code === value); setHeader((h) => ({ ...h, warehousecode: value || '', warehousecodename: item?.name || (value && value === h.warehousecode ? h.warehousecodename : '') })); }} />
+            <LazySelect className={inboundClasses.pointerField} label="입고창고" searchable autoSelectOnBlur disabled placeholder={readOnly ? '' : '재고 선택 시 자동'} data={warehouseData} value={header.warehousecode || null} onChange={(value) => { const item = options.warehouses.find((x) => x.code === value); setHeader((h) => ({ ...h, warehousecode: value || '', warehousecodename: item?.name || (value && value === h.warehousecode ? h.warehousecodename : '') })); }} />
             <TextInput label="담당자" disabled={readOnly} value={header.manager} onChange={(e) => { const { value: nextValue } = e.currentTarget; setHeader((h) => ({ ...h, manager: nextValue })); }} />
             <TextInput label="비고" disabled={readOnly} value={header.description} onChange={(e) => { const { value: nextValue } = e.currentTarget; setHeader((h) => ({ ...h, description: nextValue })); }} />
           </Box>
-  ), [header, readOnly, customerData, warehouseData, options.customers, options.warehouses, hasSources, customerDropdownOpen]);
+  ), [header, readOnly, customerData, warehouseData, options.customers, options.warehouses, customerDropdownOpen]);
   const filterPanel = useMemo(() => (
     <Paper component="aside" withBorder className={classes.filter}>
         <Group className={classes.filterHeader} justify="space-between" align="center">

@@ -2494,7 +2494,7 @@ export default function OutboundRegisterPage() {
   const openStockLookup = useCallback(() => {
     if (saving) return;
     if (readOnly) {
-      notifications.show({ title: '새 매출을 시작해 주세요', message: '저장된 전표에는 재고를 추가할 수 없습니다. [추가]를 누른 뒤 매출일자·매출처·창고를 입력하고 [현재고 조회]를 눌러 주세요.', color: 'orange' });
+      notifications.show({ title: '새 매출을 시작해 주세요', message: '저장된 전표에는 재고를 추가할 수 없습니다.', color: 'orange' });
       return;
     }
     const missing = [];
@@ -3368,7 +3368,7 @@ export default function OutboundRegisterPage() {
           </Stack>
           <Box className={classes.outboundStockLookup}>
             <Text fw={700} size="sm">재고 조회</Text>
-            <Text size="xs" c="dimmed">매출일자·매출처·창고를 입력한 뒤 매출할 재고를 선택합니다.</Text>
+            <Text size="xs" c="dimmed">매출일자·매출처를 입력한 뒤 재고를 선택합니다.</Text>
             <Button fullWidth color="red" leftSection={<IconSearch size={15} />} onClick={openStockLookup} disabled={saving || readOnly}>
               현재고 조회
             </Button>
@@ -3494,7 +3494,7 @@ export default function OutboundRegisterPage() {
             )}
             {!detailSpinner && !rows.length && (
               <Box className={inboundClasses.emptyDetailMessage}>
-                {selectedReceiptno ? '매출 상세가 없습니다.' : '매출일자·매출처·창고를 입력한 뒤 [현재고 조회]로 매출할 재고를 선택해 주세요.'}
+                {selectedReceiptno ? '매출 상세가 없습니다.' : '매출처를 입력한 뒤 [현재고 조회]를 눌러 주세요.'}
               </Box>
             )}
           </Box>

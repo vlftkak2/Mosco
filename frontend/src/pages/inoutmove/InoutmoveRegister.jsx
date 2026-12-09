@@ -929,7 +929,14 @@ export default function InoutmoveRegister() {
               // 현재고 수량보다 크게는 넣을 수 없다 (넘게 치면 현재고 수량으로 고정 · 재고가공 투입 수량과 같은 규칙)
               const typed = cleanQtyInput(event.currentTarget.value);
               const limit = Number(row.available_qty || 0);
-              const qty = limit > 0 && Number(typed) > limit ? String(limit) : typed;
+              const over = limit > 0 && Number(typed) > limit;
+              const qty = over ? String(limit) : typed;
+              if (over) {
+                // 같은 안내가 겹쳐 쌓이지 않도록 하나만 띄운다 (빠르게 여러 번 입력해도 마지막 안내만 남음)
+                const notice = { id: 'move-qty-limit', title: '이동 수량 조정', message: `현재고 수량(${number(limit)})까지만 이동할 수 있습니다.`, color: 'orange' };
+                notifications.hide(notice.id);
+                notifications.show(notice);
+              }
               const key = sourceKey(row);
               setItems((current) => current.map((item) => (sourceKey(item) === key ? { ...item, qty, weight: transferWeight(item, qty) } : item)));
             }} />
