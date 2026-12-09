@@ -103,6 +103,9 @@ def delete_company_user(
     email: str = Query(..., min_length=3, max_length=50),
     user: dict = Depends(require_account_manager),
 ):
+    # 다른 회사 계정은 조회 전에 거절한다 (있는지 · 이름이 무엇인지 응답 문구로 드러나지 않게)
+    if _other_company(user, companyid):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="다른 회사 계정은 삭제할 수 없습니다.")
     if user["email"].strip().lower() == email.strip().lower() and user["companyid"] == companyid:
         raise HTTPException(status_code=409, detail="현재 로그인한 관리자 계정은 삭제할 수 없습니다.")
     try:

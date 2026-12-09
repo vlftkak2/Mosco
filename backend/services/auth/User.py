@@ -667,6 +667,9 @@ def _approver_references(cursor, companyid: str, email: str) -> list[str]:
 
 
 def delete_user(companyid: str, email: str, *, actor: dict | None = None):
+    # 다른 회사 계정은 무엇을 조회하기 전에 거절한다 (계정이 있는지 · 이름이 응답으로 드러나지 않고, 남의 행을 잠그지도 않게)
+    if actor and str(actor.get("companyid") or "") != "001" and companyid != str(actor.get("companyid") or ""):
+        raise PermissionError("다른 회사 계정은 삭제할 수 없습니다.")
     with _connect() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
         cursor.execute(
             "SELECT company_status FROM company01t WHERE companyid = %s FOR UPDATE",
@@ -687,10 +690,7 @@ def delete_user(companyid: str, email: str, *, actor: dict | None = None):
             raise ValueError(f"{target['username'] or email} 계정은 다른 고객사에 사업장 계정이 있으니, 사업장 계정을 먼저 지우거나 사용중지로 바꿔 주세요.")
 
         if actor:   # 모스코 MASTER 가 아닌 관리자
-            actor_companyid = str(actor.get("companyid") or "")
             actor_email = str(actor.get("email") or "").strip().lower()
-            if actor_companyid != "001" and companyid != actor_companyid:
-                raise PermissionError("자기 회사 계정만 삭제할 수 있습니다.")
             if email.strip().lower() == actor_email:
                 raise PermissionError("자기 계정은 삭제할 수 없습니다.")
             if str(target["authority"] or "USER").upper() not in {"USER", "SUBMASTER"}:
