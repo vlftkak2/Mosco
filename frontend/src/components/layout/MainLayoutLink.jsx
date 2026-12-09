@@ -170,9 +170,11 @@ function FavoriteEdit({ favoriteItems, onToggleFavorite, onReorder }) {
 }
 
 // 사이드바를 닫았을 때 아이콘에 마우스를 올리면 오른쪽에 뜨는 메뉴 (body 로 띄워 네비 밖으로 잘리지 않는다). blocks: 선으로 나눌 묶음
+// 아이콘 줄 전체를 HoverCard.Group 으로 묶는다: 하나가 열린 채 옆 아이콘으로 옮기면 앞 메뉴는 바로 닫히고 새 메뉴는 바로 열린다.
+// 나타나고 사라지는 효과는 0 — 효과가 있으면 옮길 때마다 두 메뉴가 겹쳐 흐려졌다 나타나 끊겨 보인다 (12/09)
 function Fly({ target, blocks, navigate, pathname, emptyText }) {
   return (
-    <HoverCard position="right-start" offset={14} openDelay={40} closeDelay={150} withinPortal shadow="none"
+    <HoverCard position="right-start" offset={14} withinPortal shadow="none" transitionProps={{ duration: 0 }}
       classNames={{ dropdown: classes.fly }}>
       <HoverCard.Target>{target}</HoverCard.Target>
       <HoverCard.Dropdown>
@@ -292,6 +294,7 @@ export function SidebarNav({
 
   return (
     <div className={classes.sidebar}>
+      <HoverCard.Group openDelay={40} closeDelay={150}>
       <nav className={classes.rail} aria-label="업무 메뉴">
         <div className={classes.railTop}>
           <button type="button" className={classes.ib} onClick={onToggleSidebar}
@@ -315,6 +318,7 @@ export function SidebarNav({
           {collapsed ? <Fly target={favButton} navigate={navigate} pathname={pathname} blocks={favoriteItems.length ? [favoriteItems] : []} emptyText="즐겨찾기한 메뉴가 없어요." /> : favButton}
         </div>
       </nav>
+      </HoverCard.Group>
 
       {!collapsed && (
         <nav className={classes.panel} aria-label="메뉴">
