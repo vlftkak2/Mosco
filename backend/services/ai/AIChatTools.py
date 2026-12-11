@@ -5,8 +5,11 @@
   - 사용자에게 권한이 없는 도구는 모델에 아예 보여주지 않고, 실행 직전에 한 번 더 검사한다.
   - 회사는 항상 로그인한 사용자의 companyid. 모델이 회사를 고를 수 있는 인자는 없다.
   - 숫자는 각 화면과 같은 계산 함수 · 같은 조건(_search_conditions 등)을 써서 화면 숫자와 같다.
-  - 급여 · 휴가 · 인사(급여등록 · 급여대장 · 나의 급여 · 나의 휴가 · 휴가설정 · 인사기록부)는 권한과 관계없이 도구도 업무 안내도 두지 않는다
-    (민감 정보는 AI 로 보내지 않는다 · 모스코 MASTER 도 예외 없음). 다시 열 때는 별도 검토 후 추가한다.
+  - 급여 · 휴가는 본인 것만 (12/09): my_payroll(나의 급여) · my_leave(나의 휴가)는 사람을 고르는 인자 없이 로그인 계정으로만 조회한다.
+    다른 사람의 급여 · 휴가 · 인사(급여등록 · 급여대장 · 급여설정 · 인사기록부 · 연차관리 · 휴가설정 · 계정관리 · 권한관리)는
+    권한과 관계없이(모스코 MASTER 포함) 도구도 업무 안내도 두지 않는다. 결재함 조회도 다른 사람의 휴가신청서는 뺀다.
+  - 다른 회사(고객사) 자료 화면(고객사관리 · 라이선스현황 · 연동비용현황 · 타사재고현황 · 세금계산서 이용현황 · 충전금관리)은
+    사용 방법 안내만 두고 자료는 조회하지 않는다. 상담게시판은 공지사항만 (문의 글은 다른 회사 글이 섞인다).
 업무 안내(MENU_GUIDES)도 권한이 있는 메뉴 것만 모델에 준다.
 """
 from __future__ import annotations
@@ -294,7 +297,7 @@ def _slim(row: dict, drop: set[str] = frozenset()) -> dict:
             continue
         if isinstance(value, (list, dict)):
             continue
-        out[key] = to_jsonable(value)
+        out[key] = value.strip() if isinstance(value, str) else to_jsonable(value)   # char 칸의 뒤 공백 ('Y         ')
     return out
 
 
@@ -766,6 +769,339 @@ def _credit_status(user: dict, args: dict) -> dict:
     return out
 
 
+# ── 본인 급여 · 본인 휴가 (12/09: 본인 것만 · 사람을 고르는 인자가 없다) ──────────────────────
+# 화면(나의 급여 · 나의 휴가)과 같은 함수를 쓴다 → 로그인 계정 이메일 + 소속 사업장으로만 조회된다.
+# 모델이 다른 사람 이름 · 이메일을 넣을 칸이 아예 없으므로, 지시를 어겨도 다른 사람 자료는 꺼낼 수 없다.
+_DED_LABELS = {"ded_pension": "국민연금", "ded_health": "건강보험", "ded_care": "장기요양보험", "ded_employ": "고용보험",
+               "ded_income": "소득세", "ded_local": "지방소득세", "ded_etc": "기타공제"}
+
+
+def _my_payroll(user: dict, args: dict) -> dict:
+    from services.payroll import Payroll as payroll_module
+
+    payym = _ym(args["payym"], "귀속월") if args.get("payym") else None
+    year = args.get("year")
+    if year is not None and (not isinstance(year, int) or not 2000 <= year <= 2100):
+        raise ToolError("연도를 확인해 주세요.")
+    data = payroll_module.my_slips(user)
+    slips = data.get("items") or []
+    defs = {d["key"]: d["label"] for d in data.get("pay_items") or []}
+    months = [s["payym"] for s in slips]
+    if payym:
+        picked = [s for s in slips if s["payym"] == payym]
+    elif year:
+        picked = [s for s in slips if str(s["payym"]).startswith(str(year))]
+    else:
+        picked = slips[:12]
+
+    def slip_out(s: dict) -> dict:
+        names = s.get("pay_names") or {}
+        keys = list(payroll_module.PAY_FIELDS) + [k for k in (s.get("pay_extra") or {}) if k not in payroll_module.PAY_FIELDS]
+        pays = {names.get(k) or defs.get(k) or payroll_module.PAY_LABELS.get(k, k): int(s.get(k) or 0) for k in keys if int(s.get(k) or 0)}
+        deds = {label: int(s.get(k) or 0) for k, label in _DED_LABELS.items() if int(s.get(k) or 0)}
+        return {"payym": s["payym"], "paydate": s.get("paydate"), "pay_total": s.get("pay_total"), "ded_total": s.get("ded_total"),
+                "net_pay": s.get("net_pay"), "taxable": s.get("taxable"), "pays": pays, "deductions": deds,
+                **({"remark": s["remark"]} if s.get("remark") else {})}
+
+    by_year: dict[str, dict] = {}
+    for s in slips:
+        y = by_year.setdefault(str(s["payym"])[:4], {"months": 0, "pay_total": 0, "ded_total": 0, "net_pay": 0})
+        y["months"] += 1
+        for k in ("pay_total", "ded_total", "net_pay"):
+            y[k] += int(s.get(k) or 0)
+    first = slips[0] if slips else {}
+    return {
+        "note": ("로그인한 본인의 급여만 (나의 급여 화면과 같은 자료 · 마감된 달만). 다른 사람 급여는 이 도구로 볼 수 없다. "
+                 "pay_total = 지급 합계, ded_total = 공제 합계, net_pay = 실지급액, taxable = 과세 대상 지급액 (원)"),
+        "employee": {k: first.get(k) for k in ("username", "empno", "team", "position") if first.get(k)},
+        "home_company": (data.get("home") or {}).get("companyname"),
+        "closed_months": months[:36],
+        "year_totals": by_year,
+        "slips": [slip_out(s) for s in picked],
+        **({"error": f"{payym} 급여는 아직 마감되지 않았거나 없습니다."} if payym and not picked else {}),
+    }
+
+
+def _my_leave(user: dict, args: dict) -> dict:
+    from services.eapproval import EApproval as ea_module
+
+    year = args.get("year")
+    if year is not None and (not isinstance(year, int) or not 2000 <= year <= 2100):
+        raise ToolError("연도를 확인해 주세요.")
+    data = ea_module.my_leave(user, year)
+    companyid, email = ea_module.home_company(user), user.get("email")
+    with _shared_db.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            """SELECT docno, content FROM eappr_doc01t
+                WHERE companyid = %s AND created_by = %s AND formcode = 'LEAVE' AND status = 'PENDING'
+                ORDER BY content->>'date_from' DESC LIMIT 20""",
+            (companyid, email),
+        )
+        pending = [{"docno": no, "kind": ea_module.LEAVE_KINDS.get((c or {}).get("kind"), (c or {}).get("kind")),
+                    "date_from": (c or {}).get("date_from"), "date_to": (c or {}).get("date_to"), "days": (c or {}).get("days")}
+                   for no, c in cursor.fetchall()]
+    return {
+        "note": ("로그인한 본인의 휴가만 (나의 휴가 화면과 같은 계산). 다른 사람 휴가는 이 도구로 볼 수 없다. "
+                 "잔여 = 발생 − 사용 − 결재중 (일). 연차에서 빠지는 것은 연차휴가 · 오전반차 · 오후반차 · 반반차만, 해는 시작일 기준. "
+                 "registered=false 면 그 해 연차 발생 일수가 아직 등록되지 않음"),
+        "year": data["year"], "current": data["current"], "years": data["years"][:5],
+        "approved_items": [{k: i.get(k) for k in ("docno", "kind_label", "date_from", "date_to", "time_from", "time_to", "days", "deduct", "reason")
+                            if i.get(k) not in (None, "")} for i in data.get("items") or []][:30],
+        "pending_items": pending,
+        "home_company": (data.get("home") or {}).get("companyname"),
+    }
+
+
+# ── 전자결재 결재함 (임시저장함 · 보낸문서함 · 결재대기함 · 결재완료함) ─────────────────────────
+# 다른 사람의 휴가신청서는 빼고 보낸다 (본인 휴가신청서만). 결재대기함 화면에 함께 보이는 승인 통제 요청은 따로 센다.
+EAPPROVAL_BOXES = {"drafts": ("임시저장함", "EAPPROVAL_DRAFTS"), "mine": ("보낸문서함", "EAPPROVAL_MINE"),
+                   "todo": ("결재대기함", "EAPPROVAL_INBOX"), "done": ("결재완료함", "EAPPROVAL_DONE")}
+_EAPPROVAL_SCAN = 300   # 한 번에 읽는 문서 수 (최근 순)
+
+
+def eapproval_boxes_for(user: dict) -> list[str]:
+    return [box for box, (_, menu) in EAPPROVAL_BOXES.items() if security_module.has_menu(user, menu)]
+
+
+def _eapproval_status(user: dict, args: dict) -> dict:
+    from services.eapproval import EApproval as ea_module
+
+    box = args.get("box")
+    if box not in EAPPROVAL_BOXES:
+        raise ToolError("결재함을 확인해 주세요.")
+    label, menu = EAPPROVAL_BOXES[box]
+    if not security_module.has_menu(user, menu):
+        raise ToolError(f"{label} 메뉴 권한이 없어 조회할 수 없습니다.")
+    status = args.get("status") if args.get("status") in {"PENDING", "APPROVED", "REJECTED"} else ""
+    date_from, date_to = _optional_period(args)
+    data = ea_module.list_docs(user, box, status, "", _text(args.get("keyword"), 100), date_from, date_to, 1, _EAPPROVAL_SCAN)
+    email = user.get("email")
+    every = data.get("items") or []
+    rows = [r for r in every if r.get("formcode") != "LEAVE" or r.get("writer") == email]
+    hidden = len(every) - len(rows)
+    turn = lambda r: r.get("my_step") is not None and r.get("my_step") == r.get("current_step")  # noqa: E731
+
+    def row_out(r: dict) -> dict:
+        out = {k: to_jsonable(r.get(k)) for k in ("docno", "formname", "title", "status_label", "writer_name", "current_approver_name",
+                                                   "step_done", "step_total", "submitted_at", "completed_at", "createdat")
+               if r.get(k) not in (None, "")}
+        if box == "todo":
+            out["my_turn"] = turn(r)
+        return out
+
+    result = {
+        "box": label,
+        "note": (f"전자결재 {label} (화면과 같은 목록 · 최근 순). document_count · my_turn_count 는 화면과 같은 전체 건수(휴가신청서 포함). "
+                 "다른 사람의 휴가신청서는 개인 정보라 documents 목록에서 빼고 hidden_leave_docs 에 건수만 준다 → "
+                 "'휴가신청서 ○건은 개인 정보라 AI 업무비서에서 안내하지 않습니다. 화면에서 확인해 주세요'라고 말하고 누구 것인지 · 기간은 말하지 않는다. "
+                 + ("결재대기함 화면에는 승인 통제 요청도 함께 보인다 → control_requests_my_turn 에 따로 센다. " if box == "todo" else "")
+                 + "상태: 임시저장 / 진행중 / 완료 / 반려"),
+        "document_count": len(every),
+        "documents": [row_out(r) for r in rows[:MAX_LIST_ROWS]],
+    }
+    if box == "todo":
+        result["my_turn_count"] = sum(1 for r in every if turn(r))
+        from services.control import Approval as approval_module
+        control = approval_module.summary(user)
+        result["control_requests_my_turn"] = control.get("my_turn") or 0
+        result["control_requests"] = [{k: to_jsonable(i.get(k)) for k in ("requestno", "target_label", "action_label", "party", "amount",
+                                                                           "requested_name", "requested_at") if i.get(k) not in (None, "")}
+                                      for i in control.get("items") or [] if i.get("my_turn")]
+    if hidden:
+        result["hidden_leave_docs"] = hidden
+    if int(data.get("total") or 0) > _EAPPROVAL_SCAN:
+        result["note"] += f" 문서가 많아 최근 {_EAPPROVAL_SCAN}건 안에서 셌다."
+    return result
+
+
+# ── 전자세금계산서 (발행 내역 · 아직 발행하지 않은 매출) ─────────────────────────────────
+_TAX_STATUS = {"ISSUED": ("ISSUED",), "FAILED": ("FAILED",), "WAITING": ("REQUESTED", "SENDING")}
+
+
+def _tax_invoice_status(user: dict, args: dict) -> dict:
+    from services.taxinvoice import TaxInvoice as tax_module
+
+    date_from, date_to = _period(args)
+    customer = _text(args.get("customer"), 100)
+    status = args.get("status") if args.get("status") in _TAX_STATUS else ""
+    data = tax_module.list_invoices(user, date_from, date_to, customer)
+    rows = [r for r in data.get("items") or [] if not status or r["status"] in _TAX_STATUS[status]]
+    counts: dict[str, int] = {}
+    for r in data.get("items") or []:
+        counts[r["statuslabel"]] = counts.get(r["statuslabel"], 0) + 1
+
+    def total(kind: str) -> dict:
+        hit = [r for r in rows if r["kind"] == kind and r["status"] == "ISSUED"]
+        return {"count": len(hit), **{k: _num(sum(Decimal(str(r.get(k) or 0)) for r in hit)) for k in ("supplyamt", "vat", "totalamt")}}
+
+    result = {
+        "period": {"date_from": date_from.isoformat(), "date_to": date_to.isoformat()},
+        "note": ("전자세금계산서 발행 내역과 같은 자료 (작성일자 기준, 원). 상태: 성공(발행 완료) · 실패 · 접수(결과 기다림) · 확인 필요. "
+                 "정발행(kind 정발행)과 수정발행(취소, 금액 음수)을 나눠 말한다. issued_total = 성공한 정발행 합계, cancel_total = 성공한 수정발행 합계, "
+                 "canceled=true 면 수정발행으로 취소된 정발행"),
+        "count_by_status": counts,
+        "issued_total": total("ISSUE"), "cancel_total": total("CANCEL"),
+        "count_by_kind": {"정발행": sum(1 for r in rows if r["kind"] == "ISSUE"), "수정발행": sum(1 for r in rows if r["kind"] == "CANCEL")},
+        "invoice_count": len(rows),
+        "invoices": [{**{k: to_jsonable(r.get(k)) for k in ("invoiceno", "writedate", "customname", "supplyamt", "vat", "totalamt",
+                                                            "statuslabel", "ntsno", "orginvoiceno", "cancelno", "errormessage")
+                         if r.get(k) not in (None, "")},
+                      "kind": "수정발행" if r["kind"] == "CANCEL" else "정발행", "canceled": r.get("canceled"),
+                      "receipts": len(r.get("receiptnos") or [])} for r in rows[:MAX_LIST_ROWS]],
+    }
+    if (date_to - date_from).days <= 92:
+        targets = tax_module.list_targets(user, date_from, date_to, customer)["items"]
+        todo = [t for t in targets if not t.get("invoiceno")]
+        result["unissued_sales"] = {
+            "note": "세금계산서가 아직 없는 매출전표 (매출일 기준 · 발행할 매출 탭과 같음). missing = 발행 전에 거래처관리에서 채울 칸, pending = 승인 대기 요청",
+            "count": len(todo),
+            **{k: sum(int(t.get(k) or 0) for t in todo) for k in ("supplyamt", "vat", "totalamt")},
+            "items": [{k: t.get(k) for k in ("receiptno", "receptdate", "customname", "totalamt", "missing", "pending") if t.get(k) not in (None, "", [])}
+                      for t in todo[:15]],
+        }
+    else:
+        result["unissued_sales"] = {"note": "미발행 매출은 3개월 이내 기간으로 물어야 셀 수 있다."}
+    if data.get("truncated"):
+        result["note"] += f" 발행 내역이 많아 최근 {data.get('limit')}건만 셌다."
+    return result
+
+
+# ── 기준정보 · 회사정보 (거래처관리 · 품목코드 · 공통코드 · 회사정보) ─────────────────────────
+MASTER_KINDS = {"customer": ("거래처관리", "DATA_CUSTOMER"), "item": ("품목코드", "DATA_ITEM"),
+                "code": ("공통코드", "DATA_CODE"), "company": ("회사정보", "WORKPLACE_MANAGEMENT")}
+
+
+def master_kinds_for(user: dict) -> list[str]:
+    return [kind for kind, (_, menu) in MASTER_KINDS.items() if security_module.has_menu(user, menu)]
+
+
+def _like(text: str) -> str:
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _master_lookup(user: dict, args: dict) -> dict:
+    kind = args.get("kind")
+    if kind not in MASTER_KINDS:
+        raise ToolError("조회할 기준정보 종류를 확인해 주세요.")
+    label, menu = MASTER_KINDS[kind]
+    if not security_module.has_menu(user, menu):
+        raise ToolError(f"{label} 메뉴 권한이 없어 조회할 수 없습니다.")
+    companyid = user["companyid"]
+    keyword = _text(args.get("keyword"), 100)
+    include_unused = bool(args.get("include_unused"))
+    with _shared_db.connect() as connection, connection.cursor() as cursor:
+        if kind == "company":
+            cursor.execute(
+                """SELECT companyname, ownertype, businessno, corporationno, ceoname, businesstype, industry, openingdate,
+                          phone, fax, zipcode, address1, address2, ledgerstartdate, tax_manageremail
+                     FROM company01t WHERE companyid = %s""", (companyid,))
+            names = [c[0] for c in cursor.description]
+            row = cursor.fetchone()
+            return {"kind": label, "note": "지금 들어와 있는 우리 회사(사업장)의 회사정보 화면 값. ownertype CORP=법인 · INDIV=개인, ledgerstartdate = 시스템 시작일",
+                    "company": {"companyname": row[0], **_slim(dict(zip(names, row)))} if row else {}}
+        if kind == "customer":
+            where, params = ["c.companyid = %s"], [companyid]
+            if keyword:
+                where.append("(c.customercode ILIKE %s OR c.customername ILIKE %s OR c.businessno ILIKE %s OR c.ceoname ILIKE %s)")
+                params += [_like(keyword)] * 4
+            if not include_unused:
+                where.append("UPPER(COALESCE(c.useyn, 'Y')) = 'Y'")
+            sql = f"""SELECT c.customercode, c.customername, c.tradetype, c.ownertype, c.businessno, c.corporationno, c.ceoname,
+                             c.businesstype, c.industry, c.manager, c.phone, c.fax, c.email, c.zipcode, c.address, c.address2,
+                             (SELECT b.code_name FROM codemaster01t b WHERE b.companyid = c.companyid AND b.groupcode = 'BANK' AND b.code = c.bankcode) AS bank,
+                             c.accountno, c.useyn, c.creditlimit, c.openingreceivable, c.openingpayable, c.remark,
+                             COUNT(*) OVER () AS total_count
+                        FROM customer01t c WHERE {' AND '.join(where)} ORDER BY c.customername, c.customercode LIMIT %s"""
+            note = ("거래처관리 화면 값. creditlimit = 여신한도(부가세 포함 원, 빈칸 · 0 = 한도 없음), openingreceivable/openingpayable = 기초 미수/미지급, "
+                    "useyn N = 사용중지. 지금 미수 잔액은 receivable_payable_summary · credit_status 로 본다")
+        elif kind == "item":
+            where, params = ["companyid = %s"], [companyid]
+            if keyword:
+                where.append("(itemcode ILIKE %s OR itemname ILIKE %s)")
+                params += [_like(keyword)] * 2
+            if not include_unused:
+                where.append("UPPER(COALESCE(use_yn, 'Y')) = 'Y'")
+            sql = f"""SELECT itemcode, itemname, itemtypecodenm AS shape, use_yn, description, COUNT(*) OVER () AS total_count
+                        FROM ItemCode01t WHERE {' AND '.join(where)} ORDER BY itemname, itemcode LIMIT %s"""
+            note = "품목코드 화면 값. shape = 형태구분, use_yn N = 사용중지"
+        else:
+            group = _text(args.get("code_group"), 50)
+            if not group and not keyword:
+                cursor.execute("""SELECT groupcode, groupname, COUNT(*) AS codes, COUNT(*) FILTER (WHERE UPPER(COALESCE(use_yn, 'Y')) = 'Y') AS in_use
+                                    FROM codemaster01t WHERE companyid = %s GROUP BY groupcode, groupname ORDER BY groupname""", (companyid,))
+                return {"kind": label, "note": "공통코드 그룹 목록. 그룹 안의 코드는 code_group 에 그룹 이름을 넣어 다시 조회",
+                        "groups": [{"groupcode": g, "groupname": n, "codes": c, "in_use": u} for g, n, c, u in cursor.fetchall()]}
+            where, params = ["companyid = %s"], [companyid]
+            if group:
+                where.append("(groupcode ILIKE %s OR groupname ILIKE %s)")
+                params += [_like(group)] * 2
+            if keyword:
+                where.append("(code ILIKE %s OR code_name ILIKE %s)")
+                params += [_like(keyword)] * 2
+            if not include_unused:
+                where.append("UPPER(COALESCE(use_yn, 'Y')) = 'Y'")
+            sql = f"""SELECT groupname, code, code_name, property1, property2, property3, property4, use_yn, description,
+                             COUNT(*) OVER () AS total_count
+                        FROM codemaster01t WHERE {' AND '.join(where)} ORDER BY groupname, sort_order NULLS LAST, code LIMIT %s"""
+            note = "공통코드 화면 값. property1~4 = 속성(강종 = 비중, 창고 = 소속사업장, 단가단위 = 계산 기준 등), use_yn N = 사용중지"
+        cursor.execute(sql, (*params, MAX_LIST_ROWS))
+        names = [c[0] for c in cursor.description]
+        rows = [dict(zip(names, r)) for r in cursor.fetchall()]
+    total = rows[0]["total_count"] if rows else 0
+    return {"kind": label, "note": note + (" (사용중지 포함)" if include_unused else " (사용 중인 것만)") + f". count = 전체 건수, rows 는 최대 {MAX_LIST_ROWS}건",
+            "count": total, "rows": [_slim(r, {"total_count"}) for r in rows]}
+
+
+# ── 가공최적화 계획 ─────────────────────────────────────────────────────
+_PLAN_LABELS = {"DRAFT": "임시저장", "CONFIRMED": "계획확정", "DONE": "가공완료", "CANCELLED": "취소"}
+
+
+def _optimization_status(user: dict, args: dict) -> dict:
+    from services.ai import AIOrderOptimization as opt_module
+
+    status = args.get("status") if args.get("status") in {"OPEN", "DRAFT", "CONFIRMED", "DONE", "ALL"} else "OPEN"
+    plans = opt_module.list_plans(user["companyid"], status).get("items") or []
+    waiting = opt_module.list_queue(user["companyid"], "WAITING").get("items") or []
+    counts: dict[str, int] = {}
+    for p in plans:
+        counts[_PLAN_LABELS.get(p["status"], p["status"])] = counts.get(_PLAN_LABELS.get(p["status"], p["status"]), 0) + 1
+    return {
+        "note": ("가공최적화 화면과 같은 자료. waiting_lines = 주문서관리에서 보내 계획을 기다리는 품목 줄, "
+                 "계획 상태: 임시저장 → 계획확정 → 가공완료(재고가공등록), 취소. weight 는 kg, yieldrate 는 수율 %, stock_issue = 임시저장 뒤 원자재 재고가 바뀐 경우"),
+        "waiting_lines": len(waiting),
+        "plan_count_by_status": counts,
+        "plans": [{**_slim(p, {"materialtype", "rawkind", "updated_at"}), "status": _PLAN_LABELS.get(p["status"], p["status"]),
+                   "raw": "현재고" if p.get("rawkind") == "STOCK" else "신규 매입"} for p in plans[:MAX_LIST_ROWS]],
+    }
+
+
+# ── 공지사항 (운영사가 모든 회사에 올리는 공지 · 문의 글은 다른 회사 글이 섞이므로 조회하지 않는다) ──────
+def _notice_list(user: dict, args: dict) -> dict:
+    post_id = args.get("post_id")
+    keyword = _text(args.get("keyword"), 100)
+    with _shared_db.connect() as connection, connection.cursor() as cursor:
+        if post_id is not None:
+            cursor.execute("""SELECT id, title, content, created_name, created_at, pinned FROM board01t
+                               WHERE id = %s AND category = 'notice'""", (post_id,))
+            row = cursor.fetchone()
+            if not row:
+                return {"error": "그 공지를 찾을 수 없습니다."}
+            names = [c[0] for c in cursor.description]
+            item = dict(zip(names, row))
+            item["content"] = str(item.get("content") or "")[:4000]
+            return {"notice": to_jsonable(item)}
+        where, params = ["category = 'notice'"], []
+        if keyword:
+            where.append("(title ILIKE %s OR content ILIKE %s)")
+            params += [_like(keyword)] * 2
+        cursor.execute(f"""SELECT id, title, created_name, created_at, pinned, COUNT(*) OVER () AS total_count FROM board01t
+                            WHERE {' AND '.join(where)} ORDER BY pinned DESC, id DESC LIMIT 15""", params)
+        names = [c[0] for c in cursor.description]
+        rows = [dict(zip(names, r)) for r in cursor.fetchall()]
+    return {"note": "상담게시판 › 공지사항 탭과 같은 공지 (상단 고정 먼저, 최근 순 15건). 내용은 post_id 로 다시 조회",
+            "count": rows[0]["total_count"] if rows else 0, "notices": [_slim(r, {"total_count"}) for r in rows]}
+
+
 # ── 메뉴별 업무 안내 (AIChatGuides: 요약은 늘 · 상세는 menu_guide 로 · 권한 있는 메뉴만) ─────
 
 MENU_GUIDES: dict[str, tuple[str, str]] = {menuid: (g["label"], g["summary"]) for menuid, g in MENU_GUIDE_DATA.items()}
@@ -1039,6 +1375,93 @@ TOOLS: list[dict] = [
         }),
         "run": _credit_status,
     },
+    {
+        "name": "my_payroll",
+        "menus": ("PAYROLL_MY",),
+        "label": "나의 급여",
+        "description": ("질문한 사람 본인의 급여 명세(마감된 달): 지급 · 공제 항목, 지급 합계 · 공제 합계 · 실지급액, 연도별 합계. "
+                        "본인 것만 나온다 — 다른 사람 · 회사 전체 급여는 조회할 수 없다."),
+        "parameters": _schema({
+            "payym": _nullable("string", "귀속월 YYYY-MM (한 달만 볼 때)"),
+            "year": {"type": ["integer", "null"], "description": "연도 (그해 명세를 모두 볼 때). 둘 다 없으면 최근 12개월"},
+        }),
+        "run": _my_payroll,
+    },
+    {
+        "name": "my_leave",
+        "menus": ("EAPPROVAL_LEAVE",),
+        "label": "나의 휴가",
+        "description": ("질문한 사람 본인의 연차 발생 · 사용 · 결재중 · 잔여(연도별)와 승인된 휴가 · 결재중인 휴가 목록. "
+                        "본인 것만 나온다 — 다른 사람 휴가는 조회할 수 없다."),
+        "parameters": _schema({
+            "year": {"type": ["integer", "null"], "description": "연도 (없으면 올해)"},
+        }),
+        "run": _my_leave,
+    },
+    {
+        "name": "eapproval_status",
+        "menus": tuple(menu for _, menu in EAPPROVAL_BOXES.values()),
+        "label": "전자결재 결재함",
+        "description": ("전자결재 문서함 조회: drafts 임시저장함 · mine 보낸문서함(내가 신청한 문서) · todo 결재대기함(내가 결재할 문서, "
+                        "내 차례 건수와 결재대기함에 함께 보이는 승인 통제 요청 건수 포함) · done 결재완료함(내가 처리한 문서). 최근 순 30건."),
+        "parameters": lambda user: _schema({
+            "box": {"type": "string", "enum": eapproval_boxes_for(user), "description": "결재함"},
+            "status": {"type": "string", "enum": ["ALL", "PENDING", "APPROVED", "REJECTED"], "description": "PENDING 진행중, APPROVED 완료, REJECTED 반려"},
+            "date_from": _nullable("string", "신청일 시작 YYYY-MM-DD"),
+            "date_to": _nullable("string", "신청일 끝 YYYY-MM-DD"),
+            "keyword": _nullable("string", "문서번호 · 제목 · 작성자 일부"),
+        }),
+        "run": _eapproval_status,
+    },
+    {
+        "name": "tax_invoice_status",
+        "menus": ("TAX_INVOICE",),
+        "label": "전자세금계산서",
+        "description": ("기간(작성일자)의 전자세금계산서 발행 내역: 상태별 건수(성공 · 실패 · 접수 · 확인 필요), 정발행 · 수정발행 금액 합계, 목록 30건, "
+                        "그리고 기간이 3개월 이내면 아직 세금계산서를 발행하지 않은 매출전표(건수 · 금액 · 거래처 정보 부족)."),
+        "parameters": _schema({
+            **_PERIOD_PROPS,
+            "customer": _nullable("string", "거래처명 · 코드 · 계산서번호 · 전표번호 일부"),
+            "status": {"type": "string", "enum": ["ALL", "ISSUED", "FAILED", "WAITING"], "description": "ISSUED 성공, FAILED 실패, WAITING 접수 · 확인 필요"},
+        }),
+        "run": _tax_invoice_status,
+    },
+    {
+        "name": "master_lookup",
+        "menus": tuple(menu for _, menu in MASTER_KINDS.values()),
+        "label": "기준정보 조회",
+        "description": ("우리 회사 기준정보 찾기: customer 거래처(사업자번호 · 대표자 · 연락처 · 주소 · 계좌 · 여신한도 · 기초잔액), item 품목코드, "
+                        "code 공통코드(창고 · 강종 · 표면 · 단위 · 공정 · 기타비용 · 은행 등), company 우리 회사 회사정보. 최대 30건."),
+        "parameters": lambda user: _schema({
+            "kind": {"type": "string", "enum": master_kinds_for(user), "description": "종류"},
+            "keyword": _nullable("string", "코드 · 이름 · 사업자번호 일부"),
+            "code_group": _nullable("string", "공통코드 그룹 이름 또는 코드 (예: 창고, WAREHOUSE). code 일 때만"),
+            "include_unused": {"type": "boolean", "description": "true = 사용중지 포함"},
+        }),
+        "run": _master_lookup,
+    },
+    {
+        "name": "optimization_status",
+        "menus": ("AI_OPTIMIZATION",),
+        "label": "가공최적화",
+        "description": "가공최적화 계획 목록(임시저장 · 계획확정 · 가공완료 · 취소, 원자재 · 수율 · 투입/로스 중량)과 계획을 기다리는 품목 줄 수.",
+        "parameters": _schema({
+            "status": {"type": "string", "enum": ["OPEN", "DRAFT", "CONFIRMED", "DONE", "ALL"],
+                       "description": "OPEN = 취소 제외 전부(기본), DRAFT 임시저장, CONFIRMED 계획확정, DONE 가공완료, ALL 취소 포함"},
+        }),
+        "run": _optimization_status,
+    },
+    {
+        "name": "notice_list",
+        "menus": ("CUSTOMER_SUPPORT", "NOTICE"),
+        "label": "공지사항",
+        "description": "운영사 공지사항 목록(상단 고정 먼저, 최근 15건) 또는 공지 한 건의 내용(post_id).",
+        "parameters": _schema({
+            "keyword": _nullable("string", "제목 · 내용 일부"),
+            "post_id": {"type": ["integer", "null"], "description": "내용을 볼 공지 번호(id)"},
+        }),
+        "run": _notice_list,
+    },
 ]
 TOOLS_BY_NAME = {tool["name"]: tool for tool in TOOLS}
 
@@ -1049,6 +1472,47 @@ def allowed(user: dict, menus: tuple[str, ...]) -> bool:
 
 def tools_for(user: dict) -> list[dict]:
     return [tool for tool in TOOLS if allowed(user, tool["menus"])]
+
+
+# ── 메뉴별 답할 수 있는 범위 (현재 메뉴 목록 menucatalog01t 기준 · 12/09) ─────────────────────
+# 화면은 있지만 AI 가 자료를 일부러 조회하지 않는 메뉴: 다른 사람의 급여 · 휴가 · 인사 · 계정 / 다른 회사(고객사) 자료
+OTHER_PEOPLE_MENUS = frozenset({"PAYROLL", "PAYROLL_LEDGER", "PAYROLL_ITEMS", "USER_MANAGEMENT", "EAPPROVAL_LEAVE_LEDGER",
+                                "EAPPROVAL_LEAVE_SETTING", "COMPANY_USER_MANAGEMENT", "USER_MENU_PERMISSION"})
+OTHER_COMPANY_MENUS = frozenset({"COMPANY_REGISTRATION", "LICENSE_REVENUE", "AI_COST", "SHARED_STOCK", "TAX_INVOICE_USAGE",
+                                 "PREPAID_BALANCE"})
+DATA_MENUS = frozenset(m for tool in TOOLS if tool["name"] != "menu_guide" for m in tool["menus"])
+_MENU_CACHE: dict[str, Any] = {"until": 0.0, "names": {}}
+
+
+def menu_names() -> dict[str, str]:
+    """사용 중인 메뉴 {menuid: 메뉴 이름} (화면 순서 · 60초 기억)."""
+    from time import monotonic
+
+    if _MENU_CACHE["until"] <= monotonic():
+        with _shared_db.connect() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT menuid, menuname FROM menucatalog01t WHERE useyn = 'Y' ORDER BY sort_order, menuid")
+            _MENU_CACHE["names"] = {m: n for m, n in cursor.fetchall()}
+        _MENU_CACHE["until"] = monotonic() + 60
+    return _MENU_CACHE["names"]
+
+
+def menu_coverage(user: dict) -> dict[str, list[str]]:
+    """사용자 메뉴를 AI 가 답하는 방식으로 나눈다 → 안내문에 넣어 '권한 없음'과 'AI 가 조회하지 않음'을 구분해 답하게 한다."""
+    out: dict[str, list[str]] = {"data": [], "guide_only": [], "other_people": [], "other_company": [], "no_permission": []}
+    for menuid, name in menu_names().items():
+        if menuid == "AI_ASSISTANT":
+            continue
+        if not security_module.has_menu(user, menuid):
+            out["no_permission"].append(name)
+        elif menuid in OTHER_PEOPLE_MENUS:
+            out["other_people"].append(name)
+        elif menuid in OTHER_COMPANY_MENUS:
+            out["other_company"].append(name)
+        elif menuid in DATA_MENUS:
+            out["data"].append(name)
+        else:
+            out["guide_only"].append(name)
+    return out
 
 
 def openai_tools(tools: list[dict], user: dict) -> list[dict]:
@@ -1066,7 +1530,7 @@ def run_tool(user: dict, name: str, args: dict) -> dict:
         return {"error": f"{tool['label']} 메뉴 권한이 없어 조회할 수 없습니다."}
     try:
         return to_jsonable(tool["run"](user, args if isinstance(args, dict) else {}))
-    except ToolError as error:
+    except (ToolError, PermissionError, LookupError, ValueError) as error:   # 화면 함수의 안내 문구 (권한 · 없음 · 입력 오류)
         return {"error": str(error)}
 
 

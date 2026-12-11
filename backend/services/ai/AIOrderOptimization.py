@@ -1108,7 +1108,7 @@ def _sheet_from_coil(result, chosen, r, lines, side):
     if r["keep_m"] > 0.05:
         segments.append({"kind": "keep", "label": "보관 코일", "m": _round(r["keep_m"], 1)})
     short_text = ", ".join(f"{SE.fmt_num(p['width'])} × {SE.fmt_num(p['length'])} {p['short_qty']}매" for p in pieces if p.get("short_qty"))
-    # kg 정수 (재고가공등록과 같은 sheet_alloc.int_split): 투입 = 가공중량(소수 셋째 자리), 남는 코일이 1kg 이하면 코일 전량
+    # kg 배부 (재고가공등록과 같은 sheet_alloc.int_split): 투입 = 가공중량(소수 셋째 자리), 남는 코일이 1kg 이하면 코일 전량
     coil_kg = Decimal(str(chosen["weight"] or 0))
     int_input = Decimal(str(_round(r["input_kg"], 3)))   # 계획에 저장되는 가공중량과 같은 값 (소수 셋째 자리 · 재고 원장 자릿수)
     if coil_kg - int_input <= 1:
@@ -1179,7 +1179,7 @@ def _analyze_sheet(stocks, lines, settings):
     factor = Decimal(str(SE.env_of(1000, 1000, thick, "NORMAL", side, sp["allow"], sp["sg"], sp["coat"])["f"]))
 
     def int_kg(p, lots=None):
-        """시트 안 생산 kg 정수 (재고가공등록과 같은 sheet_alloc). 투입 = 원중량(현재고 로트 = 실제 재고 중량 · 신규 = 이론 투입, 소수 유지), 로스 = 투입 − 생산."""
+        """시트 안 생산 kg 배부 (재고가공등록과 같은 sheet_alloc). 투입 = 원중량(현재고 로트 = 실제 재고 중량 · 신규 = 이론 투입, 소수 유지), 로스 = 투입 − 생산."""
         items = [{"key": x["id"], "width": x["w"], "length": x["l"]} for x in p.get("scope", [])] + \
                 [{"key": e["id"], "width": e["w"], "length": e["l"]} for e in p.get("extra_list") or []]
         if lots:
@@ -1190,7 +1190,7 @@ def _analyze_sheet(stocks, lines, settings):
             except ValueError:
                 pass   # 재고보다 많이 필요 (부족) → 이론 투입 기준
         made = [x for x in items if p["produced"].get(x["key"], 0) > 0]
-        input_int = Decimal(str(p["input_kg"])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)   # 투입 = 원중량 (소수 유지) · 생산만 kg 정수
+        input_int = Decimal(str(p["input_kg"])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)   # 투입 = 원중량 (소수 유지) · 생산은 0.01kg
         prods, losses = SA.int_split(input_int, [Decimal(str(x["width"])) * Decimal(str(x["length"])) * factor / Decimal(1_000_000)
                                                  * p["produced"][x["key"]] for x in made])
         return {"input": input_int, "production": sum(prods, Decimal(0)), "loss": sum(losses, Decimal(0)),
@@ -1364,7 +1364,7 @@ def _analyze_sheet(stocks, lines, settings):
             except ValueError:
                 alloc = None   # 재고보다 많이 필요 (부족) → 아래 이론 투입 기준 정수
         if not alloc:
-            alloc = int_kg(p)   # 신규 원판 · 부족: 이론 투입을 kg 반올림 → 생산 kg 정수 · 로스 = 투입 − 생산
+            alloc = int_kg(p)   # 신규 원판 · 부족: 이론 투입(0.01kg) → 생산 0.01kg · 로스 = 투입 − 생산
         if alloc:
             for x in pieces:
                 got = alloc["by_item"].get(x["key"])

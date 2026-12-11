@@ -77,7 +77,7 @@ function sheetSections(plan) {
     { title: '생산', value: `${n(plan.production_weight)}kg`, rows: [
       ...made.map((piece) => [`${n(piece.width)} × ${n(piece.length)}`, `${n(piece.produced_qty, 0)}매 × ${n(unit(piece), 3)}kg${piece.over_qty > 0 ? ` (초과 ${n(piece.over_qty, 0)}매 포함)` : ''}`, `${n(piece.produced_qty * unit(piece))}kg`]),
       ['생산', '제품 이론중량 합계 (초과 생산도 생산에 포함)', `${n(plan.production_weight)}kg`],
-      ...(plan.int_production != null && Math.abs(plan.int_production - plan.production_weight) > 0.005 ? [['품목별 배부', <>품목별 이론중량 (투입이 정수면 kg, 소수면 0.01kg 단위)<br /><span className={classes.calcExprSub}>재고가공등록과 같은 값</span></>, `${n(plan.int_production)}kg`]] : [])] },
+      ...(plan.int_production != null && Math.abs(plan.int_production - plan.production_weight) > 0.005 ? [['품목별 배부', <>품목별 이론중량 (0.01kg 단위)<br /><span className={classes.calcExprSub}>재고가공등록과 같은 값</span></>, `${n(plan.int_production)}kg`]] : [])] },
     { title: '로스', value: `${n(plan.loss_weight)}kg`, rows: [
       ['로스', `투입 ${n(plan.input_weight)} − 생산 ${n(plan.production_weight)}`, `${n(plan.loss_weight)}kg`],
       ...(plan.int_production != null ? [['로스 (실제 투입 기준)', `실제 투입 ${n(plan.int_input)} − 생산 ${n(plan.int_production)} (실제 로트 재고 중량 기준)`, `${n(plan.int_loss)}kg`]] : []),

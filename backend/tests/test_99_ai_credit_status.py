@@ -6,7 +6,7 @@
   - 업무 안내: 승인 통제 · 매출 · 수금 · 반품 안내에 여신 공식이 붙고, 반품 통제가 들어 있다
 T03: 결재선 = 승인자 1명. 매출 등록 통제를 끄고(여신만) 끝나면 되돌린다 (test_99_credit_vat 와 같은 방식).
 """
-from helpers import D, T03_APPROVER, T03_USER, create_inbound, execute, inbound_line, ok, outbound_line, outbound_payload
+from helpers import D, T03_APPROVER, T03_USER, create_inbound, execute, inbound_line, ok, outbound_line, outbound_payload, rows
 from test_99_credit_vat import C, CTRL, OUT, _credit, _credit_on, _limit, _policy_outbound_create
 
 from services.ai import AIChatTools as tools
@@ -59,7 +59,11 @@ def test_credit_status_matches_real_credit_check(api):
         # 매출 담당자: 거래처 잔액은 안 보이고 내가 올린 요청만
         mine = _ask(seller, "매출처A")
         assert "receivable_balance" not in mine and "credit_limit" not in mine and "no_permission" in mine, mine
-        assert [r["requestno"] for r in mine["recent_requests"]] == [requestno]
+        # 맨 앞이 방금 요청, 나머지도 모두 내가 올린 것 (앞선 테스트가 같은 사람 · 거래처로 남긴 요청이 있을 수 있다 — 전체 실행 순서와 무관하게)
+        mine_nos = [r["requestno"] for r in mine["recent_requests"]]
+        assert mine_nos[0] == requestno, mine_nos
+        owners = {r["created_by"] for r in rows("SELECT created_by FROM approval_request01t WHERE companyid = 'T03' AND requestno = ANY(%s)", (mine_nos,))}
+        assert owners == {T03_USER}, owners
         other = _ask(_user(T03_APPROVER, {"OUTBOUND_REGISTER"}))   # 남이 올린 요청은 안 보인다
         assert requestno not in [r["requestno"] for r in other["recent_requests"]]
 

@@ -1,14 +1,17 @@
-"""승인 대기 중인 요청에 가공품이 들어 있으면 그 가공전표는 수정 · 삭제할 수 없다 (T04, 12/09).
+"""저장된 가공전표는 수정하지 않고, 승인 대기 중인 요청에 가공품이 들어 있으면 삭제도 막는다 (T04, 12/09).
 
-가공전표를 고쳐 저장하면 가공품 순번이 다시 매겨진다. 매출 요청은 '가공전표 + 순번'으로 재고를 가리키므로
-막지 않으면 승인 때 요청한 것과 다른 제품이 매출된다 (재현: 폭 500 요청 → 줄 끼워 넣기 → 폭 700 매출).
+매출 요청은 '가공전표 + 순번'으로 재고를 가리킨다. 예전엔 서버가 가공전표 수정을 받아 줘서 순번이 다시 매겨지면
+승인 때 요청과 다른 제품이 매출됐다 (재현: 폭 500 요청 → 줄 끼워 넣기 수정 → 폭 700 매출).
 """
-from helpers import inbound_line, inbound_payload, lots_of, ok, one, outbound_line, outbound_payload, rows
+import threading
+
+from helpers import inbound_line, inbound_payload, lots_of, ok, one, outbound_line, outbound_payload, rows, snapshot
 from integrity import assert_consistent
 from test_71_control_full import ADMIN, APPROVER, C, REQ, cancel, pending, reject, req_row, settings, t04  # noqa: F401
 from test_72_control_scenarios import OFF, only
 
 PR = "/api/item-process-register"
+EDIT_REFUSED = "저장된 가공전표는 수정할 수 없습니다."
 
 
 def coil(api, weight="5000"):
@@ -17,7 +20,7 @@ def coil(api, weight="5000"):
     return lots_of(C, body["receiptno"])[0]
 
 
-def doc(src, products, processno=None, expected=None, qty="1"):
+def doc(src, products, processno=None, qty="1"):
     """products = [(폭, 중량)] — 모두 원소재 바로 아래 최종 가공품."""
     body = {"processdate": "2026-11-21", "customcode": "V001", "customname": "매입처A", "warehousecode": "W1",
             "warehousecodename": "본사창고", "manager": "", "description": "",
@@ -28,7 +31,7 @@ def doc(src, products, processno=None, expected=None, qty="1"):
                                        "qty": "1", "qtyunit": "1", "weight": str(w), "lossweight": "0", "unit": "KG",
                                        "unitprice": "10", "description": ""} for i, (width, w) in enumerate(products)]}]}
     if processno:
-        body.update(processno=processno, expected_updated_at=expected)
+        body["processno"] = processno
     return body
 
 
@@ -44,15 +47,22 @@ def make_process(api, products=((600, 2000), (500, 3000))):
     return src, processno
 
 
+def product_key(processno, line):
+    return (one("SELECT sourcetype FROM currentstock01t WHERE companyid = %s AND sourceno = %s AND sourceline = %s",
+                (C, processno, line))["sourcetype"], processno, line)
+
+
 def sale_request(api, processno, line, weight):
-    key = (one("SELECT sourcetype FROM currentstock01t WHERE companyid = %s AND sourceno = %s AND sourceline = %s",
-               (C, processno, line))["sourcetype"], processno, line)
-    return pending(ok(api.post("/api/outbound-register/receipts", REQ,
-                               json=outbound_payload("2026-11-22", [outbound_line(key, 1, weight)]))))
+    return pending(ok(api.post("/api/outbound-register/receipts", REQ, json=outbound_payload(
+        "2026-11-22", [outbound_line(product_key(processno, line), 1, weight)]))))
 
 
 def header(api, processno):
     return ok(api.get(f"{PR}/documents/{processno}", ADMIN))["header"]
+
+
+def delete(api, processno):
+    return api.post(f"{PR}/documents/delete", ADMIN, json={"processnos": [processno]})
 
 
 def cleanup(api):
@@ -62,146 +72,145 @@ def cleanup(api):
     for r in rows("SELECT receiptno FROM outbound01t WHERE companyid = %s ORDER BY receiptno DESC", (C,)):
         ok(api.delete(f"/api/outbound-register/receipts/{r['receiptno']}", APPROVER))
     for r in rows("SELECT processno FROM process01t WHERE companyid = %s ORDER BY processno DESC", (C,)):
-        ok(api.post(f"{PR}/documents/delete", ADMIN, json={"processnos": [r["processno"]]}))
+        ok(delete(api, r["processno"]))
     for r in rows("SELECT receiptno FROM inbound01t WHERE companyid = %s ORDER BY receiptno DESC", (C,)):
         ok(api.delete(f"/api/inbound-register/receipts/{r['receiptno']}", APPROVER))
     assert_consistent(C, "cleanup")
 
 
-def test_pending_sale_blocks_edit_and_delete(api, t04):
+def test_saved_document_edit_refused_even_with_pending_sale(api, t04):
     src, pno = make_process(api)
-    assert header(api, pno)["can_edit"] is True and not header(api, pno)["delete_lock"]
     settings(api, policies=only(OUTBOUND={"on_create": True}))
     rq = sale_request(api, pno, 3, 3000)          # 폭 500 · 3000kg
-    before = outputs(pno)
-
-    h = header(api, pno)
-    assert h["can_edit"] is False
-    assert h["delete_lock_label"] == "승인 대기 · 삭제 불가"
-    assert h["delete_lock"] == "가공품이 승인 대기 중인 요청에 들어 있어 가공전표를 삭제할 수 없습니다. 요청이 승인 · 반려 · 취소된 뒤 다시 시도해 주세요."
-    assert h["delete_lock_docs"] == [{"kind": "승인요청", "nos": [rq], "count": 1}]
-
-    # 줄을 앞에 끼워 넣는 수정 (예전엔 통과 → 승인 때 폭 700 매출)
-    edit = api.post(f"{PR}/documents", ADMIN, json=doc(src, [(600, 1000), (700, 3000), (500, 1000)], pno, h.get("updated_at")))
-    assert edit.status_code == 400
-    assert edit.json()["detail"] == (f"{pno} 가공품이 승인 대기 중인 요청({rq})에 들어 있어 가공전표를 수정할 수 없습니다. "
-                                     "요청이 승인 · 반려 · 취소된 뒤 다시 시도해 주세요.")
-    # 양이 그대로인 수정(가공처 · 비고만)도 막는다
-    same = api.post(f"{PR}/documents", ADMIN, json={**doc(src, [(600, 2000), (500, 3000)], pno, h.get("updated_at")), "description": "비고만"})
-    assert same.status_code == 400 and "수정할 수 없습니다" in same.text
-    deleted = api.post(f"{PR}/documents/delete", ADMIN, json={"processnos": [pno]})
-    assert deleted.status_code == 400
-    assert deleted.json()["detail"] == (f"{pno} 가공품이 승인 대기 중인 요청({rq})에 들어 있어 가공전표를 삭제할 수 없습니다. "
-                                        "요청이 승인 · 반려 · 취소된 뒤 다시 시도해 주세요.")
-    assert outputs(pno) == before
-
-    # 승인하면 요청한 그 제품(폭 500)이 팔린다 → 이후엔 '매출 사용'으로 막힘
+    before = snapshot(C)
+    # 줄 끼워 넣기 · 같은 내용 · 비고만 — 모두 거절, 자료 그대로
+    for body in (doc(src, [(600, 1000), (700, 3000), (500, 1000)], pno), doc(src, [(600, 2000), (500, 3000)], pno),
+                 {**doc(src, [(600, 2000), (500, 3000)], pno), "description": "비고만"}):
+        response = api.post(f"{PR}/documents", ADMIN, json=body)
+        assert response.status_code == 400 and response.json()["detail"] == EDIT_REFUSED, response.text
+    assert snapshot(C) == before and outputs(pno) == [(2, 600, 2000), (3, 500, 3000)]
+    # 승인하면 요청한 그 제품(폭 500)이 팔린다
     ok(api.post(f"/api/control/requests/{rq}/approve", APPROVER))
-    sold = one("SELECT d.stocksourceline, d.width, d.weight FROM outbound02t d WHERE d.companyid = %s", (C,))
+    sold = one("SELECT stocksourceline, width, weight FROM outbound02t WHERE companyid = %s", (C,))
     assert (sold["stocksourceline"], int(sold["width"]), int(sold["weight"])) == (3, 500, 3000)
-    h = header(api, pno)
-    assert h["can_edit"] is False and h["delete_lock_label"] == "매출 사용 · 삭제 불가"
+    assert header(api, pno)["delete_lock_label"] == "매출 사용 · 삭제 불가"
     assert_consistent(C, "approved")
     cleanup(api)
 
 
-def test_reject_or_cancel_unlocks(api, t04):
+def test_pending_sale_blocks_delete(api, t04):
+    src, pno = make_process(api)
+    h = header(api, pno)
+    assert not h["delete_lock"] and "can_edit" not in h
+    settings(api, policies=only(OUTBOUND={"on_create": True}))
+    rq = sale_request(api, pno, 3, 3000)
+    h = header(api, pno)
+    assert h["delete_lock_label"] == "승인 대기 · 삭제 불가"
+    assert h["delete_lock"] == "승인 대기 중인 요청이 있어 가공전표를 삭제할 수 없습니다."
+    assert h["delete_lock_docs"] == [{"kind": "승인요청", "nos": [rq], "count": 1}]
+    before = snapshot(C)
+    response = delete(api, pno)
+    assert response.status_code == 400
+    assert response.json()["detail"] == f"{pno}은 승인 대기 중인 요청({rq})이 있어 삭제할 수 없습니다."
+    assert snapshot(C) == before
+    # 여러 건 한 번에 삭제: 하나라도 막히면 아무것도 지우지 않는다
+    _, free = make_process(api, products=((400, 5000),))
+    before = snapshot(C)
+    both = api.post(f"{PR}/documents/delete", ADMIN, json={"processnos": [free, pno]})
+    assert both.status_code == 400 and pno in both.text and snapshot(C) == before
+    ok(delete(api, free))
+    cleanup(api)
+
+
+def test_reject_or_cancel_unlocks_delete(api, t04):
     src, pno = make_process(api)
     settings(api, policies=only(OUTBOUND={"on_create": True}))
     rq = sale_request(api, pno, 2, 2000)
-    assert header(api, pno)["can_edit"] is False
+    assert header(api, pno)["delete_lock_label"] == "승인 대기 · 삭제 불가"
     reject(api, rq)
-    h = header(api, pno)
-    assert h["can_edit"] is True and not h["delete_lock"]
+    assert not header(api, pno)["delete_lock"]
     rq2 = sale_request(api, pno, 3, 3000)
     assert header(api, pno)["delete_lock_docs"][0]["nos"] == [rq2]
     cancel(api, rq2)
-    h = header(api, pno)
-    assert h["can_edit"] is True
-    ok(api.post(f"{PR}/documents", ADMIN, json=doc(src, [(600, 1000), (700, 3000), (500, 1000)], pno, h.get("updated_at"))))
-    assert outputs(pno) == [(2, 600, 1000), (3, 700, 3000), (4, 500, 1000)]
-    assert_consistent(C, "unlocked edit")
+    assert not header(api, pno)["delete_lock"]
+    # 지우고 다시 등록 (= 예전 '수정')
+    ok(delete(api, pno))
+    raw = one("SELECT qty, weight FROM currentstock01t WHERE companyid = %s AND sourcetype = %s AND sourceno = %s AND sourceline = %s",
+              (C, *src))
+    assert (int(raw["qty"]), int(raw["weight"])) == (1, 5000)
+    again = ok(api.post(f"{PR}/documents", ADMIN, json=doc(src, [(600, 1000), (700, 3000), (500, 1000)])))["processno"]
+    assert outputs(again) == [(2, 600, 1000), (3, 700, 3000), (4, 500, 1000)]
+    assert_consistent(C, "re-registered")
     cleanup(api)
 
 
-def test_two_requests_listed_and_other_document_free(api, t04):
+def test_two_requests_listed(api, t04):
     src, pno = make_process(api)
-    src2, other = make_process(api, products=((400, 5000),))
     settings(api, policies=only(OUTBOUND={"on_create": True}))
     r1 = sale_request(api, pno, 2, 2000)
     r2 = sale_request(api, pno, 3, 3000)
-    h = header(api, pno)
-    assert h["delete_lock_docs"] == [{"kind": "승인요청", "nos": sorted([r1, r2]), "count": 2}]
-    edit = api.post(f"{PR}/documents", ADMIN, json=doc(src, [(600, 2000), (500, 3000)], pno, h.get("updated_at")))
-    assert edit.status_code == 400 and f"요청({', '.join(sorted([r1, r2]))})" in edit.text
-    # 요청이 없는 다른 가공전표는 그대로 수정 · 삭제 가능
-    h2 = header(api, other)
-    assert h2["can_edit"] is True and not h2["delete_lock"]
-    ok(api.post(f"{PR}/documents", ADMIN, json=doc(src2, [(300, 2500), (300, 2500)], other, h2.get("updated_at"))))
-    ok(api.post(f"{PR}/documents/delete", ADMIN, json={"processnos": [other]}))
+    assert header(api, pno)["delete_lock_docs"] == [{"kind": "승인요청", "nos": sorted([r1, r2]), "count": 2}]
+    response = delete(api, pno)
+    assert response.status_code == 400 and f"요청({', '.join(sorted([r1, r2]))})" in response.text
     cleanup(api)
 
 
-def test_reserved_raw_material_does_not_lock_document(api, t04):
-    """원소재(코일) 쪽 예약은 순번이 바뀌지 않으므로 전표 수정을 막지 않는다 — 양을 줄이는 수정만 DB 검사로 막힌다."""
+def test_reserved_raw_material_does_not_lock_delete(api, t04):
+    """원소재(코일) 쪽 예약은 가공전표 삭제를 막지 않는다 — 삭제는 코일을 되돌려 늘리기만 한다."""
     src = coil(api, weight="6000")
     pno = ok(api.post(f"{PR}/documents", ADMIN, json=doc(src, [(600, 2000), (500, 2000)], qty="0")))["processno"]   # 2000kg 남음
     settings(api, policies=only(OUTBOUND={"on_create": True}))
     rq = pending(ok(api.post("/api/outbound-register/receipts", REQ,
                              json=outbound_payload("2026-11-22", [outbound_line(src, 1, 2000)]))))
-    h = header(api, pno)
-    assert h["can_edit"] is True and not h["delete_lock"]
-    ok(api.post(f"{PR}/documents", ADMIN, json=doc(src, [(600, 2500), (500, 1500)], pno, h.get("updated_at"), qty="0")))
-    more = api.post(f"{PR}/documents", ADMIN, json=doc(src, [(600, 3000), (500, 2000)], pno, header(api, pno).get("updated_at"), qty="0"))
-    assert more.status_code == 400 and rq in more.text, more.text
+    assert not header(api, pno)["delete_lock"]
+    ok(delete(api, pno))
     assert req_row(rq)["status"] == "PENDING"
+    # 코일이 6000kg 으로 돌아와 '남은 코일 전부(1개 · 2000kg)' 요청은 승인 때 매출 규칙에 걸린다 → 저장 없이 대기로 남고 사유를 보여 준다
+    before = snapshot(C)
+    refused = api.post(f"/api/control/requests/{rq}/approve", APPROVER)
+    assert refused.status_code == 400 and "중량 4,000.000이 남아" in refused.text, refused.text
+    assert req_row(rq)["status"] == "PENDING" and snapshot(C) == before
+    reject(api, rq)
     assert_consistent(C, "raw reserved")
     cleanup(api)
 
 
-def test_edit_and_request_at_the_same_time(api, t04):
-    """수정 저장과 매출 요청이 동시에 와도, 남은 요청은 늘 요청한 그 제품(폭 500)을 가리킨다."""
-    import threading
-
+def test_delete_and_request_at_the_same_time(api, t04):
+    """가공 삭제와 그 가공품 매출 요청이 동시에 와도 한쪽만 된다 (요청이 남으면 전표도 남고, 전표가 지워지면 요청은 거절)."""
     outcomes = []
-    for round_no in range(6):
+    for round_no in range(8):
         src, pno = make_process(api)
         settings(api, policies=only(OUTBOUND={"on_create": True}))
-        key = (one("SELECT sourcetype FROM currentstock01t WHERE companyid = %s AND sourceno = %s AND sourceline = 3",
-                   (C, pno))["sourcetype"], pno, 3)
-        h = header(api, pno)
+        key = product_key(pno, 3)
         barrier = threading.Barrier(2)
         out = {}
 
-        def do_edit():
+        def do_delete():
             barrier.wait()
-            out["edit"] = api.post(f"{PR}/documents", ADMIN, json=doc(src, [(600, 1000), (700, 3000), (500, 1000)], pno, h.get("updated_at")))
+            out["delete"] = delete(api, pno)
 
         def do_request():
             barrier.wait()
             out["req"] = api.post("/api/outbound-register/receipts", REQ,
                                   json=outbound_payload("2026-11-22", [outbound_line(key, 1, 3000)]))
 
-        threads = [threading.Thread(target=do_edit), threading.Thread(target=do_request)]
+        threads = [threading.Thread(target=do_delete), threading.Thread(target=do_request)]
         [t.start() for t in threads]
         [t.join(60) for t in threads]
-        edit, req = out["edit"], out["req"]
+        deleted, req = out["delete"], out["req"]
         requested = req.status_code == 200 and req.json().get("pending_approval")
-        if edit.status_code == 400:
-            # 요청이 먼저 → 수정은 막히고 요청은 폭 500 그대로
-            assert "승인 대기 중인 요청" in edit.text and requested, (edit.text, req.text)
-            assert outputs(pno)[1] == (3, 500, 3000)
+        if deleted.status_code == 200:
+            assert not requested and req.status_code == 400, (round_no, req.text)
+            assert not outputs(pno)
         else:
-            # 수정이 먼저 → 요청은 (수정 뒤 재고를 보고) 거절되거나, 수정 뒤의 3번 줄을 보고 만들어진다
-            assert edit.status_code == 200, edit.text
-            assert req.status_code in (200, 400), req.text
-            assert outputs(pno) == [(2, 600, 1000), (3, 700, 3000), (4, 500, 1000)]
-        for r in rows("SELECT requestno, reservations FROM approval_request01t WHERE companyid = %s AND status = 'PENDING'", (C,)):
-            for res in r["reservations"]:
-                line = one("SELECT width, weight FROM currentstock01t WHERE companyid = %s AND sourceno = %s AND sourceline = %s",
-                           (C, res["sourceno"], res["sourceline"]))
-                assert line and line["weight"] >= float(res["weight"]), (round_no, r["requestno"], res, outputs(pno))
-        outcomes.append((edit.status_code, req.status_code))
+            assert deleted.status_code == 400 and "승인 대기 중인 요청(" in deleted.text and requested, (deleted.text, req.text)
+            assert outputs(pno) == [(2, 600, 2000), (3, 500, 3000)]
+        assert not rows("""SELECT 1 FROM approval_request01t q CROSS JOIN LATERAL jsonb_to_recordset(q.reservations)
+                               AS r(sourcetype varchar, sourceno varchar, sourceline integer)
+                           WHERE q.companyid = %s AND q.status = 'PENDING' AND NOT EXISTS (
+                               SELECT 1 FROM currentstock01t s WHERE s.companyid = q.companyid AND s.sourcetype = r.sourcetype
+                                 AND s.sourceno = r.sourceno AND s.sourceline = r.sourceline)""", (C,)), "요청이 없는 재고를 가리킴"
+        outcomes.append((deleted.status_code, req.status_code))
         assert_consistent(C, f"race {round_no}")
         cleanup(api)
-    print("동시 처리 결과 (수정, 요청):", outcomes)
+    print("동시 처리 결과 (삭제, 요청):", outcomes)

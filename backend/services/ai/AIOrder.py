@@ -342,7 +342,7 @@ def _reserve_request(
 
                 # 고객사관리의 AI 월 호출 한도: 이번 달 성공한 분석 + 지금 대기 · 분석 중인 요청 (실패는 비용 0이라 빼고 센다)
                 # [새 주문으로 저장] 복사본(error_type 'reorder_copy')은 AI 를 다시 부르지 않아 비용 0 → 횟수에서 뺀다
-                # 충전식 고객사는 월 기본 제공 + 충전 횟수로 본다 (한도 0 = AI 사용 중지만 그대로 적용)
+                # 충전식 고객사는 충전금 잔액으로 본다 (한도 0 = AI 사용 중지만 그대로 적용)
                 prepaid = Prepaid.rates(cursor, companyid)["prepaid"]
                 shortage = Prepaid.ai_check(cursor, companyid, "ORDER")
                 if shortage:
@@ -410,7 +410,7 @@ def month_quota(companyid: str) -> dict[str, Any]:
         with db, db.cursor() as cursor:
             limit = _company_monthly_limit(cursor, companyid)
             rate = Prepaid.rates(cursor, companyid)
-            prepaid = {**Prepaid.ai_state(cursor, companyid, rate), "order_cost": rate["ai_order_cost"]} if rate["prepaid"] and limit != 0 else None
+            prepaid = {"balance": Prepaid.balance_of(cursor, companyid)} if rate["prepaid"] and limit != 0 else None   # 충전식: 충전금 잔액(원)
             cursor.execute(
                 """SELECT (SELECT COUNT(*) FROM aiorderanalysis01t WHERE companyid = %s AND created_at >= %s AND status = 'succeeded'
                                   AND COALESCE(error_type, '') <> 'reorder_copy'),
@@ -898,9 +898,10 @@ def _update_analysis_audit(
                     )
                 if cursor.rowcount != 1:
                     raise RuntimeError("AI order audit request row is missing")
-                if status_value == "succeeded":   # 성공한 분석만 AI 횟수에서 뺀다 (충전식 고객사)
-                    cursor.execute("SELECT useremail FROM aiorderanalysis01t WHERE companyid = %s AND request_id = %s", (companyid, request_id))
-                    Prepaid.ai_use(cursor, companyid, "ORDER", request_id, cursor.fetchone()[0])
+                if status_value == "succeeded":   # 성공한 분석만 충전금에서 뺀다 (충전식 고객사)
+                    cursor.execute("SELECT useremail, estimated_cost_usd FROM aiorderanalysis01t WHERE companyid = %s AND request_id = %s",
+                                   (companyid, request_id))
+                    Prepaid.ai_use(cursor, companyid, "ORDER", request_id, *cursor.fetchone())   # 원가 × 배수를 충전금에서
     finally:
         connection.close()
 

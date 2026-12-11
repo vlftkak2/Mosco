@@ -1,16 +1,17 @@
-"""시트(원판) 계획의 로트 배정 · kg 정수 배부 (가공최적화 ④ 결과와 재고가공등록 초안이 같은 함수를 쓴다 → 숫자가 항상 같음).
+"""시트(원판) 계획의 로트 배정 · kg 배부 (가공최적화 ④ 결과와 재고가공등록 초안이 같은 함수를 쓴다 → 숫자가 항상 같음).
 
 로트 배정: 같은 창고 · 같은 규격 로트를 입고 순(오래된 것 먼저)으로 쓰고, 원판 패턴을 차례대로 로트에 나눠 담는다.
   → 로트마다 '쓰는 매수'와 '그 매수에서 나오는 품목별 매수'가 정해진다.
 kg 배부 (로트마다):
   투입 = 그 로트를 다 쓰면 재고 중량 그대로, 일부면 재고 중량 × 쓰는 매수 ÷ 재고 매수 (소수 둘째 자리)
-  생산 = 품목별 이론중량(폭 × 길이 × (두께 × 비중 + 도금상수) ÷ 1,000,000 × 매수) — 투입이 kg 정수면 kg 정수, 소수면 소수 둘째 자리
-  로스 = 투입 − 생산 → 품목 생산 비율로 같은 단위로 배부
+  생산 = 품목별 이론중량(폭 × 길이 × (두께 × 비중 + 도금상수) ÷ 1,000,000 × 매수)을 소수 둘째 자리로
+        (반올림한 합계가 투입을 넘으면 넘친 0.01kg 씩을 많이 올림된 품목부터 뺀다 → 로스가 마이너스가 되지 않음)
+  로스 = 투입 − 생산 → 품목 생산 비율로 0.01kg 단위 배부 (투입의 소수 셋째 자리 끝수는 첫 줄)
   이론중량 합계가 실제 투입보다 무거우면 투입을 이론 비율로 나누고 로스 0.
 """
 from __future__ import annotations
 
-from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
 
 ONE = Decimal("1")
 MILLI = Decimal("0.001")
@@ -74,26 +75,32 @@ def split_lots(sheet_patterns: list[dict], lots: list[dict]) -> list[dict]:
     return [{"lot": q["lot"], "use": q["use"], "counts": q["counts"]} for q in queue if q["use"] > 0]
 
 
-# 시트 · 판재 생산 kg 정수 처리 (False = 이론중량 그대로 · 소수 셋째 자리). 켜면 ④ 결과 · 재고가공등록이 함께 정수로 바뀐다
+# 시트 · 판재 생산 kg 정수 처리 (False = 이론중량을 소수 둘째 자리로 · 기본). 켜면 ④ 결과 · 재고가공등록이 함께 정수로 바뀐다
 ROUND_PRODUCTION = False
 
 
 def int_split(input_kg, theory) -> tuple[list[Decimal], list[Decimal]]:
-    """투입 kg 와 품목별 이론중량 → (품목별 생산 kg 정수, 품목별 로스). 생산 + 로스 = 투입 정확히.
+    """투입 kg 와 품목별 이론중량 → (품목별 생산 kg (0.01), 품목별 로스 (0 이상)). 생산 + 로스 = 투입 정확히.
     이론 합계가 투입보다 무거우면 투입을 이론 비율로 나누고 로스 0."""
     input_kg = _d(input_kg)
     theory = [_d(x) for x in theory]
     if not theory:
         return [], []
     if sum(theory) > input_kg:
-        step = ONE if input_kg == input_kg.to_integral_value() else CENTI
-        return allocate(input_kg, theory, step), [Decimal(0)] * len(theory)
+        return allocate(input_kg, theory, CENTI), [Decimal(0)] * len(theory)
     if not ROUND_PRODUCTION:
-        # 생산 = 품목별 이론중량을 단위(정수 투입 1kg / 소수 투입 0.01kg)로 반올림, 로스 = 투입 − 생산 → 생산 비율로 같은 단위 배부
+        # 생산 = 품목별 이론중량을 0.01kg 로 반올림, 로스 = 투입 − 생산 → 생산 비율로 0.01kg 배부
         # (투입에 소수 셋째 자리가 있으면 그 끝수는 로스 첫 줄이 갖는다 → 합계 = 투입 정확히)
-        step = CENTI if input_kg != input_kg.to_integral_value() else ONE
-        prods = [x.quantize(step, rounding=ROUND_HALF_UP) for x in theory]
-        return prods, allocate(input_kg - sum(prods), prods, step)
+        prods = [x.quantize(CENTI, rounding=ROUND_HALF_UP) for x in theory]
+        # 품목마다 올림이 겹치면 생산 합계가 투입을 넘을 수 있다 (예: 투입 100.01 · 이론 33.335 × 3 → 33.34 × 3 = 100.02)
+        # → 넘친 만큼 0.01kg 씩, 많이 올림된 품목부터 뺀다 (이론 합계 ≤ 투입이므로 품목마다 한 번이면 충분)
+        over = sum(prods) - input_kg
+        if over > 0:
+            units = int((over / CENTI).to_integral_value(rounding=ROUND_CEILING))
+            order = sorted((i for i in range(len(prods)) if prods[i] >= CENTI), key=lambda i: (-(prods[i] - theory[i]), i))
+            for i in order[:units]:
+                prods[i] -= CENTI
+        return prods, allocate(input_kg - sum(prods), prods, CENTI)
     prod_total = sum(theory).to_integral_value(rounding=ROUND_HALF_UP)
     if prod_total > input_kg:
         prod_total = input_kg.to_integral_value(rounding=ROUND_FLOOR)
@@ -120,7 +127,7 @@ def lot_weights(lot: dict, use: int, pieces: list[dict], counts: dict, factor) -
 
 
 def plan_allocation(sheet_patterns: list[dict], pieces: list[dict], lots: list[dict], factor) -> dict:
-    """계획 전체: 로트별 배정 + kg 정수 배부 + 품목별 합계 (④ 표시 · 재고가공등록 초안 공통)."""
+    """계획 전체: 로트별 배정 + kg 배부 + 품목별 합계 (④ 표시 · 재고가공등록 초안 공통)."""
     parts = []
     for part in split_lots(sheet_patterns, lots):
         kg = lot_weights(part["lot"], part["use"], pieces, part["counts"], factor)

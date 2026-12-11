@@ -73,9 +73,7 @@ def _blocked_calls(d):
           "items": [{"stocksourcetype": lot_oct[0], "stocksourceno": lot_oct[1], "stocksourceline": lot_oct[2], "qty": "1"}]}),
         ("transfer delete", "DELETE", f"/api/inoutmove-register/documents/{d['mv_oct']}", None),
         ("process create in closed month", "POST", "/api/item-process-register/documents", process_payload(lot_oct, processdate="2026-10-26")),
-        ("process edit (closed doc)", "POST", "/api/item-process-register/documents", process_payload(lot_oct, processdate="2026-10-25", processno=d["pr_oct"])),
-        ("process date OUT of closed month", "POST", "/api/item-process-register/documents", process_payload(lot_oct, processdate=NOV2, processno=d["pr_oct"])),
-        ("process date INTO closed month", "POST", "/api/item-process-register/documents", process_payload(lot_nov, processdate="2026-11-03", processno=d["pr_nov"]) | {"processdate": "2026-10-30"}),
+        # 가공전표는 저장 후 수정이 없다 (test_80 test_saved_process_document_cannot_be_edited)
         ("process delete", "POST", "/api/item-process-register/documents/delete", {"processnos": [d["pr_oct"]]}),
         ("opening stock create", "POST", "/api/stock-stand/items", {"standdate": "2026-10-02", "items": [stand_item()]}),
         ("opening stock price edit", "PUT", "/api/stock-stand/items/prices", {"items": [{"lineno": d["st_oct"], "unit": "1", "unitprice": "1"}]}),

@@ -95,7 +95,7 @@ class SourceInput(BaseModel):
 
 
 class ProcessSaveRequest(BaseModel):
-    processno: str | None = Field(default=None, max_length=50)
+    processno: str | None = Field(default=None, max_length=50)   # 저장된 전표 수정은 받지 않는다 (값이 있으면 거절)
     processdate: date
     customcode: str = Field(min_length=1, max_length=100)
     customname: str = Field(min_length=1, max_length=150)
@@ -107,7 +107,6 @@ class ProcessSaveRequest(BaseModel):
     # 가공 최적화 확정 계획의 몇 차 가공인지 (계획 불러오기로 만든 전표)
     planno: str | None = Field(default=None, max_length=30)   # 계획 1개 = 가공전표 1장 (모든 차수를 한 전표에)
     request_key: str | None = Field(default=None, max_length=64)   # 중복 저장 방지 (화면이 새 전표마다 만드는 UUID)
-    expected_updated_at: str | None = Field(default=None, max_length=40)   # 동시 수정 감지 (전표를 열 때의 수정시각)
 
     @field_validator("processno", "customcode", "customname", "warehousecode", "warehousecodename", "manager", "description")
     @classmethod
@@ -469,28 +468,6 @@ def get_document(companyid: str, processno: str):
             (companyid, processno),
         )
         details = [_row_dict(cursor, detail) for detail in cursor.fetchall()]
-        cursor.execute(
-            """SELECT d.lineno
-               FROM Process02t d
-               WHERE d.companyid=%s AND d.processno=%s AND d.linetype='PRODUCT'
-                 AND NOT EXISTS (
-                     SELECT 1 FROM Process02t child
-                     WHERE child.companyid=d.companyid AND child.processno=d.processno
-                       AND child.parentlineno=d.lineno
-                 )
-                 AND NOT EXISTS (
-                     SELECT 1 FROM CurrentStock01t s
-                     WHERE s.companyid=d.companyid AND s.sourceno=d.processno
-                       AND s.sourceline=d.lineno AND s.sourcetype IN ('INBOUND','PROCESS')
-                       AND s.qty=s.originalqty AND s.weight=s.originalweight
-                 )""",
-            (companyid, processno),
-        )
-        blocked_outputs = cursor.fetchall()
-        output_lines = [d["lineno"] for d in details if d["linetype"] == "PRODUCT"
-                        and not any(c["parentlineno"] == d["lineno"] for c in details if c["linetype"] == "PRODUCT")]
-        header["can_edit"] = bool(output_lines and not blocked_outputs
-                                  and not _reserving_requests(cursor, companyid, processno, output_lines))
         header["delete_lock_label"], header["delete_lock"], header["delete_lock_docs"] = _delete_lock(
             cursor, companyid, processno, header.get("processdate"))
     sources = []
@@ -506,7 +483,7 @@ def get_document(companyid: str, processno: str):
 
 def _reserving_requests(cursor, companyid: str, processno: str, output_lines, lock: bool = False) -> list[str]:
     """이 가공전표의 가공품 재고를 예약한 대기 중 승인요청 번호 (매출 · 반품 요청 등).
-    가공전표를 고쳐 저장하면 가공품 순번이 다시 매겨져, 요청이 가리키던 순번에 다른 제품이 들어갈 수 있다 → 수정 · 삭제를 막는다.
+    요청은 '가공전표 + 순번'으로 재고를 가리키므로, 요청이 끝나기 전에는 전표를 지우지 않는다.
     lock=True: 가공품 재고 행을 먼저 잠근다 (매출 요청도 재고 행을 잠그고 예약하므로 둘이 순서대로 처리된다)."""
     lines = sorted({int(line) for line in output_lines})
     if not lines:
@@ -526,8 +503,8 @@ def _reserving_requests(cursor, companyid: str, processno: str, output_lines, lo
 def _ensure_not_reserved(cursor, companyid: str, processno: str, output_lines, action: str) -> None:
     requests = _reserving_requests(cursor, companyid, processno, output_lines, lock=True)
     if requests:
-        raise ValueError(f"{processno} 가공품이 승인 대기 중인 요청({', '.join(requests)})에 들어 있어 가공전표를 {action}할 수 없습니다. "
-                         "요청이 승인 · 반려 · 취소된 뒤 다시 시도해 주세요.")
+        # 여러 전표를 한 번에 지울 수 있어 전표번호를 밝힌다
+        raise ValueError(f"{josa(processno, '은는')} 승인 대기 중인 요청({', '.join(requests)})이 있어 {action}할 수 없습니다.")
 
 
 def _delete_lock(cursor, companyid: str, processno: str, processdate) -> tuple[str | None, str | None, list[dict]]:
@@ -572,7 +549,7 @@ def _delete_lock(cursor, companyid: str, processno: str, processdate) -> tuple[s
     requests = _reserving_requests(cursor, companyid, processno, outputs)
     if requests:
         return ("승인 대기 · 삭제 불가",
-                "가공품이 승인 대기 중인 요청에 들어 있어 가공전표를 삭제할 수 없습니다. 요청이 승인 · 반려 · 취소된 뒤 다시 시도해 주세요.",
+                "승인 대기 중인 요청이 있어 가공전표를 삭제할 수 없습니다.",
                 [{"kind": "승인요청", "nos": requests[:20], "count": len(requests)}])
     # 가공품 재고가 주문 · 확정 가공계획에 잡혀 있으면 삭제 불가 (ensure_not_linked 와 같은 규칙)
     cursor.execute(
@@ -592,85 +569,6 @@ def _delete_lock(cursor, companyid: str, processno: str, processdate) -> tuple[s
     return None, None, []
 
 
-def _restore_document_for_edit(cursor, companyid: str, processno: str, actor: str | None = None):
-    cursor.execute(
-        "SELECT processno FROM Process01t WHERE companyid=%s AND processno=%s FOR UPDATE",
-        (companyid, processno),
-    )
-    if not cursor.fetchone():
-        raise ValueError("수정할 가공전표를 찾을 수 없습니다.")
-
-    cursor.execute(
-        """SELECT lineno,stocksourcetype,stocksourceno,stocksourceline,qty,weight
-           FROM Process02t
-           WHERE companyid=%s AND processno=%s AND linetype='SOURCE'
-           ORDER BY lineno FOR UPDATE""",
-        (companyid, processno),
-    )
-    source_rows = cursor.fetchall()
-    if not source_rows:
-        raise ValueError("가공전표의 원소재 내역을 찾을 수 없습니다.")
-
-    cursor.execute(
-        """SELECT d.lineno
-           FROM Process02t d
-           WHERE d.companyid=%s AND d.processno=%s AND d.linetype='PRODUCT'
-             AND NOT EXISTS (
-                 SELECT 1 FROM Process02t child
-                 WHERE child.companyid=d.companyid AND child.processno=d.processno
-                   AND child.parentlineno=d.lineno
-             )
-           ORDER BY d.lineno""",
-        (companyid, processno),
-    )
-    output_lines = [row[0] for row in cursor.fetchall()]
-    if not output_lines:
-        raise ValueError("가공전표의 가공품 내역을 찾을 수 없습니다.")
-    # 가공품이 주문에 연결됐거나 확정 계획에 잡혀 있으면 수정하지 않는다
-    ensure_not_linked(cursor, companyid, {(t, processno, line) for line in output_lines for t in ("INBOUND", "PROCESS")}, action="수정")
-    # 가공품이 승인 대기 중인 요청에 들어 있으면 수정하지 않는다 (다시 저장하면 순번이 바뀌어 승인 때 다른 제품이 나간다)
-    _ensure_not_reserved(cursor, companyid, processno, output_lines, "수정")
-
-    # 가공품 재고를 지웠다가 다시 만들므로, 담당자가 적은 비고를 순번별로 보관했다가 되돌린다
-    kept_remarks: dict[int, str] = {}
-    for output_line in output_lines:
-        cursor.execute(
-            """DELETE FROM CurrentStock01t
-               WHERE companyid=%s AND sourcetype IN ('INBOUND','PROCESS')
-                 AND sourceno=%s AND sourceline=%s
-                 AND qty=originalqty AND weight=originalweight
-               RETURNING remark""",
-            (companyid, processno, output_line),
-        )
-        deleted = cursor.fetchall()
-        if len(deleted) != 1:
-            raise ValueError("가공품이 출고 또는 후속 가공에 사용되어 수정할 수 없습니다.")
-        if deleted[0][0]:
-            kept_remarks[int(output_line)] = deleted[0][0]
-
-    for _line_no, source_type, source_no, source_line, qty, weight in source_rows:
-        cursor.execute(
-            """UPDATE CurrentStock01t
-               SET qty=qty+%s,weight=weight+%s,updated_at=CURRENT_TIMESTAMP,updated_by=COALESCE(%s,updated_by),
-                   (costamt,expamt,feeamt)=(SELECT CurrentStock01t.costamt+COALESCE(i.costamt,0), CurrentStock01t.expamt+COALESCE(i.expamt,0),
-                                             CurrentStock01t.feeamt+COALESCE(i.feeamt,0) FROM (SELECT 1) one LEFT JOIN Iniop01t i
-                                             ON i.companyid=%s AND i.iniotype='OUT' AND i.receiptno=%s AND i.lineno=%s)
-               WHERE companyid=%s AND sourcetype=%s AND sourceno=%s AND sourceline=%s
-                 AND qty+%s<=originalqty AND weight+%s<=originalweight""",
-            (qty, weight, actor or None, companyid, processno, _line_no,
-             companyid, source_type, source_no, source_line, qty, weight),
-        )
-        if cursor.rowcount != 1:
-            raise ValueError("기존 원소재 재고를 복구할 수 없어 가공전표를 수정하지 못했습니다.")
-
-    cursor.execute(
-        "DELETE FROM Iniop01t WHERE companyid=%s AND receiptno=%s AND iniotype IN ('IN','OUT')",
-        (companyid, processno),
-    )
-    cursor.execute("DELETE FROM Process02t WHERE companyid=%s AND processno=%s", (companyid, processno))
-    return kept_remarks
-
-
 # ── 가공 최적화 계획 연동 ────────────────────────────────────────────────────
 def _plan_pattern(value) -> dict:
     if isinstance(value, dict):
@@ -687,7 +585,7 @@ def _plan_runs(pattern: dict) -> list[dict]:
     return [r for r in runs if float(r.get("weight") or 0) > 0]
 
 
-def _load_plan(cursor, companyid: str, planno: str, editing_processno: str = "") -> dict:
+def _load_plan(cursor, companyid: str, planno: str) -> dict:
     cursor.execute(
         """SELECT planno, status, materialtype, rawkind, stocksourcetype, stocksourceno, stocksourceline,
                   itemname, thickness, width, length, pattern, processmode, rawsheets, inputweight
@@ -699,11 +597,10 @@ def _load_plan(cursor, companyid: str, planno: str, editing_processno: str = "")
     plan = _row_dict(cursor, row)
     if plan["materialtype"] not in ("COIL", "SHEET") or plan["rawkind"] != "STOCK":
         raise ValueError("현재고 원자재를 쓰는 계획만 재고가공등록으로 불러올 수 있습니다. 신규 매입 계획은 매입 입고 후 다시 계획해 주세요.")
-    allowed = ("CONFIRMED", "DONE") if editing_processno else ("CONFIRMED",)
-    if plan["status"] == "DONE" and not editing_processno:
+    if plan["status"] == "DONE":
         cursor.execute("SELECT string_agg(processno, ', ') FROM Process01t WHERE companyid=%s AND planno=%s", (companyid, planno))
         raise ValueError(f"이미 가공등록된 계획입니다 ({cursor.fetchone()[0] or '-'}).")
-    if plan["status"] not in allowed:
+    if plan["status"] != "CONFIRMED":
         raise ValueError(f"{planno} 계획은 확정 상태가 아니라 가공등록할 수 없습니다.")
     if plan["materialtype"] == "SHEET":
         sheet = (_plan_pattern(plan["pattern"]).get("plan")) or {}
@@ -717,8 +614,8 @@ def _load_plan(cursor, companyid: str, planno: str, editing_processno: str = "")
         raise ValueError(f"{planno} 계획에 가공 차수가 없습니다.")
     # 계획 1개 = 전표 1장 → 이 계획으로 등록한 다른 전표가 있으면 안 된다
     cursor.execute(
-        "SELECT processno FROM Process01t WHERE companyid=%s AND planno=%s AND processno<>%s LIMIT 1",
-        (companyid, planno, editing_processno or ""),
+        "SELECT processno FROM Process01t WHERE companyid=%s AND planno=%s LIMIT 1",
+        (companyid, planno),
     )
     taken = cursor.fetchone()
     if taken:
@@ -937,7 +834,7 @@ def _sheet_lot_alloc(plan: dict, rows: list[dict]) -> dict:
 
 def _sheet_lots_draft(cursor, companyid: str, plan: dict) -> dict:
     """원판 계획 → 가공전표 초안: 계획 로트마다 원소재 1줄 (입고 순), 그 아래 품목별 절단 1줄.
-    매수 · kg 는 sheet_alloc (가공최적화 ④ 와 같은 함수): 생산 = 이론중량 kg 정수, 로스 = 투입 − 생산."""
+    매수 · kg 는 sheet_alloc (가공최적화 ④ 와 같은 함수): 생산 = 이론중량 (0.01kg), 로스 = 투입 − 생산 (0 이상)."""
     rows = _plan_lot_rows(cursor, companyid, plan)
     alloc = _sheet_lot_alloc(plan, rows)
     process = _process_code(cursor, companyid, "절단")
@@ -1042,9 +939,9 @@ def _sheet_plan_draft(cursor, companyid: str, plan: dict) -> dict:
     pieces = _sheet_products(sheet)
     # 코일 길이 샤링 계획은 계획의 (두께 × 비중 + 도금상수)로 이론중량을 낸다 (가공최적화 화면과 같은 값). 원판 계획은 두께 × 7.85
     factor = Decimal(str(sheet["factor"])) if coil and sheet.get("factor") else thickness * Decimal("7.85")
-    theory = [(Decimal(str(x["width"])) * Decimal(str(x["length"])) * factor / Decimal("1000000")
-               * int(x["produced_qty"])).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP) for x in pieces]
-    # 생산 = 이론중량 (투입이 정수면 kg 정수, 소수면 소수 둘째 자리), 로스 = 투입 − 생산 (가공최적화 ④ 와 같은 sheet_alloc.int_split)
+    # 이론중량은 반올림하지 않고 그대로 넘긴다 (가공최적화 ④ 와 같은 입력 → 같은 kg)
+    theory = [Decimal(str(x["width"])) * Decimal(str(x["length"])) * factor / Decimal("1000000") * int(x["produced_qty"]) for x in pieces]
+    # 생산 = 이론중량 0.01kg, 로스 = 투입 − 생산 (0 이상 · 가공최적화 ④ 와 같은 sheet_alloc.int_split)
     weights, losses = SA.int_split(weight, theory)
     products = [{"key": f"cut{i}", "parent": None, "processid": process[0], "processcodename": process[1], "productname": name,
                  "thickness": float(thickness), "width": float(x["width"]), "length": float(x["length"]), "qty": int(x["produced_qty"]),
@@ -1150,6 +1047,10 @@ def _product_fee_amount(product: dict) -> Decimal:
 
 
 def save_document(companyid: str, companyname: str, payload: dict, actor: str | None = None):
+    """새 가공전표 등록. 저장된 가공전표는 수정하지 않는다 (화면과 같은 규칙 · 고치려면 삭제 후 다시 등록).
+    수정을 열어 두면 가공품 순번이 다시 매겨져, 그 순번을 가리키는 매출 요청 · 주문 연결이 다른 제품을 가리키게 된다."""
+    if str(payload.get("processno") or "").strip():
+        raise ValueError("저장된 가공전표는 수정할 수 없습니다.")
     companyname = str(companyname)[:50]
     if not payload.get("planno"):   # 계획 전표는 줄 구성(계획과 같은지)을 먼저 본 뒤 중량을 검사한다
         for source in payload["sources"]:
@@ -1157,29 +1058,12 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
     with _connect() as connection, connection.cursor() as cursor:
         # 입고·출고·기초재고와 같은 회사별 재고 잠금을 공유해 동시 차감 순서를 직렬화한다.
         cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"stand-stock:{companyid}",))
-        processno = str(payload.get("processno") or "").strip()
-        if not processno:
-            idempotency.claim(cursor, companyid, payload, "PROCESS", actor)
-        # 수정이면 원래 가공일과 바뀐 가공일 둘 다 마감 전이어야 한다
-        original_date = None
-        if processno:
-            cursor.execute("SELECT processdate FROM Process01t WHERE companyid=%s AND processno=%s", (companyid, processno))
-            found = cursor.fetchone()
-            original_date = found[0] if found else None
-            idempotency.ensure_unchanged(cursor, "PROCESS", companyid, processno, payload)
-        month_close_module.ensure_open(cursor, companyid, [payload["processdate"], original_date],
-                                       "수정" if processno else "등록")
-        # 등록자/수정자: a new document is created by `actor`; an edited document keeps its original creator
-        # (its detail / ledger / stock rows are deleted and re-inserted below) and records `actor` as modifier.
+        idempotency.claim(cursor, companyid, payload, "PROCESS", actor)
+        month_close_module.ensure_open(cursor, companyid, [payload["processdate"]], "등록")
         detail_created_by, detail_updated_by = actor or None, None
-        # 가공 최적화 계획 연동 (계획 불러오기로 만든 전표). 수정이면 원래 연결된 계획도 함께 상태를 맞춘다
-        old_planno = None
-        if processno:
-            cursor.execute("SELECT planno FROM Process01t WHERE companyid=%s AND processno=%s", (companyid, processno))
-            found = cursor.fetchone()
-            old_planno = found[0] if found else None
+        # 가공 최적화 계획 연동 (계획 불러오기로 만든 전표)
         planno = str(payload.get("planno") or "").strip() or None
-        plan = _load_plan(cursor, companyid, planno, processno) if planno else None
+        plan = _load_plan(cursor, companyid, planno) if planno else None
         if not plan and any(Decimal(str(p.get("lossweight") or 0)) > 0 for s in payload["sources"] for p in s["products"]):
             raise ValueError("로스 배부는 가공계획에서 불러온 전표만 쓸 수 있습니다. 수기가공은 [중량 자동맞춤]으로 맞춰 주세요.")
         if plan:
@@ -1196,52 +1080,24 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
                 if not sheet_lots:
                     _ensure_plan_structure(plan, source)
                 _validate_weight_tree(source)
-        # 주문서 관리에서 주문에 연결된 재고는 가공 원소재로 쓸 수 없다 (수정 중인 문서에 원래 있던 원소재는 허용)
-        existing_sources = set()
-        if processno:
-            cursor.execute(
-                """SELECT DISTINCT UPPER(stocksourcetype), stocksourceno, stocksourceline FROM Process02t
-                   WHERE companyid=%s AND processno=%s AND linetype='SOURCE'""", (companyid, processno),
-            )
-            existing_sources = {(t, n, int(l)) for t, n, l in cursor.fetchall()}
+        # 주문서 관리에서 주문에 연결된 재고는 가공 원소재로 쓸 수 없다 (이 계획의 원자재는 허용)
         ensure_not_linked(cursor, companyid, {
             (source["stocksourcetype"], source["stocksourceno"], source["stocksourceline"]) for source in payload["sources"]
-        }, existing_sources | (plan["lot_keys"] if plan else set()))
-        # 수정 전 원래 값: 원래 문서에 있던 가공처·입고창고·공정은 지금 사용중지여도 그대로 둘 수 있다 (바뀐/새 값은 사용 중이어야 함)
-        original_customcode = original_warehousecode = None
-        original_processes = set()
-        if processno:
-            cursor.execute("SELECT customcode, warehousecode FROM Process01t WHERE companyid=%s AND processno=%s",
-                           (companyid, processno))
-            found = cursor.fetchone()
-            if found:
-                original_customcode, original_warehousecode = found[0], found[1]
-            cursor.execute(
-                """SELECT DISTINCT processid FROM Process02t
-                   WHERE companyid=%s AND processno=%s AND processid IS NOT NULL""", (companyid, processno),
-            )
-            original_processes = {row[0] for row in cursor.fetchall()}
-        if processno:
-            cursor.execute("SELECT created_by FROM Process01t WHERE companyid=%s AND processno=%s", (companyid, processno))
-            original = cursor.fetchone()
-            detail_created_by, detail_updated_by = (original[0] if original else None) or None, actor or None
-            kept_remarks = _restore_document_for_edit(cursor, companyid, processno, actor)
-        else:
-            kept_remarks = {}
-            processno = _next_processno(cursor, companyid)
+        }, plan["lot_keys"] if plan else set())
+        processno = _next_processno(cursor, companyid)
 
         cursor.execute(
             """SELECT customercode, customername FROM customer01t
-               WHERE companyid=%s AND customercode=%s AND (UPPER(BTRIM(useyn))='Y' OR customercode=%s)""",
-            (companyid, payload["customcode"], original_customcode),
+               WHERE companyid=%s AND customercode=%s AND UPPER(BTRIM(useyn))='Y'""",
+            (companyid, payload["customcode"]),
         )
         customer = cursor.fetchone()
         if not customer:
             raise ValueError("사용 중인 가공처를 확인해 주세요.")
         cursor.execute(
             """SELECT code, code_name FROM CodeMaster01t
-               WHERE companyid=%s AND groupcode='WAREHOUSE' AND code=%s AND (UPPER(BTRIM(use_yn))='Y' OR code=%s)""",
-            (companyid, payload["warehousecode"], original_warehousecode),
+               WHERE companyid=%s AND groupcode='WAREHOUSE' AND code=%s AND UPPER(BTRIM(use_yn))='Y'""",
+            (companyid, payload["warehousecode"]),
         )
         warehouse = cursor.fetchone()
         if not warehouse:
@@ -1249,27 +1105,15 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
         customname = customer[1] or customer[0]
         warehouse_name = warehouse[1] or warehouse[0]
 
-        if payload.get("processno"):
-            cursor.execute(
-                """UPDATE Process01t
-                   SET companyname=%s,processdate=%s,customcode=%s,customname=%s,
-                       warehousecode=%s,warehousecodename=%s,manager=%s,subulyn='N',
-                       description=%s,updatedat=CURRENT_TIMESTAMP,updated_by=%s,planno=%s
-                   WHERE companyid=%s AND processno=%s""",
-                (companyname, payload["processdate"], payload["customcode"], customname,
-                 payload["warehousecode"], warehouse_name, payload.get("manager") or None,
-                 payload.get("description") or None, actor or None, planno, companyid, processno),
-            )
-        else:
-            cursor.execute(
-                """INSERT INTO Process01t
-                   (companyid,companyname,processno,processdate,customcode,customname,
-                    warehousecode,warehousecodename,manager,subulyn,description,created_by,planno)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'N',%s,%s,%s)""",
-                (companyid, companyname, processno, payload["processdate"], payload["customcode"], customname,
-                 payload["warehousecode"], warehouse_name, payload.get("manager") or None, payload.get("description") or None,
-                 actor or None, planno),
-            )
+        cursor.execute(
+            """INSERT INTO Process01t
+               (companyid,companyname,processno,processdate,customcode,customname,
+                warehousecode,warehousecodename,manager,subulyn,description,created_by,planno)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'N',%s,%s,%s)""",
+            (companyid, companyname, processno, payload["processdate"], payload["customcode"], customname,
+             payload["warehousecode"], warehouse_name, payload.get("manager") or None, payload.get("description") or None,
+             actor or None, planno),
+        )
 
         line_no = 0
         iniop_out = []
@@ -1315,8 +1159,8 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
             cursor.execute(
                 """SELECT code, COALESCE(code_name, code) FROM CodeMaster01t
                    WHERE companyid=%s AND groupcode='PROCESS' AND code=ANY(%s)
-                     AND (UPPER(BTRIM(use_yn))='Y' OR code=ANY(%s))""",
-                (companyid, requested_processes, sorted(original_processes)),
+                     AND UPPER(BTRIM(use_yn))='Y'""",
+                (companyid, requested_processes),
             )
             active_processes = {row[0]: row[1] for row in cursor.fetchall()}
             if len(active_processes) != len(requested_processes):
@@ -1483,18 +1327,9 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
                  product.get("costamt", Decimal("0")), product.get("expamt", Decimal("0")), product.get("feeamt", Decimal("0"))),
             )
 
-        if kept_remarks:
-            # 수정 저장: 같은 순번으로 다시 만들어진 가공품 재고에 비고를 되돌린다 (비고 수정 정보는 그대로 둔다)
-            cursor.execute(
-                """UPDATE CurrentStock01t AS stock SET remark = v.remark
-                   FROM unnest(%s::integer[], %s::text[]) AS v(sourceline, remark)
-                   WHERE stock.companyid = %s AND stock.sourceno = %s AND stock.sourceline = v.sourceline
-                     AND stock.sourcetype IN ('INBOUND', 'PROCESS') AND stock.remark IS NULL""",
-                (list(kept_remarks), list(kept_remarks.values()), companyid, processno),
-            )
         cursor.execute("UPDATE Process01t SET subulyn='Y',updatedat=CURRENT_TIMESTAMP WHERE companyid=%s AND processno=%s", (companyid, processno))
-        for linked_plan in {old_planno, planno} - {None}:
-            _sync_plan_status(cursor, companyid, linked_plan, actor)
+        if planno:
+            _sync_plan_status(cursor, companyid, planno, actor)
         product_numbers = {
             product["clientid"]: product["productno"]
             for source in payload["sources"] for product in source["products"]

@@ -357,6 +357,7 @@ export default function TaxInvoice() {
       setPicked(new Set());
       void loadMonth(ym);
       void loadSetup();
+      window.dispatchEvent(new Event('prepaid-changed'));   // 헤더 종 충전금 알림
     } catch (error) { fail('발행 실패', error, '세금계산서를 보내지 못했습니다.'); } finally { setBusy(false); }
   };
 
@@ -373,7 +374,7 @@ export default function TaxInvoice() {
       const { data } = await axios.post(`/api/taxinvoice/invoices/${encodeURIComponent(selected.invoiceno)}/refresh`, {}, authConfig());
       setInvoices((cur) => cur.map((r) => (r.invoiceno === data.invoiceno ? data : r)));
       if (data.status === selected.status) notifications.show({ title: '상태 확인', message: '아직 처리 결과가 없습니다. 잠시 후 다시 확인해 주세요.', color: 'gray' });
-      else void loadMonth(ym);
+      else { void loadMonth(ym); window.dispatchEvent(new Event('prepaid-changed')); }
     } catch (error) { fail('상태 확인 실패', error, '상태를 확인하지 못했습니다.'); } finally { setBusy(false); }
   };
   const doFail = async () => {
@@ -381,6 +382,7 @@ export default function TaxInvoice() {
     try {
       await axios.post(`/api/taxinvoice/invoices/${encodeURIComponent(selected.invoiceno)}/fail`, {}, authConfig());
       setFailOpen(false);
+      window.dispatchEvent(new Event('prepaid-changed'));   // 실패 처리하면 이용료가 되돌아온다
       notifications.show({ title: '실패 처리 완료', message: '이 세금계산서를 실패로 처리했습니다. [발행할 매출]에서 같은 매출을 다시 발행할 수 있습니다.', color: 'green' });
       void loadMonth(ym);
     } catch (error) {
@@ -397,6 +399,7 @@ export default function TaxInvoice() {
       notifications.show({ title: '수정발행 접수', message: '수정발행 요청이 접수되었습니다. 발행이 완료되면 매출전표를 다시 수정할 수 있습니다.', color: 'green' });
       void loadMonth(ym);
       void loadSetup();
+      window.dispatchEvent(new Event('prepaid-changed'));
     } catch (error) { fail('수정발행 실패', error, '수정발행을 보내지 못했습니다.'); } finally { setBusy(false); }
   };
 

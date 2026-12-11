@@ -166,16 +166,20 @@ def test_process_create_sell_edit_delete(api):
     assert api.delete(f"/api/inbound-register/receipts/{inno}").status_code == 409
     assert snapshot(C) == before
 
-    # 매출 삭제 후 가공 수정 (투입량 · 가공비 변경)
+    # 매출을 지워도 저장된 가공전표는 수정하지 않는다 → 삭제 후 다시 등록 (투입량 · 가공비 변경)
     ok(api.delete(f"/api/outbound-register/receipts/{outno}"))
-    ok(api.post("/api/item-process-register/documents",
-                json=process_payload(src, processno=processno, qty="5", weight="500", fee_a="60", manual_b="8000",
-                                     child_weights=("125", "125"))))
+    before = snapshot(C)
+    edit = api.post("/api/item-process-register/documents", json=process_payload(src, processno=processno, qty="5", weight="500"))
+    assert edit.status_code == 400 and edit.json()["detail"] == "저장된 가공전표는 수정할 수 없습니다."
+    assert snapshot(C) == before
+    ok(api.post("/api/item-process-register/documents/delete", json={"processnos": [processno]}))
+    processno = ok(api.post("/api/item-process-register/documents",
+                            json=process_payload(src, qty="5", weight="500", fee_a="60", manual_b="8000",
+                                                 child_weights=("125", "125"))))["processno"]
     s = lot(C, src)
     assert (s["qty"], s["weight"]) == (D(5), D(500))
     assert scalar("SELECT SUM(weight) FROM currentstock01t WHERE companyid = %s AND sourceno = %s", (C, processno)) == D(500)
-    assert scalar("SELECT COUNT(*) FROM process01t WHERE companyid = %s AND processno = %s", (C, processno)) == 1
-    assert_consistent(C, "process edit")
+    assert_consistent(C, "process re-register")
 
     # 가공 삭제 → 원소재 원상복구, 가공품 · 수불 삭제
     ok(api.post("/api/item-process-register/documents/delete", json={"processnos": [processno]}))

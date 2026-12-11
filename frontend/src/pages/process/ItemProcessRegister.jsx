@@ -781,8 +781,6 @@ export default function ItemProcessRegister() {
       processdate: String(data.header.processdate || '').slice(0, 10), customcode: data.header.customcode || '',
       customname: data.header.customname || '', warehousecode: data.header.warehousecode || '',
       warehousecodename: data.header.warehousecodename || '', manager: data.header.manager || '', description: data.header.description || '',
-      // 수정 저장 때 보내는 '열 때의 수정시각' (상세 조회 응답 그대로)
-      expected_updated_at: data.header.updatedat ?? data.header.createdat ?? undefined,
     });
     setSources((data.sources || []).map(({ source, products }) => {
       const parentLineNumbers = new Set(products.map((product) => product.parentlineno).filter((lineno) => lineno != null && lineno !== source.lineno));
@@ -1301,9 +1299,8 @@ export default function ItemProcessRegister() {
     }
     setSaving(true);
     try {
-      const { expected_updated_at: expectedUpdatedAt, ...headerFields } = header;
-      // 새 전표: 중복 저장 막기 키 / 저장된 전표 수정: 열 때 받은 수정시각 (그 사이 다른 사람이 고쳤으면 서버가 거절)
-      const payload = { ...headerFields, ...(selectedProcessno ? { processno: selectedProcessno, expected_updated_at: expectedUpdatedAt } : { request_key: requestKey.take() }), ...(planLink ? { planno: planLink.planno } : {}), sources: sources.map((source) => ({ stocksourcetype: source.stock.sourcetype, stocksourceno: source.stock.sourceno, stocksourceline: source.stock.sourceline, qty: num(source.qty), weight: num(source.weight), products: source.products.map((p) => ({ clientid: p.id, parent_clientid: p.parentId, processid: p.processid, processcodename: p.processcodename, productno: p.productno, productname: p.productname, thickness: p.thickness === '' ? null : num(p.thickness), width: p.width === '' ? null : num(p.width), length: p.length === '' ? null : num(p.length), qty: num(p.qty), qtyunit: source.stock.qtyunit || p.qtyunit, weight: num(p.weight), lossweight: num(p.lossweight), unit: p.unit, unitprice: num(p.unitprice), supplyamt: p.amountManual ? num(p.supplyamt) : null, description: p.description })) })) };
+      // 새 전표만 저장한다 (저장된 가공전표는 수정 불가) · 중복 저장 막기 키
+      const payload = { ...header, request_key: requestKey.take(), ...(planLink ? { planno: planLink.planno } : {}), sources: sources.map((source) => ({ stocksourcetype: source.stock.sourcetype, stocksourceno: source.stock.sourceno, stocksourceline: source.stock.sourceline, qty: num(source.qty), weight: num(source.weight), products: source.products.map((p) => ({ clientid: p.id, parent_clientid: p.parentId, processid: p.processid, processcodename: p.processcodename, productno: p.productno, productname: p.productname, thickness: p.thickness === '' ? null : num(p.thickness), width: p.width === '' ? null : num(p.width), length: p.length === '' ? null : num(p.length), qty: num(p.qty), qtyunit: source.stock.qtyunit || p.qtyunit, weight: num(p.weight), lossweight: num(p.lossweight), unit: p.unit, unitprice: num(p.unitprice), supplyamt: p.amountManual ? num(p.supplyamt) : null, description: p.description })) })) };
       const { data } = await axios.post('/api/item-process-register/documents', payload, authConfig());
       requestKey.reset();
       if (data.product_numbers) {

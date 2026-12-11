@@ -48,14 +48,18 @@ def test_outbound_edit_switching_source_lot(api):
     assert_consistent(C, "cleanup")
 
 
-def test_process_edit_switching_source_lot(api):
+def test_saved_process_document_cannot_be_edited(api):
+    """저장된 가공전표는 수정하지 않는다 (화면과 같은 규칙). 원소재 변경 · 같은 값 · 없는 전표번호 모두 거절, 자료 그대로."""
     in1, (k1,) = create_inbound(api, "2026-11-02", lines=[inbound_line(qty="10", weight="1000")])
     in2, (k2,) = create_inbound(api, "2026-11-02", lines=[inbound_line(qty="10", weight="1000")])
     pno = ok(api.post("/api/item-process-register/documents", json=process_payload(k1)))["processno"]
-    ok(api.post("/api/item-process-register/documents", json=process_payload(k2, processno=pno)))
-    assert lot(C, k1)["qty"] == D(10) and lot(C, k1)["costamt"] == D("1000000.00")
-    assert lot(C, k2)["qty"] == D(6)
-    assert_consistent(C, "process source switch")
+    before = snapshot(C)
+    for body in (process_payload(k2, processno=pno), process_payload(k1, processno=pno), process_payload(k1, processno="PR-없는번호")):
+        response = api.post("/api/item-process-register/documents", json=body)
+        assert response.status_code == 400 and response.json()["detail"] == "저장된 가공전표는 수정할 수 없습니다.", response.text
+        assert snapshot(C) == before
+    assert lot(C, k1)["qty"] == D(6) and lot(C, k2)["qty"] == D(10)
+    assert_consistent(C, "process edit refused")
     ok(api.post("/api/item-process-register/documents/delete", json={"processnos": [pno]}))
     ok(api.delete(f"/api/inbound-register/receipts/{in1}"))
     ok(api.delete(f"/api/inbound-register/receipts/{in2}"))

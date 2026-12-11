@@ -34,7 +34,7 @@ const authConfig = () => ({ headers: { Authorization: `Bearer ${localStorage.get
 const errorText = (error, fallback) => apiErrorMessage(error, fallback);
 const fmt = (value, digits = 1) => (value === null || value === undefined || value === '' ? '–'
   : Number(value).toLocaleString('ko-KR', { maximumFractionDigits: digits }));
-// kg 표시: 생산 · 로스는 투입이 정수면 kg 정수, 소수면 소수 둘째 자리까지 계산된다 (서버). 화면은 [소수점] 켜면 둘째 자리까지, 끄면 kg 정수로만 보인다
+// kg 표시: 시트 생산 · 로스는 늘 소수 둘째 자리 (코일 슬리팅은 투입이 정수면 kg 정수, 소수면 둘째 자리) 로 계산된다 (서버). 화면은 [소수점] 켜면 둘째 자리까지, 끄면 kg 정수로만 보인다
 const KG_DIGITS_KEY = 'ai-opt-kg-digits';
 const KgDigits = createContext(2);
 const useKg = () => { const digits = useContext(KgDigits); return useCallback((value) => fmt(value, digits), [digits]); };

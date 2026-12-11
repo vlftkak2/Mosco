@@ -28,6 +28,7 @@ import { ACCOUNT_SWITCH_NOTICE_KEY, clearAuthStorage, logoutOnServer } from '../
 import { apiErrorMessage } from '../../utils/apiError';
 import { preloadPage, preloadPagesWhenIdle } from '../../utils/pagePreload';
 import { loadMaster } from '../../utils/masterCache';
+import { NEED_LEVEL, num as won } from '../../pages/system/prepaidCommon';
 
 export const PageRibbonContext = createContext(null);
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -593,6 +594,43 @@ export default function MainLayout({ children }) {
       window.clearInterval(timer);
     };
   }, [canBoard]);
+  // 충전금 알림 (헤더 종): 고객사 = 우리 회사 잔액 부족 · 0원 · 발행 불가(충전금내역 권한), 모스코 = 충전 필요 고객사 · 충전 요청(충전금관리 권한)
+  // 충전식 고객사가 아니고 처리할 것도 없으면 탭이 생기지 않는다. 계산서 발행 · AI 사용 · 충전 뒤에는 'prepaid-changed' 로 바로 다시 받는다.
+  const canPlanUsage = myPermissions.includes('PLAN_USAGE');
+  // 모스코 MASTER 는 메뉴권한 없이 모든 메뉴를 본다 (아래 canSeeMenu 와 같은 규칙). 회사 · 권한은 로그인 정보에서 바로 읽는다
+  const canPrepaidAdmin = myPermissions.includes('PREPAID_BALANCE')
+    || (String(localStorage.getItem('user_company') || '') === '001' && String(localStorage.getItem('user_authority') || '').toUpperCase() === 'MASTER');
+  const [prepaidAlerts, setPrepaidAlerts] = useState(null);
+  useEffect(() => {
+    if ((!canPlanUsage && !canPrepaidAdmin) || !localStorage.getItem('access_token')) { setPrepaidAlerts(null); return undefined; }
+    let alive = true;
+    const get = (on, url) => (on ? axios.get(url, { headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } })
+      .then(({ data }) => data).catch(() => null) : Promise.resolve(null));
+    const loadPrepaid = () => Promise.all([get(canPlanUsage, '/api/prepaid/my/alert'), get(canPrepaidAdmin, '/api/prepaid-admin/alerts')])
+      .then(([mine, admin]) => {
+        if (!alive) return;
+        const showMine = mine?.level ? mine : null;
+        const showAdmin = admin && (admin.count || admin.requests?.length) ? admin : null;
+        setPrepaidAlerts(showMine || showAdmin ? { mine: showMine, admin: showAdmin } : null);
+      });
+    void loadPrepaid();
+    const onVisible = () => { if (document.visibilityState === 'visible') void loadPrepaid(); };
+    window.addEventListener('prepaid-changed', loadPrepaid);
+    document.addEventListener('visibilitychange', onVisible);
+    const timer = window.setInterval(() => { if (document.visibilityState !== 'hidden') void loadPrepaid(); }, 60 * 1000);
+    return () => {
+      alive = false;
+      window.removeEventListener('prepaid-changed', loadPrepaid);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.clearInterval(timer);
+    };
+  }, [canPlanUsage, canPrepaidAdmin]);
+  // 알림 줄을 누르면 그 화면을 연다. 모스코는 충전금관리를 '충전 필요' 보기로 연다 (화면이 이미 열려 있으면 이벤트로 바꾼다)
+  const openPrepaid = useCallback((admin) => {
+    if (admin) try { sessionStorage.setItem('prepaid:filter', 'low'); } catch { /* 보기만 못 바꿈 */ }
+    navigate(admin ? '/PrepaidBalance' : '/PlanUsage');
+    if (admin) window.dispatchEvent(new Event('prepaid-filter'));
+  }, [navigate]);
   // 알림 줄을 누르면 상담게시판에서 그 글을 연다 (게시판이 아직 안 열렸으면 열릴 때 읽어 간다)
   const openBoardPost = useCallback((item) => {
     if (item) try { sessionStorage.setItem('board:open', JSON.stringify({ id: item.id, category: item.category })); } catch { /* 열기만 못 함 */ }
@@ -1044,8 +1082,9 @@ const menuAccessContextValue = useMemo(() => ({
             <IconSitemap size={20} stroke={1.75} />
           </button>
           <ThemeSwitch className={classes.headerButton} />
-          {(controlSummary?.active || eapprSummary?.enabled || boardAlerts) && <ApprovalBell summary={controlSummary?.active ? controlSummary : null} eappr={eapprSummary?.enabled ? eapprSummary : null}
-            board={boardAlerts} onOpenBoard={openBoardPost}
+          {(controlSummary?.active || eapprSummary?.enabled || boardAlerts || prepaidAlerts) && <ApprovalBell summary={controlSummary?.active ? controlSummary : null} eappr={eapprSummary?.enabled ? eapprSummary : null}
+            board={boardAlerts} onOpenBoard={openBoardPost} prepaid={prepaidAlerts} onOpenPrepaid={openPrepaid}
+            seenKey={`steel119-prepaid-seen:${currentCompanyId}:${userInfo.email}`.toLowerCase()}
             onOpen={(item) => navigate(item?.mine || !controlBoxes.inbox ? '/EApprovalMine' : '/EApprovalInbox', { state: { request: item || null } })}
             onOpenEappr={(item, mine) => navigate(mine ? '/EApprovalMine' : '/EApprovalInbox', { state: { doc: item || null } })} />}
           {/* 결재 알림 팝업: 켜 둔 동안 새로 생긴 결재 요청 · 내 건 결과 (어느 메뉴에서든 헤더 알림 아래에 뜬다) */}
@@ -1276,26 +1315,59 @@ function ApprovalToasts({ eappr, control, onGo }) {
   </div>, document.body);
 }
 
-function ApprovalBell({ summary, eappr, board, onOpen, onOpenEappr, onOpenBoard }) {
+// 충전금 알림을 이미 눌러 본 줄 (이 브라우저 · 사업장 · 사용자별). 단계가 바뀌거나 새 고객사 · 새 요청이 생기면 키가 달라져 다시 알린다
+const readSeen = (key) => { try { const v = JSON.parse(localStorage.getItem(key) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+// 충전금 줄: 고객사 = 우리 회사 단계 한 줄, 모스코 = 충전 요청마다 한 줄 + 충전 필요 고객사 한 줄(심한 순 3곳 이름)
+function prepaidRows(prepaid) {
+  const rows = [];
+  const mine = prepaid?.mine;
+  if (mine?.level) rows.push({ key: `pm:${mine.level}`, level: mine.level, tag: NEED_LEVEL[mine.level].tag, title: NEED_LEVEL[mine.level].title(mine.balance),
+    who: `잔액 ${won(mine.balance)}원 · ${mine.pending ? '충전 요청 입금 확인 중' : '충전금내역에서 충전'}`, at: mine.at, admin: false });
+  const admin = prepaid?.admin;
+  (admin?.requests || []).forEach((r) => rows.push({ key: `pr:${r.requestid}`, level: 'request', tag: '충전 요청', title: `${r.companyname} ${won(r.qty)}원 충전 요청`,
+    who: '입금 확인 후 충전', at: r.at, admin: true }));
+  if (admin?.count) {
+    const names = admin.companies.slice(0, 3).map((c) => c.companyname).join(', ');
+    rows.push({ key: `pa:${admin.companies.map((c) => `${c.companyid}.${c.level}`).join(',')}`, level: admin.companies[0].level, tag: '충전 필요',
+      title: `충전 필요 고객사 ${admin.count}곳`, who: `${names}${admin.count > 3 ? ` 외 ${admin.count - 3}곳` : ''}`,
+      at: admin.companies.map((c) => c.at).filter(Boolean).sort().pop(), admin: true });
+  }
+  return rows;
+}
+
+function ApprovalBell({ summary, eappr, board, prepaid, seenKey, onOpen, onOpenEappr, onOpenBoard, onOpenPrepaid }) {
   const [opened, setOpened] = useState(false);
+  const [seen, setSeen] = useState(() => readSeen(seenKey));
+  useEffect(() => { setSeen(readSeen(seenKey)); }, [seenKey]);
+  const markSeen = (key) => setSeen((current) => {
+    const next = [...current.filter((k) => k !== key), key].slice(-100);
+    try { localStorage.setItem(seenKey, JSON.stringify(next)); } catch { /* 이 창에서만 기억 */ }
+    return next;
+  });
+  const prepaidList = prepaidRows(prepaid);
+  const prepaidCount = prepaidList.filter((row) => !seen.includes(row.key)).length;
   // 알림 숫자 = 내가 처리할 것(결재 대기 문서 · 내 차례 통제 요청) + 최근 반려된 내 것(문서 · 통제 요청)
   const controlTodo = summary ? (summary.pending || 0) : 0;
   const controlRejected = summary ? (summary.my_rejected || 0) : 0;
   const eapprTodo = eappr ? (eappr.todo || 0) : 0;
   const eapprRejected = eappr ? (eappr.my_rejected || 0) : 0;
   const boardCount = board ? (board.count || 0) : 0;
-  const count = controlTodo + controlRejected + eapprTodo + eapprRejected + boardCount;
+  const count = controlTodo + controlRejected + eapprTodo + eapprRejected + boardCount + prepaidCount;
   const label = [(eapprTodo || controlTodo) && `결재 대기 ${eapprTodo + controlTodo}건`,
     (eapprRejected || controlRejected) && `최근 반려 ${eapprRejected + controlRejected}건`,
-    boardCount && `게시판 ${boardCount}건`].filter(Boolean).join(' · ') || '알림 없음';
-  // 탭: 결재(전자결재 · 승인통제) / 상담게시판 — 둘 다 쓰는 사람만 탭이 보인다. 열 때는 알림이 있는 쪽부터
+    boardCount && `게시판 ${boardCount}건`, prepaidCount && `충전금 ${prepaidCount}건`].filter(Boolean).join(' · ') || '알림 없음';
+  // 탭: 결재(전자결재 · 승인통제) / 상담게시판 / 충전금 — 두 가지 이상 있을 때만 탭이 보인다. 열 때는 알림이 있는 쪽부터
   const hasApproval = Boolean(summary || eappr);
   const hasBoard = Boolean(board);
-  const approvalCount = count - boardCount;
+  const hasPrepaid = prepaidList.length > 0;
+  const approvalCount = count - boardCount - prepaidCount;
+  const tabs = [hasApproval && ['approval', '결재', approvalCount, classes.bellCountA, '결재 알림'],
+    hasBoard && ['board', '상담게시판', boardCount, classes.bellCountB, '상담게시판 알림'],
+    hasPrepaid && ['prepaid', '충전금', prepaidCount, classes.bellCountP, '충전금 알림']].filter(Boolean);
   const [tab, setTab] = useState('approval');
-  const shownTab = !hasBoard ? 'approval' : !hasApproval ? 'board' : tab;
+  const shownTab = tabs.some((t) => t[0] === tab) ? tab : tabs[0]?.[0];
   const toggle = () => {
-    if (!opened) setTab(approvalCount === 0 && boardCount > 0 ? 'board' : 'approval');
+    if (!opened) setTab((tabs.find((t) => t[2] > 0) || tabs[0])?.[0]);
     setOpened(!opened);
   };
   const open = (item) => { setOpened(false); onOpen(item); };
@@ -1328,8 +1400,13 @@ function ApprovalBell({ summary, eappr, board, onOpen, onOpenEappr, onOpenBoard 
     who: item.kind === 'inquiry' ? item.companyname : null, at: item.event_at,
     onClick: () => { setOpened(false); onOpenBoard(item); },
   }));
+  // 충전금: 누르면 그 화면을 열고 '본 줄'로 바꾼다 (상황이 그대로면 회색으로 남고, 충전되면 사라진다)
+  const prepaidBellRows = prepaidList.map((row) => ({
+    ...row, kind: 'p', pending: !seen.includes(row.key),
+    onClick: () => { markSeen(row.key); setOpened(false); onOpenPrepaid(row.admin); },
+  }));
   // 고른 탭의 목록: 처리할 줄이 먼저, 그다음 최근 순 (결재 탭은 결재 문서 · 통제 요청을 줄 색과 태그로 구분)
-  const rows = (shownTab === 'board' ? boardRows : [...eapprRows, ...controlRows]).sort((a, b) => (Number(b.pending) - Number(a.pending))
+  const rows = (shownTab === 'prepaid' ? prepaidBellRows : shownTab === 'board' ? boardRows : [...eapprRows, ...controlRows]).sort((a, b) => (Number(b.pending) - Number(a.pending))
     || (new Date(b.at || 0).getTime() - new Date(a.at || 0).getTime()));
   // 모두 보기: 처리할 것이 있으면 결재함, 아니면 보낸문서함
   const footToInbox = eapprTodo + controlTodo > 0 || (Boolean(eappr) && !summary);
@@ -1342,16 +1419,16 @@ function ApprovalBell({ summary, eappr, board, onOpen, onOpenEappr, onOpenBoard 
       </button>
     </Popover.Target>
     <Popover.Dropdown className={classes.bellPanel}>
-      <div className={classes.bellTabs} role={hasApproval && hasBoard ? 'tablist' : undefined}>
-        {hasApproval && hasBoard ? [['approval', '결재', approvalCount, classes.bellCountA], ['board', '상담게시판', boardCount, classes.bellCountB]].map(([key, text, n, countClass]) =>
+      <div className={classes.bellTabs} role={tabs.length > 1 ? 'tablist' : undefined}>
+        {tabs.length > 1 ? tabs.map(([key, text, n, countClass]) =>
           <button key={key} type="button" role="tab" aria-selected={shownTab === key} className={shownTab === key ? classes.bellTabOn : undefined} onClick={() => setTab(key)}>
             {text} <em className={countClass}>{n}</em>
           </button>)
-          : <span className={classes.bellHead}>{hasBoard ? '상담게시판 알림' : '결재 알림'} <em>{count}</em></span>}
+          : <span className={classes.bellHead}>{tabs[0]?.[4] || '알림'} <em className={tabs[0]?.[0] === 'prepaid' ? classes.bellCountP : undefined}>{count}</em></span>}
       </div>
       {rows.length ? <div className={classes.bellList}>
         {rows.map((row) => <button key={row.key} type="button" onClick={row.onClick}
-          className={`${classes.bellItem} ${row.kind === 'a' ? classes.bellItemA : row.kind === 'b' ? classes.bellItemB : classes.bellItemC} ${row.pending ? classes.bellUnread : classes.bellRead}`}>
+          className={`${classes.bellItem} ${row.kind === 'a' ? classes.bellItemA : row.kind === 'b' ? classes.bellItemB : row.kind === 'p' ? `${classes.bellItemP} ${classes[`bellLevel_${row.level}`] || ''}` : classes.bellItemC} ${row.pending ? classes.bellUnread : classes.bellRead}`}>
           <span className={classes.bellDot} aria-hidden="true" />
           <span className={classes.bellBody}>
             <span className={classes.bellTitle} title={row.title}>{row.title}</span>
@@ -1364,6 +1441,9 @@ function ApprovalBell({ summary, eappr, board, onOpen, onOpenEappr, onOpenBoard 
         </button>)}
       </div> : <div className={classes.bellEmpty}>새 알림이 없습니다.</div>}
       {shownTab === 'board' && <button type="button" className={classes.bellFoot} onClick={() => { setOpened(false); onOpenBoard(null); }}>상담게시판에서 모두 보기 ›</button>}
+      {shownTab === 'prepaid' && <button type="button" className={classes.bellFoot} onClick={() => { setOpened(false); onOpenPrepaid(Boolean(prepaid?.admin)); }}>
+        {prepaid?.admin ? '충전금관리에서 보기 ›' : '충전금내역에서 보기 ›'}
+      </button>}
       {shownTab === 'approval' && hasApproval && <button type="button" className={classes.bellFoot} onClick={() => (footToInbox ? openEappr(null) : openEappr(null, true))}>
         {footToInbox ? '결재대기함에서 모두 보기 ›' : '보낸문서함에서 모두 보기 ›'}
       </button>}

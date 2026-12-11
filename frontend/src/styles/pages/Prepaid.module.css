@@ -16,7 +16,12 @@
 .act { width: 84px; }
 .text { max-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .muted { color: var(--dk-tx-8b95a3, #8b95a3); font-size: 12px; }
+.canceled { color: var(--dk-tx-3b4a62, #3b4a62); font-size: 12px; font-weight: 600; }
 .pager { display: flex; justify-content: center; padding: 10px; border-top: 1px solid var(--dk-ln-edf0f4, #edf0f4); }
+.pagerSplit { align-items: center; justify-content: space-between; gap: 12px; }
+.pagerLeft { display: flex; flex: 1 1 0; align-items: center; gap: 8px; color: var(--dk-tx-64758d, #64758d); font-size: 12px; }
+.pagerLeft b { color: var(--dk-tx-1f2937, #1f2937); font-weight: 700; }
+.sizeSelect { width: 84px; height: 28px !important; padding: 0 6px !important; font-size: 12px !important; }
 
 .chip { display: inline-block; padding: 1px 8px; border-radius: 9px; background: var(--dk-bg-f1f4f8, #f1f4f8); color: var(--dk-tx-4b5b70, #4b5b70); font-size: 11.5px; font-weight: 600; line-height: 18px; white-space: nowrap; }
 .ok { background: var(--dk-bg-e8f5ee, #e8f5ee); color: var(--dk-tx-15803d, #15803d); }
@@ -27,7 +32,7 @@
 .filter { width: 150px !important; }
 
 /* 입력 창 */
-.modalTitle { font-size: 16px; }
+.formBody { display: flex; min-height: 0; flex-direction: column; }
 .form { display: flex; flex-direction: column; gap: 12px; }
 .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
 .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
@@ -45,10 +50,10 @@
 .actions { display: flex; align-items: center; gap: 8px; padding-top: 4px; }
 .grow { flex: 1; }
 .picks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.pick { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 11px 6px; border: 1px solid var(--dk-ln-d5dce6, #d5dce6); border-radius: 6px; background: var(--dk-bg-ffffff, #fff); color: var(--dk-tx-374151, #374151); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+.pick { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 11px 6px; border: 1px solid var(--dk-ln-d5dce6, #d5dce6); border-radius: 10px; background: var(--dk-bg-ffffff, #fff); color: var(--dk-tx-374151, #374151); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
 .pick small { color: var(--dk-tx-8b95a3, #8b95a3); font-size: 11.5px; font-weight: 500; }
 .pickOn { border-color: #e0434b; box-shadow: inset 0 0 0 1px #e0434b; color: var(--dk-tx-c4363f, #c4363f); }
-.history { max-height: 150px; margin: 0; padding: 0; overflow-y: auto; list-style: none; font-size: 12.5px; }
+.history { margin: 0; padding: 0; list-style: none; font-size: 12.5px; }
 .history li { padding: 6px 0; border-bottom: 1px solid var(--dk-ln-eef1f5, #eef1f5); color: var(--dk-tx-4b5b70, #4b5b70); line-height: 1.5; }
 
 /* 고객사: 보낸 요청 */
@@ -57,3 +62,60 @@
 .requests li:last-child { border-bottom: 0; }
 .kpiBtn { height: 26px; margin-top: 2px; padding: 0 12px; border: 0; border-radius: 4px; background: #e0434b; color: #fff; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
 .kpiBtn:disabled { opacity: .45; cursor: not-allowed; }
+
+/* 입력 창 (확인 창 ConfirmDeleteModal 틀 위에) */
+.top { padding-bottom: 16px !important; }
+.top h2 { margin-bottom: 8px !important; }
+.body { display: flex; flex-direction: column; gap: 12px; padding: 0 22px 18px; text-align: left; }
+.iconNavy { background: var(--dk-bg-e8edf5, #e8edf5) !important; box-shadow: 0 0 0 7px var(--dk-ln-f3f6fa, #f3f6fa) !important; color: var(--dk-tx-3b4a62, #3b4a62) !important; }
+.hidden { visibility: hidden; }
+/* 내역을 바꾸는 동안 앞 내역을 흐리게 (표 높이 유지) */
+.stale { opacity: .4; pointer-events: none; transition: opacity .12s; }
+/* 충전 요청 목록 */
+.reqTable td { vertical-align: middle; }
+.money2 { font-weight: 700; font-variant-numeric: tabular-nums; }
+.ai { background: var(--dk-bg-eef0fb, #eef0fb); color: var(--dk-tx-4f46e5, #4f46e5); }
+.cost { width: 90px; }
+
+/* 창 다듬기 (12/09): 묶음 카드 · 칸 안 단위 · 두 가지 전환 · 켜고 끄기 */
+/* 세로 스크롤은 창 가운데(.body) 하나만: 창은 화면 높이에 맞추고 위 제목 · 아래 버튼은 고정 */
+.formContent.formContent { display: flex; flex-direction: column; overflow: hidden; }
+.formBody { display: flex; min-height: 0; flex-direction: column; }
+.form { display: flex; min-height: 0; max-height: calc(100dvh - 10dvh); flex-direction: column; }
+.form .top, .form > div:last-child { flex: none; }
+.body { min-height: 0; flex: 1 1 auto; overflow-y: auto; }
+.body .field input:not([type='checkbox']), .body .field select { height: 38px; border-color: var(--dk-ln-dde3ea, #dde3ea); border-radius: 8px; }
+.help { color: var(--dk-tx-8b95a3, #8b95a3); font-size: 11.5px; font-style: normal; font-weight: 500; line-height: 1.4; }
+.unitBox { position: relative; }
+.unitBox input { padding-right: 38px !important; }
+.unitBox span { position: absolute; top: 0; right: 11px; bottom: 0; display: flex; align-items: center; color: var(--dk-tx-8b95a3, #8b95a3); font-size: 12px; font-weight: 600; pointer-events: none; }
+.card { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px 14px; border: 1px solid var(--dk-ln-e9edf2, #e9edf2); border-radius: 12px; background: var(--dk-bg-fbfcfd, #fbfcfd); }
+.cardHead { display: flex; align-items: baseline; gap: 7px; }
+.cardHead b { color: var(--dk-tx-1e2a3a, #1e2a3a); font-size: 13.5px; font-weight: 800; }
+.cardHead small { color: var(--dk-tx-8b95a3, #8b95a3); font-size: 11.5px; }
+.example { padding: 8px 11px; border-radius: 8px; background: var(--dk-bg-f2f4f7, #f2f4f7); color: var(--dk-tx-4b5b70, #4b5b70); font-size: 12.5px; }
+.example b { color: var(--dk-tx-c4363f, #c4363f); }
+.switchRow { flex-direction: row; align-items: center; justify-content: space-between; cursor: pointer; }
+.switchRow span { display: flex; flex-direction: column; gap: 2px; }
+.switchRow b { color: var(--dk-tx-1e2a3a, #1e2a3a); font-size: 13.5px; font-weight: 800; }
+.switchRow small { color: var(--dk-tx-8b95a3, #8b95a3); font-size: 11.5px; }
+.switch { position: relative; flex: none; width: 40px; height: 22px; margin: 0; border-radius: 11px; background: var(--dk-bg-d5dce6, #d5dce6); cursor: pointer; transition: background-color .15s; appearance: none; }
+.switch::after { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px #0f172a33; content: ''; transition: transform .15s; }
+.switch:checked { background: #e0434b; }
+.switch:checked::after { transform: translateX(18px); }
+.seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 4px; border-radius: 10px; background: var(--dk-bg-f1f3f6, #f1f3f6); }
+.seg button { height: 32px; border: 0; border-radius: 7px; background: transparent; color: var(--dk-tx-6b7889, #6b7889); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+.seg button[aria-selected='true'] { background: var(--dk-bg-ffffff, #fff); color: var(--dk-tx-1e2a3a, #1e2a3a); box-shadow: 0 1px 3px #0f172a1f; }
+.big.big { color: #e0434b; font-size: 17px; font-weight: 800; }
+.hint { min-height: 18px; margin: -2px 0 0; color: var(--dk-tx-8b95a3, #8b95a3); font-size: 12px; line-height: 1.5; text-align: center; }
+.hintBad { color: var(--dk-tx-c4363f, #c4363f); font-weight: 600; }
+/* 고객사 줄 버튼 하나 · 내역 위 [요금 설정] */
+.rowAct { width: 1%; white-space: nowrap; }
+.rowBtn { height: 26px; padding: 0 12px; border: 1px solid var(--dk-ln-d5dce6, #d5dce6); border-radius: 6px; background: var(--dk-bg-ffffff, #fff); color: var(--dk-tx-3b4a62, #3b4a62); font: inherit; font-size: 12px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+.rowBtn:hover { border-color: var(--dk-ln-3b4a62, #3b4a62); background: var(--dk-bg-f2f4f7, #f2f4f7); }
+/* 열 너비 조절 표: 칸보다 긴 글자는 … 로 (전체는 마우스를 올리면) */
+.grid2 th, .grid2 td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.needTag { margin-right: 6px; vertical-align: 1px; }
+/* 충전금관리 위 카드: 설명 줄 없이 제목 · 숫자만 — 네 칸 높이를 같게, 위아래 여백을 고르게 */
+.kpiRow [class*="_kpi_"] { min-height: 78px; justify-content: space-between; gap: 6px !important; padding: 14px 16px !important; }
+.kpiRow [class*="_kpiValue_"] { font-size: 22px; }

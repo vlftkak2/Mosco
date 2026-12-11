@@ -178,7 +178,7 @@ def get_setup(user: dict) -> dict:
         company = _company(cursor, user["companyid"])
         rate = Prepaid.rates(cursor, user["companyid"])
         billing = {k: rate[k] for k in ("prepaid", "issue_fee", "amend_fee", "overdraft", "low_balance")}
-        billing["balance"] = Prepaid.balance_of(cursor, user["companyid"], "TAX") if rate["prepaid"] else None
+        billing["balance"] = Prepaid.balance_of(cursor, user["companyid"]) if rate["prepaid"] else None
     return {
         "configured": bolta.configured(),
         "env": bolta.env(),

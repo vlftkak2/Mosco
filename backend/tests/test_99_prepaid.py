@@ -1,4 +1,5 @@
-"""요금 단가 · 충전금 (0051, 12/08) — 돈이 움직이는 모든 경로. 볼타는 가짜(test_96 의 fake), DB 흐름은 실제.
+"""요금 단가 · 충전금 (0051, 12/08 · 0055 충전금 하나, 12/09) — 돈이 움직이는 모든 경로. 볼타는 가짜(test_96 의 fake), DB 흐름은 실제.
+충전금(원) 하나를 세금계산서와 AI 가 같이 쓴다. AI 는 원가(달러 × 환율) × 배수만큼 차감.
 
 시험이 끝날 때마다 장부를 처음부터 다시 더해 본다 (_audit): 줄마다 저장된 잔액 = 앞줄까지의 합계,
 계산서마다 장부 합계 = 실패면 0 · 아니면 -(발행할 때 단가).
@@ -25,9 +26,8 @@ C = "T01"
 HQ, PLAIN, PW = "prepaid.hq@mosco-test.local", "prepaid.plain@mosco-test.local", "Pp!23456789a"
 USER = {"companyid": C, "companyname": "T01", "email": T01_MASTER, "username": "m", "menuids": ["TAX_INVOICE", "PLAN_USAGE"]}
 ADMIN = "/api/prepaid-admin"
-DEFAULTS = dict(issue_fee=150, amend_fee=150, ai_free=300, overdraft=10000, low_balance=10000, ai_order_cost=5, ai_chat_cost=1,
-                charge_amounts=[50000, 100000, 300000], ai_packs=[{"count": 100, "price": 1000}, {"count": 300, "price": 2500}, {"count": 1000, "price": 7000}],
-                bank_info="시험은행 1-2-3")
+DEFAULTS = dict(issue_fee=150, amend_fee=150, overdraft=10000, low_balance=10000, ai_markup_pct=200, usd_krw=1400,
+                charge_amounts=[50000, 100000, 300000], bank_info="시험은행 1-2-3")
 TODAY = Prepaid._today()
 
 
@@ -53,8 +53,8 @@ class Hq:
     def __call__(self, method, path, **kw):
         return self.api.client.request(method, ADMIN + path, headers=self.headers, **kw)
 
-    def entry(self, qty, kind="TAX", entrytype="CHARGE", companyid=C, expect=200, **kw):
-        body = {"companyid": companyid, "kind": kind, "entrytype": entrytype, "qty": qty, "request_key": uuid.uuid4().hex, "memo": "시험", **kw}
+    def entry(self, qty, entrytype="CHARGE", companyid=C, expect=200, **kw):
+        body = {"companyid": companyid, "entrytype": entrytype, "qty": qty, "request_key": uuid.uuid4().hex, "memo": "시험", **kw}
         response = self("POST", "/entries", json=body)
         assert response.status_code == expect, response.text
         return response.json()
@@ -66,12 +66,16 @@ class Hq:
 
 
 def _audit(companyid=C):
-    for kind in ("TAX", "AI"):
-        total = 0
-        for row in rows("SELECT * FROM prepaid_ledger01t WHERE companyid = %s AND kind = %s ORDER BY ledgerid", (companyid, kind)):
-            total += row["qty"]
-            assert row["balance"] == total, row
-            assert row["vat"] == Prepaid.vat_of(row["supplyamt"])
+    with db.connect() as connection, connection.cursor() as cursor:   # 잔액은 마지막 줄 = 전체 합계
+        cursor.execute("SELECT COALESCE(SUM(qty), 0) FROM prepaid_ledger01t WHERE companyid = %s", (companyid,))
+        summed = cursor.fetchone()[0]
+        assert Prepaid.balance_of(cursor, companyid) == summed
+    total = 0
+    for row in rows("SELECT * FROM prepaid_ledger01t WHERE companyid = %s ORDER BY ledgerid", (companyid,)):
+        total += row["qty"]
+        assert row["balance"] == total, row                   # 계산서 · AI 가 한 잔액
+        assert row["vat"] == Prepaid.vat_of(row["supplyamt"])
+        assert row["kind"] == "TAX" or (row["entrytype"], row["supplyamt"]) == ("USE", 0) and row["qty"] < 0 < row["cost_krw"], row
     for row in rows("""SELECT t.invoiceno, t.status, t.fee, SUM(p.qty) AS net FROM prepaid_ledger01t p
                          JOIN taxinvoice01t t ON t.companyid = p.companyid AND t.clientref = p.refkey
                         WHERE p.companyid = %s AND p.kind = 'TAX' GROUP BY 1, 2, 3""", (companyid,)):
@@ -93,9 +97,9 @@ def hq(api, fake):  # noqa: F811
     security.invalidate_all_access_cache()
 
 
-def bal(kind="TAX", companyid=C):
+def bal(companyid=C):
     with db.connect() as connection, connection.cursor() as cursor:
-        return Prepaid.balance_of(cursor, companyid, kind)
+        return Prepaid.balance_of(cursor, companyid)
 
 
 def ledger(kind="TAX"):
@@ -148,7 +152,7 @@ def test_rate_default_exception_zero_and_past_invoices_keep_price(api, hq):
 
 def test_bad_rates_are_refused(hq):
     for bad in ({"issue_fee": -1}, {"issue_fee": 1.5}, {"issue_fee": None}, {"charge_amounts": []}, {"charge_amounts": [0]},
-                {"ai_packs": [{"count": 100, "price": 1}, {"count": 100, "price": 2}]}, {"ai_packs": [{"count": 0, "price": 1}]}, {"overdraft": -5}):
+                {"ai_markup_pct": 50}, {"ai_markup_pct": 1001}, {"usd_krw": 0}, {"overdraft": -5}):
         assert hq("PUT", "/rates", json={**DEFAULTS, **bad}).status_code in (400, 422), bad
     assert hq("GET", "/rates").json()["default"]["issue_fee"] == 150
     for company in ("001", "NOPE", "*"):                       # 모스코 · 없는 회사 · 기본값 행에는 고객사 설정 · 충전 불가
@@ -276,7 +280,7 @@ def test_parallel_webhooks_return_once(api, hq):
 
 # ── 4. 충전 · 정정 · 환불 ───────────────────────────────────────────
 def test_request_approve_reject_cancel(api, hq):
-    body = {"kind": "TAX", "qty": 100000, "depositor": " 대한  스틸 "}
+    body = {"qty": 100000, "depositor": " 대한  스틸 "}
     assert "충전식" in api.post("/api/prepaid/my/requests", json=body).json()["detail"]           # 후불 고객사
     hq.rate()
     assert api.post("/api/prepaid/my/requests", json={**body, "qty": 70000}).status_code == 400   # 정해진 금액만
@@ -286,7 +290,7 @@ def test_request_approve_reject_cancel(api, hq):
     rid = made["requestid"]
     assert api.post(f"/api/prepaid/my/requests/{rid}/cancel", T02_MASTER).status_code == 400      # 남의 요청
     assert bal() == 0                                          # 요청만으로는 잔액이 늘지 않는다
-    hq.entry(100000, kind="AI", requestid=rid, expect=404)     # 종류가 다름
+    hq.entry(50000, requestid=rid, expect=400)                 # 요청과 다른 금액
     hq.entry(100000, companyid="T02", requestid=rid, expect=404)
     hq.entry(100000, requestid=rid)
     hq.entry(100000, requestid=rid, expect=400)                # 두 번 승인 불가
@@ -298,22 +302,24 @@ def test_request_approve_reject_cancel(api, hq):
     assert hq("POST", f"/requests/{rid}/reject", json={"memo": ""}).status_code == 400
     assert hq("POST", f"/requests/{rid}/reject", json={"memo": "입금 없음"}).status_code == 200
     hq.entry(100000, requestid=rid, expect=400)
+    my = lambda: ok(api.get("/api/prepaid/my", params={"date_from": "2026-11-01", "date_to": "2026-12-31"}))["requests"]  # noqa: E731
+    got = my()                                                 # 방금 반려된 요청은 사유를 보도록 남는다
+    assert [(r["status"], r["memo"]) for r in got] == [("REJECTED", "입금 없음")]
     rid = ok(api.post("/api/prepaid/my/requests", json=body))["requestid"]
+    assert [r["status"] for r in my()] == ["PENDING"]          # 대기 중인 것만
     ok(api.post(f"/api/prepaid/my/requests/{rid}/cancel"))
     hq.entry(100000, requestid=rid, expect=400)
-    assert bal() == 100000
-    got = ok(api.get("/api/prepaid/my", params={"date_from": "2026-11-01", "date_to": "2026-12-31"}))["requests"]
-    assert [r["status"] for r in got] == ["CANCELED", "REJECTED", "DONE"] and got[1]["memo"] == "입금 없음"
+    assert bal() == 100000 and my() == []                      # 취소 · 완료는 칸에 남지 않는다
 
 
 def test_request_approved_by_six_people_at_once(api, hq):
     hq.rate()
-    rid = ok(api.post("/api/prepaid/my/requests", json={"kind": "TAX", "qty": 50000, "depositor": "a"}))["requestid"]
+    rid = ok(api.post("/api/prepaid/my/requests", json={"qty": 50000, "depositor": "a"}))["requestid"]
     done = []
 
     def run():
         try:
-            done.append(Prepaid.add_entry("x", {"companyid": C, "kind": "TAX", "entrytype": "CHARGE", "qty": 50000, "requestid": rid,
+            done.append(Prepaid.add_entry("x", {"companyid": C, "entrytype": "CHARGE", "qty": 50000, "requestid": rid,
                                                 "request_key": uuid.uuid4().hex}))
         except ValueError:
             pass
@@ -321,10 +327,10 @@ def test_request_approved_by_six_people_at_once(api, hq):
     assert len(done) == 1 and bal() == 50000
 
 
-def test_double_click_cancel_payback_gift(api, hq):
+def test_double_click_cancel_payback(api, hq):
     key = uuid.uuid4().hex
     hq.entry(100000, request_key=key)
-    response = hq("POST", "/entries", json={"companyid": C, "kind": "TAX", "entrytype": "CHARGE", "qty": 100000, "request_key": key})
+    response = hq("POST", "/entries", json={"companyid": C, "entrytype": "CHARGE", "qty": 100000, "request_key": key})
     assert response.status_code in (400, 409) and bal() == 100000
     send(api)
     charge, use = (one("SELECT ledgerid FROM prepaid_ledger01t WHERE companyid = %s AND entrytype = %s", (C, t))["ledgerid"] for t in ("CHARGE", "USE"))
@@ -336,8 +342,8 @@ def test_double_click_cancel_payback_gift(api, hq):
     hq.entry(9851, entrytype="PAYBACK", expect=400)
     hq.entry(100, entrytype="PAYBACK", memo="", expect=400)
     hq.entry(850, entrytype="PAYBACK")
-    hq.entry(1000, entrytype="GIFT")
-    assert bal() == 10000
+    hq.entry(1000, entrytype="GIFT", expect=422)               # 무상 지급은 없앴다 (입금 충전 · 환불만)
+    assert bal() == 9000
     hq.entry(100, ledgerdate=(TODAY + timedelta(days=1)).isoformat(), expect=400)
     for qty in (0, -5, 100_000_001):
         hq.entry(qty, expect=422)
@@ -366,80 +372,77 @@ def test_ledger_cannot_be_edited_even_by_sql(hq):
     assert bal() == 1000
 
 
-# ── 5. AI 횟수 ─────────────────────────────────────────────────────
-def ai(feature="ORDER", rid=None):
+# ── 5. AI 비용 ─────────────────────────────────────────────────────
+def ai(feature="ORDER", rid=None, usd=0.01):
     with db.connect() as connection, connection.cursor() as cursor:
         message = Prepaid.ai_check(cursor, C, feature)
         if not message:
-            Prepaid.ai_use(cursor, C, feature, rid or uuid.uuid4().hex, T01_MASTER)
+            Prepaid.ai_use(cursor, C, feature, rid or uuid.uuid4().hex, T01_MASTER, usd)
         return message
 
 
-def state():
-    with db.connect() as connection, connection.cursor() as cursor:
-        s = Prepaid.ai_state(cursor, C)
-        return s["free_left"], s["balance"]
+def ai_rows():
+    return [(r["qty"], r["cost_krw"], r["refno"]) for r in rows("SELECT * FROM prepaid_ledger01t WHERE companyid = %s AND kind = 'AI' ORDER BY ledgerid", (C,))]
 
 
-def test_ai_free_first_then_paid_then_blocked(api, hq):
-    assert ai() is None and ledger("AI") == []                 # 후불은 기존 한도 방식 그대로
-    hq.rate(ai_free=12)
+def test_ai_cost_times_markup_from_one_wallet(api, hq):
+    assert ai() is None and ai_rows() == []                    # 후불은 기존 한도 방식 그대로 (차감 없음)
+    hq.rate()
+    assert "잔액" in ai()                                       # 충전식인데 잔액 0원 → 막힘
+    hq.entry(1000)
     ai("ORDER", "same")
     ai("ORDER", "same")                                        # 같은 요청은 한 번만
-    assert state() == (7, 0)
-    ai("CHAT")
+    assert ai_rows() == [(-28, 14, "AI 주문서인식")] and bal() == 972   # 0.01달러 × 1,400원 = 14원 원가 × 2배
+    ai("CHAT", usd=0.0001234)                                  # 0.17원 원가 → 원 단위 올림 1원, 차감 0.35원 → 1원
+    ai(usd=0)                                                  # 비용 0 이면 기록하지 않는다
+    assert ai_rows()[1:] == [(-1, 1, "AI 업무비서")] and bal() == 971
+    assert hq("PUT", "/rates", json={**DEFAULTS, "ai_markup_pct": 300, "usd_krw": 1500}).status_code == 200
     ai()
-    assert state() == (1, 0) and "부족" in ai()
-    assert ai("CHAT") is None and state() == (0, 0) and "부족" in ai("CHAT")
-    hq.entry(150, kind="AI", expect=400)                       # 묶음에 없는 횟수
-    hq.entry(100, kind="AI")
-    row = one("SELECT * FROM prepaid_ledger01t WHERE companyid = %s AND kind = 'AI' AND entrytype = 'CHARGE'", (C,))
-    assert (row["supplyamt"], row["vat"]) == (1000, 100)
-    hq.rate(ai_free=14)                                        # 무료 2회 남음 + 5회 필요 → 2 무료 · 3 충전
-    ai()
-    assert state() == (0, 97) and bal() == 0                   # 계산서 잔액과 섞이지 않는다
-    with db.connect() as connection, connection.cursor() as cursor:   # 지난달 사용은 이번 달 무료 횟수에서 안 빠진다
-        cursor.execute("SELECT set_config('mosco.skip_close_check', 'on', true)")
-        cursor.execute("UPDATE prepaid_ledger01t SET ledgerdate = %s WHERE companyid = %s AND entrytype = 'USE'", (TODAY.replace(day=1) - timedelta(days=1), C))
-    assert state() == (14, 97)
-
-
-def test_ai_request_keeps_quoted_price(api, hq):
-    hq.rate()
-    rid = ok(api.post("/api/prepaid/my/requests", json={"kind": "AI", "qty": 300, "depositor": "a"}))["requestid"]
-    hq("PUT", "/rates", json={**DEFAULTS, "ai_packs": [{"count": 300, "price": 9000}]})
-    hq.entry(300, kind="AI", requestid=rid)
-    row = one("SELECT * FROM prepaid_ledger01t WHERE companyid = %s", (C,))
-    assert (row["qty"], row["supplyamt"], row["vat"]) == (300, 2500, 250)
+    assert ai_rows()[-1][:2] == (-45, 15) and bal() == 926
+    ai(usd=1)                                                  # 남은 잔액보다 비싸도 이미 끝난 요청은 차감 (마이너스)
+    assert bal() == 926 - 4500 and "잔액" in ai("CHAT")
+    send(api)                                                  # 계산서는 마이너스 한도 안에서 같은 잔액으로
+    assert bal() == 926 - 4500 - 150
+    span = {"date_from": TODAY.isoformat(), "date_to": TODAY.isoformat()}
+    mine = ok(api.get("/api/prepaid/my/history", params=span))["items"]
+    admin = hq("GET", "/history", params={**span, "companyid": C}).json()["items"]
+    assert "cost_krw" not in mine[1] and admin[1]["cost_krw"] == 1500 and mine[1]["qty"] == -4500   # 원가는 모스코 화면에만
+    month = next(m for m in ok(api.get("/api/prepaid/my", params=span))["months"] if m["current"])
+    assert (month["ai"], month["ai_count"], month["tax"], month["tax_count"]) == (28 + 1 + 45 + 4500, 4, 150, 1)
 
 
 def test_real_order_and_chat_records(hq):
-    """실제 예약 · 기록 함수로: 처리 중인 요청까지 세고, 성공만 차감, 실패는 0."""
-    hq.rate(ai_free=10)
+    """실제 예약 · 기록 함수로: 성공만 원가 × 배수 차감, 실패는 0, 잔액 0원이면 새 요청을 받지 않는다."""
+    hq.rate()
+    hq.entry(1000)
     made = []
     for _ in range(2):
         rid = str(uuid.uuid4())
         made.append((rid, AIOrder._reserve_request(C, "T01", T01_MASTER, uuid.uuid4().hex, rid)["request_hash"]))
-    with pytest.raises(AIOrder.AIOrderError, match="부족"):     # 두 건 처리 중(10회) → 세 번째는 거절
-        AIOrder._reserve_request(C, "T01", T01_MASTER, uuid.uuid4().hex, str(uuid.uuid4()))
-    with pytest.raises(AIChat.AIChatError, match="부족"):
-        AIChat._reserve(C, "T01", "m", T01_MASTER, str(uuid.uuid4()), "q")
     for index, (rid, request_hash) in enumerate(made):
         AIOrder._create_analysis_audit(request_id=rid, companyid=C, companyname="T01", username="m", user_email=T01_MASTER, filename="a.pdf", file_sha256="0" * 64)
-        usage = AIOrder._record_usage(request_hash, None, index == 0)
+        usage = {**AIOrder._record_usage(request_hash, None, index == 0), "estimated_cost_usd": 0.01}
         if index == 0:
             AIOrder._update_analysis_audit(C, rid, "response_received", usage=usage)
-            assert state() == (10, 0)
+            assert bal() == 1000                               # 성공이 확정되기 전에는 빼지 않는다
             AIOrder._update_analysis_audit(C, rid, "succeeded", usage=usage, extraction={})
         else:
-            AIOrder._update_analysis_audit(C, rid, "failed_unknown", error_type="x")
-    assert state() == (5, 0) and AIOrder.month_quota(C)["prepaid"]["free_left"] == 5
-    zero = {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0, "api_calls": 1}
+            AIOrder._update_analysis_audit(C, rid, "failed_unknown", usage=usage, error_type="x")
+    assert bal() == 972 and AIOrder.month_quota(C)["prepaid"]["balance"] == 972
+    tokens = {"input_tokens": 20000, "cached_input_tokens": 0, "output_tokens": 3000, "reasoning_tokens": 0, "api_calls": 1}
+    costs = []
     for success in (True, False):
         rid = str(uuid.uuid4())
         AIChat._reserve(C, "T01", "m", T01_MASTER, rid, "q")
-        AIChat._finish(rid, zero, success, [])
-    assert state() == (4, 0)
+        costs.append(AIChat._finish(rid, tokens, success, []))
+    with db.connect() as connection, connection.cursor() as cursor:
+        price = Prepaid.ai_price(Prepaid.rates(cursor, C), costs[0])[0]
+    assert price > 0 and bal() == 972 - price                  # 실패한 대화는 토큰을 썼어도 고객사 충전금에서는 안 뺀다
+    hq.entry(bal(), entrytype="PAYBACK")
+    with pytest.raises(AIOrder.AIOrderError, match="잔액"):
+        AIOrder._reserve_request(C, "T01", T01_MASTER, uuid.uuid4().hex, str(uuid.uuid4()))
+    with pytest.raises(AIChat.AIChatError, match="잔액"):
+        AIChat._reserve(C, "T01", "m", T01_MASTER, str(uuid.uuid4()), "q")
 
 
 # ── 6. 조회 · 권한 · 회사 분리 ──────────────────────────────────────
@@ -452,20 +455,20 @@ def test_screens_agree_with_ledger_and_month_end_bill(api, hq):
     webhook(api, event(pre))
     webhook(api, event(send(api)["invoiceno"], False))
     body = ok(api.get("/api/prepaid/my", params={"date_from": "2026-11-01", "date_to": TODAY.isoformat()}))
-    assert body["tax"]["balance"] == 49850 and sum(m["tax"] for m in body["months"]) == 300 and sum(m["tax_count"] for m in body["months"]) == 2
+    assert body["balance"] == 49850 and sum(m["tax"] for m in body["months"]) == 300 and sum(m["tax_count"] for m in body["months"]) == 2
     usage = ok(api.get("/api/taxinvoice/usage", params={"ym": "2026-11"}))
     assert (usage["issued"], usage["failed"], usage["count"], usage["fee"]) == (2, 1, 2, 300)
     row = next(r for r in TaxInvoiceUsage.report(date(2026, 11, 1), date(2026, 11, 30))["companies"] if r["companyid"] == C)
     assert (row["total_fee"], row["total_bill"], row["total_count"], row["total_failed"]) == (300, 150, 2, 1)   # 이미 뺀 150원은 월말에 또 청구하지 않는다
-    span = {"kind": "TAX", "date_from": TODAY.isoformat(), "date_to": TODAY.isoformat()}
+    span = {"date_from": TODAY.isoformat(), "date_to": TODAY.isoformat()}
     page = ok(api.get("/api/prepaid/my/history", params={**span, "size": 2}))
-    assert page["total"] == {"count": 4, "charged": 50000, "used": 150, "free": 0} and len(page["items"]) == 2
+    assert page["total"] == {"count": 4, "charged": 50000, "used": 150} and len(page["items"]) == 2
     second = ok(api.get("/api/prepaid/my/history", params={**span, "size": 2, "page": 2}))["items"]
     assert second[-1]["who"] == "운영사" and second[-1]["entrytype"] == "CHARGE"
     assert hq("GET", "/history", params={**span, "companyid": C}).json()["items"][-1]["who"] == "충전담당"
     listed = hq("GET", "").json()["items"]
     mine = next(i for i in listed if i["companyid"] == C)
-    assert (mine["balance"], mine["status"]) == (49850, "정상") and not any(i["companyid"] == "001" for i in listed)
+    assert (mine["balance"], mine["prepaid"], mine["low"]) == (49850, True, False) and not any(i["companyid"] == "001" for i in listed)
     setup = ok(api.get("/api/taxinvoice/setup"))["billing"]
     assert (setup["prepaid"], setup["balance"], setup["issue_fee"]) == (True, 49850, 150)
 
@@ -473,7 +476,7 @@ def test_screens_agree_with_ledger_and_month_end_bill(api, hq):
 def test_permissions_and_company_isolation(api, hq):
     hq.entry(50000)
     calls = [("GET", "", {}), ("GET", "/rates", {}), ("PUT", "/rates", {"json": DEFAULTS}), ("PUT", "/rates/T01", {"json": {"prepaid": True, "issue_fee": 0}}),
-             ("POST", "/entries", {"json": {"companyid": C, "kind": "TAX", "entrytype": "CHARGE", "qty": 1, "request_key": "x" * 8}}),
+             ("POST", "/entries", {"json": {"companyid": C, "entrytype": "CHARGE", "qty": 1, "request_key": "x" * 8}}),
              ("POST", "/entries/1/cancel", {"json": {"memo": "x"}}), ("POST", "/requests/1/reject", {"json": {"memo": "x"}})]
     execute("""INSERT INTO usermenupermission01t (companyid, useremail, menuid, useyn, createdby) VALUES ('T01', %s, 'PREPAID_BALANCE', 'Y', 'pytest')
                ON CONFLICT DO NOTHING""", (T01_MASTER,))        # 고객사 계정에 메뉴 행을 억지로 넣어도
@@ -487,7 +490,7 @@ def test_permissions_and_company_isolation(api, hq):
     span = {"date_from": TODAY.isoformat(), "date_to": TODAY.isoformat()}
     assert api.get("/api/prepaid/my", T01_NOMENU, params=span).status_code == 403
     other = ok(api.get("/api/prepaid/my", T02_MASTER, params={**span, "companyid": C}))
-    assert other["tax"]["balance"] == 0 and not other["prepaid"]
+    assert other["balance"] == 0 and not other["prepaid"]
     assert ok(api.get("/api/prepaid/my/history", T02_MASTER, params={**span, "companyid": C}))["items"] == []
     assert bal() == 50000
 
@@ -536,3 +539,57 @@ def test_random_days(api, hq, fake, seed):  # noqa: F811
             fee = rng.choice([0, 90, 150, 201])
             hq.rate(issue_fee=fee)
         assert bal() == expected, action
+
+
+# ── 8. 충전금관리 목록: 서버에서 검색 · 보기 · 쪽 나누기 ─────────────────────
+def test_admin_list_search_filter_and_pages(api, hq):
+    hq.entry(5000)                                             # T01: 충전식 · 잔액 5,000 < 부족 기준 10,000 → 충전 필요
+    def get(**params):
+        response = hq("GET", "", params=params)
+        assert response.status_code == 200, response.text
+        return response.json()
+    every = get(size=100)
+    assert every["total"] == len(every["items"]) and every["summary"]["customers"] == every["total"]
+    low = get(status="low", size=100)
+    assert [i["companyid"] for i in low["items"] if i["companyid"] in ("T01", "T02")] == ["T01"] and all(i["low"] for i in low["items"])
+    assert all(not i["prepaid"] for i in get(status="postpaid", size=100)["items"])
+    assert [i["companyid"] for i in get(q="T01")["items"]] == ["T01"] and get(q="%")["total"] == 0   # % 는 글자 그대로
+    one_page = get(size=1, page=2)
+    assert len(one_page["items"]) == 1 and one_page["total"] == every["total"] and one_page["items"][0]["companyid"] == every["items"][1]["companyid"]
+    assert hq("GET", "", params={"status": "nope"}).status_code == 422
+    rid = ok(api.post("/api/prepaid/my/requests", json={"qty": 50000, "depositor": "a"}))["requestid"]
+    asked = get(q="T02")                                       # 다른 고객사만 보는 쪽에서도 요청은 보인다
+    assert [(r["requestid"], r["companyname"], r["balance"]) for r in asked["requests"]] == [(rid, one("SELECT companyname FROM company01t WHERE companyid = 'T01'")["companyname"], 5000)]
+
+
+# ── 9. 헤더 종 충전금 알림: 고객사 단계 · 모스코 충전 필요 고객사 · 충전 요청 ─────────────
+def test_need_level_rules():
+    lv = Prepaid.need_level
+    assert lv(False, -99999, 150, 0, 10000) is None                    # 후불은 알리지 않는다
+    assert lv(True, 20000, 150, 10000, 10000) is None
+    assert lv(True, 9999, 150, 10000, 10000) == "low"
+    assert lv(True, 0, 150, 10000, 10000) == "empty"                    # 0원 → AI 멈춤 (정발행은 마이너스 허용으로 아직 됨)
+    assert lv(True, -9851, 150, 10000, 10000) == "limit"                # 다음 정발행이 -10,000 을 넘음
+    assert lv(True, 100, 150, 0, 0) == "limit"                          # 잔액은 있어도 1건 이용료보다 적고 허용 0원
+
+
+def test_alerts_mine_and_admin(api, hq):
+    mine = lambda: ok(api.get("/api/prepaid/my/alert"))              # noqa: E731
+    def admin():
+        response = hq("GET", "/alerts")
+        assert response.status_code == 200, response.text
+        found = [c for c in response.json()["companies"] if c["companyid"] in ("T01", "T02")]
+        return [(c["companyid"], c["level"]) for c in found], response.json()
+    assert mine()["level"] is None and admin()[0] == []                # 후불
+    hq.entry(20000)
+    assert mine()["level"] is None and admin()[0] == []
+    hq.entry(15000, "PAYBACK")                                          # 5,000 < 부족 기준 10,000
+    assert (mine()["level"], mine()["balance"]) == ("low", 5000) and admin()[0] == [("T01", "low")]
+    hq.entry(5000, "PAYBACK")                                           # 0원
+    assert mine()["level"] == "empty" and admin()[0] == [("T01", "empty")]
+    hq.rate(overdraft=0)                                                # 허용 0원 → 정발행도 막힘
+    assert mine()["level"] == "limit" and admin()[0] == [("T01", "limit")]
+    assert hq("GET", "", params={"status": "low", "q": "T01"}).json()["total"] == 1   # 목록 '충전 필요'도 같은 기준
+    rid = ok(api.post("/api/prepaid/my/requests", json={"qty": 50000, "depositor": "a"}))["requestid"]
+    assert mine()["pending"] == 1 and rid in [r["requestid"] for r in admin()[1]["requests"]]
+    assert api.get(ADMIN + "/alerts").status_code in (401, 403)        # 고객사는 모스코 알림을 못 본다

@@ -317,6 +317,14 @@
 .bellItemC .bellTag { background: var(--sh-ctb); color: var(--sh-ct); }
 .bellItemB.bellUnread { background: var(--sh-pop); } .bellItemB.bellUnread .bellDot { background: #0f9d76; }
 .bellItemB .bellTag { background: color-mix(in srgb, #0f9d76 12%, transparent); color: #0b8a67; }
+/* 충전금: 단계마다 색 (잔액 부족 = 주황, 잔액 없음 · 발행 불가 = 빨강, 충전 요청 = 남색) */
+.bellItemP { --bp: #d9822b; }
+.bellItemP.bellLevel_empty, .bellItemP.bellLevel_limit { --bp: #e0434b; }
+.bellItemP.bellLevel_request { --bp: #3b4a62; }
+[data-steel-theme='dark'] .bellItemP.bellLevel_request { --bp: #8fa3c4; }
+.bellItemP.bellUnread { background: var(--sh-pop); } .bellItemP.bellUnread .bellDot { background: var(--bp); }
+.bellItemP .bellTag { background: color-mix(in srgb, var(--bp) 13%, transparent); color: var(--bp); }
+.bellHead em.bellCountP, .bellTabOn em.bellCountP { background: color-mix(in srgb, #e0434b 12%, transparent); color: #c4363f; }
 .bellRead .bellTitle { color: var(--sh-t2); font-weight: 500; }
 .bellSub { display: flex; min-width: 0; align-items: center; gap: 6px; margin-top: 2px; color: var(--sh-t3); font-size: 11.5px; line-height: 17px; white-space: nowrap; }
 .bellSub > span, .bellSub > b { overflow: hidden; text-overflow: ellipsis; }
