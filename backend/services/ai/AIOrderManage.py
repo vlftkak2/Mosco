@@ -609,6 +609,8 @@ def save_stock_matches(companyid, orderid, lineno, sources, actor=None):
         already = {(r["stocksourcetype"], r["stocksourceno"], int(r["stocksourceline"])) for r in cur.fetchall()}
 
         if normalized:
+            # 재고 저장들과 같은 회사 재고 잠금: 매출 · 이동 · 가공이 '주문 연결 없음'을 확인한 직후 연결돼 빈 재고에 연결이 남지 않게
+            cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"stand-stock:{companyid}",))
             tuples_sql = ",".join(["(%s,%s,%s)"] * len(normalized))
             params = [companyid]
             for source in normalized:

@@ -420,6 +420,7 @@ export default function MainLayout({ children }) {
       localStorage.setItem('user_companyname', data.user_companyname);
       localStorage.setItem('user_authority', data.user_authority);   // 모스코 MASTER 는 다른 사업장에선 관리자(SUBMASTER)
       try { localStorage.setItem(`last_login_company:${String(data.user_email || '').toLowerCase()}`, data.user_company); } catch { /* 기억 못 해도 전환은 한다 */ }
+      clearAIOrderDraft();   // 예전 사업장에서 넘긴 '저장 전' 주문은 새 사업장으로 가져가지 않는다
       clearAllDirty();
       window.location.assign(next);
     } catch (error) {

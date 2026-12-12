@@ -1609,6 +1609,10 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
     with _connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"ai-plan:{companyid}",))
         if status == "CONFIRMED" and raw["kind"] == "STOCK":
+            # 재고 저장들(매출 · 매입 · 이동 · 가공 · 반품 · 기초재고)과 같은 회사 재고 잠금 (그쪽은 이 잠금을 잡은 뒤 '계획 연결'을 검사한다).
+            # 이 잠금이 없으면 그쪽 검사를 통과한 직후 계획이 확정되고, 그쪽이 같은 재고를 써 버려 빈 재고에 계획이 남는다.
+            # 잠금 순서: ai-plan → stand-stock → 재고 행 (재고 저장 쪽은 ai-plan 을 잡지 않으므로 교착 없음)
+            cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"stand-stock:{companyid}",))
             # 확정이 쓰는 재고 줄을 먼저 잠그고(정렬 순서 · 재고 저장들과 같은 순서) 지금 남은 양을 다시 본다.
             # 잠그지 않으면 같은 순간의 매입반품 · 매출 · 가공이 '계획 연결 없음'으로 통과해, 반품되거나 비어 버린 재고에 계획이 확정될 수 있다.
             uses = {}
