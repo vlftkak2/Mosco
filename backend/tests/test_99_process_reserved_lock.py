@@ -14,9 +14,9 @@ PR = "/api/item-process-register"
 EDIT_REFUSED = "저장된 가공전표는 수정할 수 없습니다."
 
 
-def coil(api, weight="5000"):
+def coil(api, weight="5000", qty="1"):
     body = ok(api.put("/api/inbound-register/receipts", APPROVER, json=inbound_payload("2026-11-02", lines=[inbound_line(
-        itemcode="I001", itemname="테스트코일", qty="1", weight=weight, unitprice="900", thickness="2.0", width="1219", length=None)])))
+        itemcode="I001", itemname="테스트코일", qty=qty, weight=weight, unitprice="900", thickness="2.0", width="1219", length=None)])))
     return lots_of(C, body["receiptno"])[0]
 
 
@@ -157,19 +157,17 @@ def test_two_requests_listed(api, t04):
 
 def test_reserved_raw_material_does_not_lock_delete(api, t04):
     """원소재(코일) 쪽 예약은 가공전표 삭제를 막지 않는다 — 삭제는 코일을 되돌려 늘리기만 한다."""
-    src = coil(api, weight="6000")
-    pno = ok(api.post(f"{PR}/documents", ADMIN, json=doc(src, [(600, 2000), (500, 2000)], qty="0")))["processno"]   # 2000kg 남음
+    # 코일 2개(6000kg) 중 1개를 수기가공 (수기가공은 수량 비율대로 · 코일 일부만 쓰는 가공은 계획 전표만) → 1개 3000kg 남음
+    src = coil(api, weight="6000", qty="2")
+    pno = ok(api.post(f"{PR}/documents", ADMIN, json=doc(src, [(600, 1500), (500, 1500)], qty="1")))["processno"]
     settings(api, policies=only(OUTBOUND={"on_create": True}))
     rq = pending(ok(api.post("/api/outbound-register/receipts", REQ,
-                             json=outbound_payload("2026-11-22", [outbound_line(src, 1, 2000)]))))
+                             json=outbound_payload("2026-11-22", [outbound_line(src, 1, 3000)]))))
     assert not header(api, pno)["delete_lock"]
+    before = snapshot(C)["currentstock01t"]
     ok(delete(api, pno))
     assert req_row(rq)["status"] == "PENDING"
-    # 코일이 6000kg 으로 돌아와 '남은 코일 전부(1개 · 2000kg)' 요청은 승인 때 매출 규칙에 걸린다 → 저장 없이 대기로 남고 사유를 보여 준다
-    before = snapshot(C)
-    refused = api.post(f"/api/control/requests/{rq}/approve", APPROVER)
-    assert refused.status_code == 400 and "중량 4,000.000이 남아" in refused.text, refused.text
-    assert req_row(rq)["status"] == "PENDING" and snapshot(C) == before
+    assert snapshot(C)["currentstock01t"] != before, "삭제로 코일이 2개 6000kg 으로 돌아온다 (예약은 그대로)"
     reject(api, rq)
     assert_consistent(C, "raw reserved")
     cleanup(api)

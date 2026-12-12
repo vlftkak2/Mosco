@@ -47,6 +47,11 @@ def t04():
                           FROM customer01t WHERE companyid = 'T01' AND customercode IN ('C001','C002','V001','P001','X001')""", (C, NAME))
         cursor.execute("""INSERT INTO itemcode01t (companyid, companyname, itemcode, itemname, itemtypecode, itemtypecodenm, use_yn)
                           SELECT %s, %s, itemcode, itemname, itemtypecode, itemtypecodenm, use_yn FROM itemcode01t WHERE companyid = 'T01'""", (C, NAME))
+        # 품목 가공규칙도 T01 과 같게 (수기가공 서버 검사가 규칙에 없는 규격 변경을 막는다)
+        cursor.execute("""INSERT INTO itemprocessrule01t (companyid, companyname, itemcode, itemname, itemtypecode, itemtypecodenm,
+                                                          processid, processnm, thicknessyn, widthyn, lengthyn, created_by)
+                          SELECT %s, %s, itemcode, itemname, itemtypecode, itemtypecodenm, processid, processnm, thicknessyn, widthyn, lengthyn, 'pytest'
+                          FROM itemprocessrule01t WHERE companyid = 'T01'""", (C, NAME))
         cursor.execute("SELECT menuid FROM menucatalog01t WHERE access_scope = 'COMPANY' AND assignable AND useyn = 'Y'")
         all_menus = [r[0] for r in cursor.fetchall()]
         for index, (email, authority, menus) in enumerate(((ADMIN, "SUBMASTER", all_menus), (APPROVER, "USER", WORK_MENUS),
