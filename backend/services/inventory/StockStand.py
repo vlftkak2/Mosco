@@ -1,6 +1,7 @@
 from psycopg2.extras import execute_values
 from services.ai.stock_links import ensure_not_linked, linked_orders_sql
 from services.control import reservation as reservation_module
+import idempotency
 import logging
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
@@ -64,6 +65,7 @@ class StandItemInput(BaseModel):
 class StandSaveRequest(BaseModel):
     standdate: date
     items: list[StandItemInput] = Field(min_length=1, max_length=10000)
+    request_key: str | None = Field(default=None, max_length=64)   # 중복 저장 방지 (저장 버튼을 두 번 눌러도 한 번만, 12/12)
 
 
 class StandPriceInput(BaseModel):
@@ -333,10 +335,12 @@ def _calculate_amounts(qty, length, weight, unitprice, unit: str, price_bases: d
     return supply, tax, supply + tax
 
 
-def save_stand_items(companyid: str, companyname: str, standdate: date, items: list[dict], actor: str | None = None):
+def save_stand_items(companyid: str, companyname: str, standdate: date, items: list[dict], actor: str | None = None,
+                     request_key: str | None = None):
     try:
         with _connect() as connection, connection.cursor() as cursor:
             cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"stand-stock:{companyid}",))
+            idempotency.claim(cursor, companyid, {"request_key": request_key}, "STAND_STOCK", actor)   # 같은 요청은 한 번만 저장
             month_close_module.ensure_open(cursor, companyid, [item.get("standdate") or standdate for item in items], "등록")
             codes = _load_active_codes(cursor, companyid)
             item_codes = list(dict.fromkeys(item["itemcode"].strip() for item in items))

@@ -275,7 +275,6 @@ const mockdata = [
         { label: '사용량현황', link: '/AiCost', MenuID: 'AI_COST' },
         { label: '라이선스현황', link: '/LicenseRevenue', MenuID: 'LICENSE_REVENUE' },
         { label: '타사재고현황', link: '/SharedStock', MenuID: 'SHARED_STOCK' },
-        { label: '세금계산서 이용현황', link: '/TaxInvoiceUsage', MenuID: 'TAX_INVOICE_USAGE' },
       ] },
     ],
   },

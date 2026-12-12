@@ -36,7 +36,8 @@ REQ2 = "t97.req2@mosco-test.local"        # USER, 업무 메뉴
 LIM = "t97.lim@mosco-test.local"          # USER, 메뉴권한관리 + 계정관리 + 매출조회
 TGT = "t97.tgt@mosco-test.local"          # USER, 급여 (LIM 에게 없는 메뉴)
 WORK_MENUS = ["HOME", "INBOUND_REGISTER", "INBOUND_SEARCH", "OUTBOUND_REGISTER", "OUTBOUND_SEARCH", "OUTBOUND_RETURN",
-              "RECEIPT_PAYMENT", "RECEIPT_PAYMENT_SEARCH", "DATA_CUSTOMER", "STOCK_CURRENT"]
+              "RECEIPT_PAYMENT", "RECEIPT_PAYMENT_SEARCH", "DATA_CUSTOMER", "STOCK_CURRENT",
+              "EAPPROVAL_INBOX"]   # 결재자 = 대기결재함 권한 (12/12 승인 통제에도 적용)
 TARGETS = ["CUSTOMER", "INBOUND", "INBOUND_RETURN", "OUTBOUND", "OUTBOUND_RETURN", "RECEIPT_PAYMENT"]
 PROCESS = RP + "/{}/instrument-process"
 

@@ -667,6 +667,8 @@ def submit(user: dict, formcode: str, content: dict, docno: str | None = None) -
                 if not any(s["from"] == normalized["time_from"] and s["to"] == normalized["time_to"] for s in slots):
                     raise ValueError(f"{LEAVE_KINDS[kind]} 시간이 회사에서 정한 시간대와 다릅니다. 시간을 다시 선택해 주세요.")
             # 같은 기간에 이미 신청한(결재중 · 완료) 휴가가 있으면 막는다 — 같은 날 시간 휴가끼리는 시간이 겹칠 때만
+            # 같은 사람의 휴가 신청은 한 줄로 세운다 (두 번 눌러 동시에 들어온 신청이 서로를 못 보고 둘 다 저장되지 않게, 12/12)
+            cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"eappr-leave:{companyid}:{str(email or '').lower()}",))
             cursor.execute(
                 """SELECT docno, content->>'kind', content->>'time_from', content->>'time_to' FROM eappr_doc01t
                    WHERE companyid = %s AND created_by = %s AND formcode = 'LEAVE' AND status IN ('PENDING', 'APPROVED')

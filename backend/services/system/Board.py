@@ -6,7 +6,7 @@
   - 재고 · 시스템문의 = 각 회사가 자기 문의를 등록 · 관리, 운영사는 전체 열람 · 답글 · 시험 등록
 처리상태(답글이 있는 탭): 답글 없음 = waiting(답변대기), 마지막 답글이 운영사 = answered(답변완료),
                          마지막 답글이 문의 회사 = followup(추가문의)
-답글: 작성자만 수정, 작성자 · 운영사가 삭제.
+글 · 답글 수정 · 삭제: 작성자 본인만 (12/12). 플랫폼 관리자(모스코 MASTER)는 모든 글 · 답글을 수정 · 삭제한다.
 """
 from typing import Literal
 
@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from time import monotonic
 
 from db import connect
+from security import has_platform_admin_role
 
 Category = Literal['notice', 'stock', 'system']
 Status = Literal['', 'waiting', 'followup', 'answered']
@@ -75,9 +76,14 @@ def visibility(user):
     return "(category = 'notice' OR (category IN ('stock', 'system') AND companyid = %s))", [user['companyid']]
 
 
+def is_author(row, user):
+    """작성자 본인인가 (같은 회사 + 같은 로그인 계정). 같은 회사의 다른 직원은 아니다."""
+    return row.get('companyid') == user['companyid'] and str(row.get('created_by') or '').lower() == str(user.get('email') or '').lower()
+
+
 def permissions(item, user):
     item = dict(item)
-    item['can_edit'] = item['companyid'] == user['companyid'] and can_create(user, item['category'])
+    item['can_edit'] = has_platform_admin_role(user) or (is_author(item, user) and can_create(user, item['category']))
     item['can_reply'] = item['category'] not in NO_REPLY and (
         is_operator(user) or item['companyid'] == user['companyid']
     )
@@ -238,11 +244,11 @@ def with_replies(cursor, item, user=None):
 
 
 def reply_can_edit(reply, user):
-    return reply.get('companyid') == user['companyid'] and reply.get('created_by') == user['email']
+    return has_platform_admin_role(user) or is_author(reply, user)
 
 
 def reply_can_delete(reply, user):
-    return reply_can_edit(reply, user) or is_operator(user)
+    return reply_can_edit(reply, user)
 
 
 def create_post(user, data):

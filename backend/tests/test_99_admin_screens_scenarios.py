@@ -20,7 +20,7 @@ THIS = TODAY.replace(day=1)
 CO = "ASC1"                    # 시나리오용 고객사
 SITE = "ASC2"                  # 모스코 그룹 사업장
 ALL = (CO, SITE)
-OPS = ("COMPANY_REGISTRATION", "LICENSE_REVENUE", "SHARED_STOCK", "AI_COST", "TAX_INVOICE_USAGE")
+OPS = ("COMPANY_REGISTRATION", "LICENSE_REVENUE", "SHARED_STOCK", "AI_COST")   # 12/12 세금계산서 이용현황은 AI_COST 화면의 탭
 # 이름: (회사, 권한, 운영 메뉴 행을 넣었는지, 다섯 화면이 열려야 하는지)
 PEOPLE = {
     "hq_master": ("001", "MASTER", False, True), "hq_user_menu": ("001", "USER", True, True), "hq_user_plain": ("001", "USER", False, False),

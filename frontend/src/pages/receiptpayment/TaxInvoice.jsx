@@ -60,14 +60,21 @@ const INVOICE_COLUMNS = [
   { key: 'total', label: '합계', width: 112, align: 'right' },
   { key: 'email', label: '받는 이메일', width: 190 }, { key: 'receipts', label: '매출전표', width: 170 },
 ];
-// 이용료: 우리 회사의 그달 한 줄 (12/12: 충전금에서 돈이 빠진 날의 달 — 충전금내역과 같은 금액 · 부가세 별도)
+// 이용료: 우리 회사의 그달 한 줄 (12/12: 충전금에서 돈이 빠진 날의 달 — 충전금현황과 같은 금액 · 부가세 별도)
+// 12/12 결정: 발행 요청이 접수된 뒤 실패한 건도 이용료를 받는다 (실패 칸 = 그 건수, 이용 건수에 포함). 접수되지 않은 실패는 되돌림.
 const USAGE_COLUMNS = [
   { key: 'ym', label: '월', width: 140, align: 'center' },
   { key: 'issued', label: '발행', width: 120, align: 'right' }, { key: 'canceled', label: '수정발행', width: 120, align: 'right' },
-  { key: 'failed', label: '실패(무료)', width: 120, align: 'right' },
+  { key: 'failed', label: '접수 후 실패', width: 120, align: 'right' },
   { key: 'count', label: '이용 건수', width: 120, align: 'right' }, { key: 'fee', label: '이용료(원, 부가세 별도)', width: 190, align: 'right' },
 ];
 const ALIGN = { center: pc.center, right: pc.num };
+// 상세의 이용료 줄 (12/12): 접수된 건은 실패해도 받고, 접수되지 않은 실패만 받지 않는다 (서버 Prepaid.billable_invoice 와 같은 기준)
+const feeText = (row, prepaid) => {
+  if (row.status === 'FAILED' && !row.issuancekey) return <span className={ti.muted}>접수되지 않아 청구하지 않음</span>;
+  const tail = row.status === 'FAILED' ? ' · 접수 후 실패' : row.status === 'ISSUED' ? '' : ' · 결과 확인 중';
+  return `${won(row.fee)}원 (부가세 별도${tail})${prepaid === false ? ' · 차감 없음' : ''}`;
+};
 
 // 안내 문구를 문장마다 한 줄로 ("…습니다. …" → 줄바꿈)
 const sentences = (text) => String(text || '').split(/(?<=[.?!])\s+/).filter(Boolean);
@@ -382,7 +389,7 @@ export default function TaxInvoice() {
     try {
       await axios.post(`/api/taxinvoice/invoices/${encodeURIComponent(selected.invoiceno)}/fail`, {}, authConfig());
       setFailOpen(false);
-      window.dispatchEvent(new Event('prepaid-changed'));   // 실패 처리하면 이용료가 되돌아온다
+      window.dispatchEvent(new Event('prepaid-changed'));   // 접수되지 않은 건이면 이용료가 되돌아온다 (접수된 건은 그대로)
       notifications.show({ title: '실패 처리 완료', message: '이 세금계산서를 실패로 처리했습니다. [발행할 매출]에서 같은 매출을 다시 발행할 수 있습니다.', color: 'green' });
       void loadMonth(ym);
     } catch (error) {
@@ -538,11 +545,11 @@ export default function TaxInvoice() {
                   date: row.writedate.slice(5), no: row.invoiceno,
                   customer: <b className={pc.name}>{row.customname}</b>,
                   kind: row.kind === 'CANCEL' ? '수정발행' : '정발행',
-                  state: <span className={STATUS_CLASS[row.status]}>{row.statuslabel}</span>,
+                  state: <><span className={STATUS_CLASS[row.status]}>{row.statuslabel}</span>{row.duplicateof && <b className={ti.dupMark}> · 중복 발행</b>}</>,
                   biz: bizText(row.supplied_bizno), supply: won(row.supplyamt), vat: won(row.vat), total: <b>{won(row.totalamt)}</b>,
                   email, receipts,
                 };
-                const titles = { customer: row.customname, state: row.errormessage || '', email, receipts };
+                const titles = { customer: row.customname, state: row.duplicateof ? `같은 매출이 ${row.duplicateof}에도 발행되었습니다` : row.errormessage || '', email, receipts };
                 return <tr key={row.invoiceno} className={`${row.invoiceno === selectedNo ? pc.selected : ''} ${row.status === 'FAILED' ? ti.done : ''}`}
                   onClick={() => setSelectedNo(row.invoiceno)}>
                   {INVOICE_COLUMNS.map((c, i) => bodyCell(INVOICE_COLUMNS, invoiceCols, i, content[c.key], { title: titles[c.key] }))}
@@ -573,7 +580,7 @@ export default function TaxInvoice() {
               {/* 12/06: 이용료가 없는 달은 안내 문구 없이 머리 칸만 */}
             </tbody>
           </table>}
-          {tab === 'usage' && billing?.prepaid && <p className={ti.usageNote}>충전금에서 빠진 날 기준으로 집계하므로 충전금내역과 금액이 같습니다.{usage?.pending > 0 && ` 결과를 기다리는 ${won(usage.pending)}건이 포함되어 있습니다.`}</p>}
+          {tab === 'usage' && billing?.prepaid && <p className={ti.usageNote}>충전금에서 빠진 날 기준으로 집계하므로 충전금현황과 금액이 같습니다. 발행 요청이 접수된 뒤 실패한 건도 이용료에 포함됩니다.{usage?.pending > 0 && ` 결과를 기다리는 ${won(usage.pending)}건이 포함되어 있습니다.`}</p>}
         </div>
       </section>
 
@@ -634,7 +641,7 @@ export default function TaxInvoice() {
                 <button type="button" className={pc.linkBtn} onClick={() => { setManagerEmail(setup?.manageremail || ''); setEmailOpen(true); }}>변경</button>
               </div>
             </div>
-            <p className={ti.notice}>공급자 정보는 한 번만 등록해 두시면 모든 세금계산서에 동일하게 적용됩니다.<br />상호, 사업자번호, 대표자는 [회사정보]에 등록된 정보로 표시됩니다.<br />이용료는 정발행 {won(setup?.billing?.issue_fee)}원, 수정발행 {won(setup?.billing?.amend_fee)}원(부가세 별도)이며, 발행에 실패한 건은 받지 않습니다.</p>
+            <p className={ti.notice}>공급자 정보는 한 번만 등록해 두시면 모든 세금계산서에 동일하게 적용됩니다.<br />상호, 사업자번호, 대표자는 [회사정보]에 등록된 정보로 표시됩니다.<br />이용료는 정발행 {won(setup?.billing?.issue_fee)}원, 수정발행 {won(setup?.billing?.amend_fee)}원(부가세 별도)입니다.<br />발행 요청이 접수된 뒤 국세청 발행에 실패한 건도 이용료가 부과되며, 요청이 접수되지 않은 건은 받지 않습니다.</p>
           </div>
         </div>
         <div className={pc.saveBar}>
@@ -660,8 +667,10 @@ export default function TaxInvoice() {
           </div>
           {selected.failable && <div className={pc.lockNote}>국세청 처리 결과를 하루 넘게 받지 못했습니다.<br />
             발행되지 않은 건이라면 [실패 처리]를 누른 뒤 같은 매출을 다시 발행해 주세요.</div>}
+          {selected.duplicateof && <div className={pc.lockNote}>같은 매출전표가 세금계산서 {selected.duplicateof}에도 들어 있습니다.<br />
+            실패 처리한 세금계산서가 뒤늦게 발행되어 두 장이 되었습니다. 한 장을 [수정발행]으로 취소해 주세요.</div>}
           {selected.status === 'FAILED' && <div className={pc.lockNote}>이 세금계산서는 발행되지 않았습니다. {selected.errormessage}<br />
-            내용을 확인하신 뒤 [발행할 매출]에서 같은 매출을 다시 발행해 주세요.</div>}
+            {selected.issuancekey ? '발행 요청이 접수된 뒤 실패한 건이라 이용료는 되돌려지지 않습니다. ' : ''}내용을 확인하신 뒤 [발행할 매출]에서 같은 매출을 다시 발행해 주세요.</div>}
           <div className={pc.detailScroll}>
             <div className={pc.itemHead}><h4>세금계산서</h4><span className={STATUS_CLASS[selected.status]}>{selected.statuslabel}</span></div>
             <div className={ti.kv}><span>작성일자</span><span>{selected.writedate}</span></div>
@@ -671,7 +680,7 @@ export default function TaxInvoice() {
             <div className={ti.kv}><span>받는 이메일</span><span>{[selected.supplied_email, selected.supplied_email2].filter(Boolean).join(', ')}</span></div>
             <div className={`${ti.kv} ${ti.kvWrap}`}><span>매출전표</span><span>{selected.receiptnos.join(', ') || '-'}</span></div>
             {selected.cancelno && <div className={ti.kv}><span>수정발행</span><span>{selected.cancelno}</span></div>}
-            <div className={ti.kv}><span>이용료</span><span>{selected.status === 'ISSUED' ? `${won(selected.fee)}원 (부가세 별도)` : <span className={ti.muted}>발행완료일 때만 청구</span>}</span></div>
+            <div className={ti.kv}><span>이용료</span><span>{feeText(selected, billing?.prepaid)}</span></div>
 
             {selected.items?.length > 0 && <div className={pc.subSection}>
               <h4>품목</h4>
@@ -695,7 +704,8 @@ export default function TaxInvoice() {
 
     <ConfirmActionModal opened={failOpen} onClose={() => setFailOpen(false)} busy={busy}
       title="이 세금계산서를 실패로 처리할까요?" target={selected ? selected.customname : ''}
-      message={<>처리하기 전에 발행 결과를 한 번 더 확인하며, 발행이 완료된 건은 실패로 바뀌지 않습니다.<br />실패로 처리하면 매출전표를 다시 발행할 수 있고 이용료는 붙지 않습니다.</>}
+      message={<>처리하기 전에 발행 결과를 한 번 더 확인하며, 발행이 완료된 건은 실패로 바뀌지 않습니다.<br />실패로 처리하면 매출전표를 다시 발행할 수 있습니다.<br />
+        {selected?.issuancekey ? '발행 요청이 접수된 건이라 이용료는 되돌려지지 않습니다.' : '발행 요청이 접수되지 않은 것으로 확인되면 이용료를 되돌려 드립니다.'}</>}
       actions={[{ label: '취소', kind: 'cancel', onClick: () => setFailOpen(false) },
         { label: '실패 처리', kind: 'confirm', onClick: doFail, loading: busy }]}>
       {selected && <ConfirmSummary rows={[['세금계산서', selected.invoiceno], ['합계', `${won(selected.totalamt)}원`],

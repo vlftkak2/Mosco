@@ -49,7 +49,6 @@ export const pageLoaders = {
   '/PayrollItems': () => import('../pages/payroll/PayrollItems'),
   '/MyPayroll': () => import('../pages/payroll/MyPayroll'),
   '/AiCost': () => import('../pages/system/AiCost'),
-  '/TaxInvoiceUsage': () => import('../pages/system/TaxInvoiceUsage'),
   // 준비 중 화면 (메뉴 개편 2단계 · 화면은 기능을 만들 때 채운다)
   '/Notice': () => import('../pages/system/ComingSoon'),
   '/PlanUsage': () => import('../pages/system/PlanUsage'),

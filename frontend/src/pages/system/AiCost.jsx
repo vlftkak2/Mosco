@@ -1,4 +1,7 @@
 // 사용량현황 (어드민 · 모스코 전용 메뉴 AI_COST) - 라이선스 매출현황과 같은 배치
+// 12/12: 맨 위 [AI | 세금계산서] 탭. 세금계산서 탭은 예전 '세금계산서 이용현황' 메뉴를 합친 것 (TaxInvoiceUsage.jsx, 0060).
+//   조회기간 · 회사 조건 · 리본(조회 · 엑셀)은 두 탭이 같이 쓰고, 엑셀은 보고 있는 탭의 자료. ?tab=tax 로 열면 세금계산서 탭.
+//   AI 탭 = 모스코가 내는 돈, 세금계산서 탭 = 고객사에서 받는 돈.
 // 자료: aiorderanalysis01t (AI 주문서인식 분석 기록) + aichatusage01t (AI 업무비서 질문 기록). 비용은 저장된 추정 비용(USD), 원화는 USD × 환율.
 // 비용은 두 기능 합계, '호출'은 주문서인식 성공 건수 · 업무비서는 '질문'으로 따로 센다.
 // (서버: services/masterdata/AiCost.py)
@@ -14,7 +17,9 @@ import { loadXLSXOrNotify } from '../../utils/excelSafe';
 import { Box, Loader, Modal, NumberInput, Pagination, Paper, Text } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { IconBuildingSkyscraper, IconCalendarStats, IconCoin, IconSparkles } from '@tabler/icons-react';
+import { useLocation } from 'react-router-dom';
 import { CustomerPicker, DashboardHeader, KPI_PALETTE, PeriodFilter, useCustomerPicker, KpiCard, KpiGrid } from '../../components/common/DashboardKit';
+import TaxInvoiceUsageView from './TaxInvoiceUsage';
 import useErpPageRibbon from '../../components/common/useErpPageRibbon';
 import usePageReactivated from '../../components/common/usePageReactivated';
 import sharedClasses from '../../styles/pages/ManagementShared.module.css';
@@ -377,14 +382,12 @@ function CostBreakdown({ data, rate, period }) {
     : <CompanySection data={data} rate={rate} switcher={switcher} />;
 }
 
-export default function AiCost() {
-  const [inputs, setInputs] = useState(defaultPeriod);
-  const [period, setPeriod] = useState(defaultPeriod);
+// [AI] 탭 내용. period = { date_from, date_to, customer }, rate = 화면에서 정한 환율(없으면 서버 기본값).
+// onLoading · onExcel · onRateDefault 로 머리글 · 리본에 알린다.
+function AiCostView({ period, rateInput, onLoading, onExcel, onRateDefault }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [rateInput, setRateInput] = useState(readRate);   // 화면에서 바꾼 환율 (이 브라우저에 기억)
   const requestRef = useRef(0);
-  const picker = useCustomerPicker('/api/ai-cost/companies');
   const rate = toNumber(rateInput) > 0 ? toNumber(rateInput) : toNumber(data?.krw_rate) || 1400;
 
   const load = useCallback(async (range) => {
@@ -402,30 +405,9 @@ export default function AiCost() {
   }, []);
   useEffect(() => { void load(period); }, [load, period]);
   usePageReactivated(() => { void load(period); });
-
-  const apply = useCallback((range, customer) => {
-    if (!range.date_from || !range.date_to || range.date_from > range.date_to) {
-      notifications.show({ title: '조회기간 확인', message: '기간을 올바르게 입력해 주세요.', color: 'orange' });
-      return;
-    }
-    setInputs({ date_from: range.date_from, date_to: range.date_to });
-    setPeriod({ date_from: range.date_from, date_to: range.date_to, customer: customer || null });
-  }, []);
-  const search = useCallback(async () => {
-    const result = await picker.resolve();
-    if (result.ok) apply(inputs, result.customer);
-  }, [picker, inputs, apply]);
-  const pickCustomer = useCallback((item) => { picker.choose(item); apply(inputs, item); }, [picker, inputs, apply]);
-  const clearCustomer = useCallback(() => {
-    picker.clear();
-    if (period.customer) apply(inputs, null);
-    picker.inputRef.current?.focus();
-  }, [picker, period.customer, inputs, apply]);
-  const changeRate = (value) => {
-    const next = value === '' ? null : toNumber(value);
-    setRateInput(next);
-    try { if (next) localStorage.setItem(RATE_KEY, String(next)); else localStorage.removeItem(RATE_KEY); } catch { /* 기억만 못 함 */ }
-  };
+  useEffect(() => { onLoading(loading); }, [loading, onLoading]);
+  useEffect(() => () => { requestRef.current += 1; onLoading(false); }, [onLoading]);   // 탭을 바꾸면 늦게 온 응답은 버린다
+  useEffect(() => { if (data?.krw_rate) onRateDefault(data.krw_rate); }, [data, onRateDefault]);
 
   const exportExcel = useCallback(async () => {
     if (!data?.companies?.length) { notifications.show({ title: '엑셀 데이터 없음', message: '다운로드할 데이터가 없습니다.', color: 'orange' }); return; }
@@ -456,28 +438,16 @@ export default function AiCost() {
       [`${data.current_month} 사용(USD)`]: Number(toNumber(row.cost_now).toFixed(4)),
       '추정 합계(USD)': Number(toNumber(row.total_cost).toFixed(4)), '추정 합계(원)': Math.round(row.total_cost * rate),
     })), '사용자별');
-    XLSX.writeFile(workbook, `사용량현황_${data.month_from.replace('-', '')}_${data.month_to.replace('-', '')}.xlsx`);
+    XLSX.writeFile(workbook, `사용량현황_AI_${data.month_from.replace('-', '')}_${data.month_to.replace('-', '')}.xlsx`);
   }, [data, rate]);
 
-  useErpPageRibbon({ onSearch: search, onExcel: data ? exportExcel : undefined, showExcel: true, useSaveColor: false });
+  useEffect(() => { onExcel(data ? exportExcel : null); }, [data, exportExcel, onExcel]);
+  useEffect(() => () => onExcel(null), [onExcel]);
 
   const s = data?.summary;
   const baseMonth = data ? `${monthNo(data.base_month || data.month_to)}월` : '';
 
   return (
-    <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${searchClasses.page} ${classes.page}`}>
-      <DashboardHeader parent="어드민" title="사용량현황" note="모스코가 내는 돈">
-        <PeriodFilter value={inputs} onChange={setInputs} onSearch={() => { void search(); }} loading={loading}>
-          <CustomerPicker label="고객사" picker={picker} onPick={pickCustomer} onClear={clearCustomer} onEnter={() => { void search(); }} />
-          <label className={classes.rateBox} title="원화 환산에 쓰는 환율 (이 브라우저에 기억)">
-            <span>환율</span>
-            <NumberInput size="xs" value={rateInput ?? ''} placeholder={String(data?.krw_rate ?? 1400)} min={1} max={10000} allowDecimal={false} thousandSeparator="," hideControls
-              onChange={changeRate} aria-label="원/USD 환율" />
-            <em>원/USD</em>
-          </label>
-        </PeriodFilter>
-      </DashboardHeader>
-
       <div className={classes.scroll}>
         {s ? <KpiGrid count={4}>
           <KpiCard palette={KPI_PALETTE.blue} icon={IconCoin} label={`${baseMonth} AI 비용 (추정)`} basis={`약 ${krw(s.cost_now * rate)}${s.chat_cost_now ? ` · 업무비서 ${usd(s.chat_cost_now)}` : ''}`} value={usd(s.cost_now)} unit="" />
@@ -494,6 +464,74 @@ export default function AiCost() {
           <CostBreakdown data={data} rate={rate} period={period} />
         </>}
       </div>
+  );
+}
+
+// 맨 위 탭: AI 비용 ↔ 세금계산서 이용 (예전 세금계산서 이용현황 메뉴)
+const KINDS = [{ value: 'ai', label: 'AI' }, { value: 'tax', label: '세금계산서' }];
+const KIND_NOTE = { ai: '모스코가 내는 돈', tax: '고객사에서 받는 돈' };
+
+export default function UsageStatus() {
+  const location = useLocation();
+  const [kind, setKind] = useState(() => (new URLSearchParams(location.search).get('tab') === 'tax' ? 'tax' : 'ai'));
+  const [inputs, setInputs] = useState(defaultPeriod);
+  const [period, setPeriod] = useState(defaultPeriod);
+  const [loading, setLoading] = useState(false);
+  const [excel, setExcel] = useState(null);                 // 보고 있는 탭의 엑셀 함수
+  const [rateInput, setRateInput] = useState(readRate);   // 화면에서 바꾼 환율 (이 브라우저에 기억)
+  const [rateDefault, setRateDefault] = useState(null);
+  const picker = useCustomerPicker('/api/ai-cost/companies');
+  const onExcel = useCallback((fn) => setExcel(() => fn), []);
+  // 이미 열린 사용량현황에 ?tab=tax 로 다시 들어와도 (예전 세금계산서 이용현황 주소) 세금계산서 탭으로
+  const [seenSearch, setSeenSearch] = useState(location.search);
+  if (seenSearch !== location.search) {
+    setSeenSearch(location.search);
+    if (new URLSearchParams(location.search).get('tab') === 'tax') setKind('tax');
+  }
+
+  const apply = useCallback((range, customer) => {
+    if (!range.date_from || !range.date_to || range.date_from > range.date_to) {
+      notifications.show({ title: '조회기간 확인', message: '기간을 올바르게 입력해 주세요.', color: 'orange' });
+      return;
+    }
+    setInputs({ date_from: range.date_from, date_to: range.date_to });
+    setPeriod({ date_from: range.date_from, date_to: range.date_to, customer: customer || null });
+  }, []);
+  const search = useCallback(async () => {
+    const result = await picker.resolve();
+    if (result.ok) apply(inputs, result.customer);
+  }, [picker, inputs, apply]);
+  const pickCustomer = useCallback((item) => { picker.choose(item); apply(inputs, item); }, [picker, inputs, apply]);
+  const clearCustomer = useCallback(() => {
+    picker.clear();
+    if (period.customer) apply(inputs, null);
+    picker.inputRef.current?.focus();
+  }, [picker, period.customer, inputs, apply]);
+  const changeRate = (value) => {
+    const next = value === '' ? null : toNumber(value);
+    setRateInput(next);
+    try { if (next) localStorage.setItem(RATE_KEY, String(next)); else localStorage.removeItem(RATE_KEY); } catch { /* 기억만 못 함 */ }
+  };
+
+  useErpPageRibbon({ onSearch: search, onExcel: excel || undefined, showExcel: true, useSaveColor: false });
+
+  return (
+    <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${searchClasses.page} ${classes.page}`}>
+      <DashboardHeader parent="어드민" title="사용량현황" note={KIND_NOTE[kind]}>
+        <div className={classes.kindTabs}><Tabs items={KINDS} value={kind} onChange={setKind} label="보는 자료" /></div>
+        <PeriodFilter value={inputs} onChange={setInputs} onSearch={() => { void search(); }} loading={loading}>
+          <CustomerPicker label="회사" picker={picker} onPick={pickCustomer} onClear={clearCustomer} onEnter={() => { void search(); }} />
+          {kind === 'ai' && <label className={classes.rateBox} title="원화 환산에 쓰는 환율 (이 브라우저에 기억)">
+            <span>환율</span>
+            <NumberInput size="xs" value={rateInput ?? ''} placeholder={String(rateDefault ?? 1400)} min={1} max={10000} allowDecimal={false} thousandSeparator="," hideControls
+              onChange={changeRate} aria-label="원/USD 환율" />
+            <em>원/USD</em>
+          </label>}
+        </PeriodFilter>
+      </DashboardHeader>
+      {kind === 'ai'
+        ? <AiCostView period={period} rateInput={rateInput} onLoading={setLoading} onExcel={onExcel} onRateDefault={setRateDefault} />
+        : <TaxInvoiceUsageView period={period} onLoading={setLoading} onExcel={onExcel} />}
     </Box>
   );
 }

@@ -1478,7 +1478,7 @@ def tools_for(user: dict) -> list[dict]:
 # 화면은 있지만 AI 가 자료를 일부러 조회하지 않는 메뉴: 다른 사람의 급여 · 휴가 · 인사 · 계정 / 다른 회사(고객사) 자료
 OTHER_PEOPLE_MENUS = frozenset({"PAYROLL", "PAYROLL_LEDGER", "PAYROLL_ITEMS", "USER_MANAGEMENT", "EAPPROVAL_LEAVE_LEDGER",
                                 "EAPPROVAL_LEAVE_SETTING", "COMPANY_USER_MANAGEMENT", "USER_MENU_PERMISSION"})
-OTHER_COMPANY_MENUS = frozenset({"COMPANY_REGISTRATION", "LICENSE_REVENUE", "AI_COST", "SHARED_STOCK", "TAX_INVOICE_USAGE",
+OTHER_COMPANY_MENUS = frozenset({"COMPANY_REGISTRATION", "LICENSE_REVENUE", "AI_COST", "SHARED_STOCK",
                                  "PREPAID_BALANCE"})
 DATA_MENUS = frozenset(m for tool in TOOLS if tool["name"] != "menu_guide" for m in tool["menus"])
 _MENU_CACHE: dict[str, Any] = {"until": 0.0, "names": {}}

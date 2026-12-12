@@ -26,6 +26,7 @@ import UnsavedConfirmModal from '../../components/common/UnsavedConfirmModal';
 import { cachedDateFormat, kstDate } from '../../utils/dateFormat';
 import { useUnsavedChanges } from '../../utils/dirtyRegistry';
 import { apiErrorMessage } from '../../utils/apiError';
+import { newRequestKey } from '../../utils/requestKey';
 import { createPageCache, pageKey } from '../../utils/pageCache';
 import { fetchAllPages, loadMaster, peekMaster } from '../../utils/masterCache';
 
@@ -59,11 +60,10 @@ const STOCK_EXCEL_COLUMNS = [
   ['unitprice', '기초단가'], ['supplyamt', '공급가'], ['vat', '부가세'], ['unitamt', '합계금액'],
   ['unit', '단가기준'], ['qtyunit', '수량단위'], ['description', '비고'],
 ];
-const STOCK_EXPORT_COLUMNS = [
-  ...STOCK_EXCEL_COLUMNS,
-  ['created_at', '등록일자'], ['updated_at', '수정일자'],
-  ['created_by', '등록자'], ['updated_by', '수정자'],
-];
+// 등록·수정 정보: 화면에서는 읽기 전용(맨 오른쪽), 엑셀 다운로드에만 포함하고 업로드 양식에는 넣지 않는다.
+const AUDIT_COLUMNS = [['created_at', '등록일자'], ['created_by', '등록자'], ['updated_at', '수정일자'], ['updated_by', '수정자']];
+const AUDIT_TIME_FIELDS = new Set(['created_at', 'updated_at']);
+const STOCK_EXPORT_COLUMNS = [...STOCK_EXCEL_COLUMNS, ...AUDIT_COLUMNS];
 const STOCK_PAGE_OPTIONS = [
   { value: '15', label: '15개씩' },
   { value: '50', label: '50개씩' },
@@ -71,13 +71,14 @@ const STOCK_PAGE_OPTIONS = [
   { value: '200', label: '200개씩' },
 ];
 const GRID_FIELDS = ['standdate', 'customname', 'warehousecode', 'productname', 'itemname', 'materialcode', 'surfacecode', 'myrtle', 'thickness', 'width', 'length', 'qty', 'weight', 'unitprice', 'supplyamt', 'vat', 'unitamt', 'unit', 'qtyunit', 'description'];
-const GRID_COLUMN_WIDTHS = { select: 44, number: 58, standdate: 118, customname: 160, itemcode: 135, itemname: 170, productname: 125, materialcode: 105, surfacecode: 100, myrtle: 110, thickness: 90, width: 90, length: 90, qty: 100, qtyunit: 100, warehousecode: 130, weight: 110, unit: 100, unitprice: 115, supplyamt: 120, vat: 100, unitamt: 120, description: 160 };
+const GRID_COLUMN_WIDTHS = { select: 44, number: 58, standdate: 118, customname: 160, itemcode: 135, itemname: 170, productname: 125, materialcode: 105, surfacecode: 100, myrtle: 110, thickness: 90, width: 90, length: 90, qty: 100, qtyunit: 100, warehousecode: 130, weight: 110, unit: 100, unitprice: 115, supplyamt: 120, vat: 100, unitamt: 120, description: 160, created_at: 130, created_by: 80, updated_at: 130, updated_by: 80 };
 const STOCK_GRID_COLUMNS = [
   ['select', ''], ['number', 'No.'], ['standdate', '기초일자 *'], ['customname', '거래처'], ['warehousecode', '창고 *'],
   ['productname', '제품번호'], ['itemname', '품명 *'], ['materialcode', '강종 *'], ['surfacecode', '표면'], ['myrtle', '도금량(g/m²)'],
   ['thickness', '두께'], ['width', '폭'], ['length', '길이'], ['qty', '기초수량 *'], ['weight', '기초중량 *'],
   ['unitprice', '기초단가'], ['supplyamt', '공급가'], ['vat', '부가세'], ['unitamt', '합계금액'],
   ['unit', '단가기준'], ['qtyunit', '수량단위 *'], ['description', '비고'],
+  ...AUDIT_COLUMNS,
 ];
 // Reasons (from the server's delete_block) why a saved opening-stock line cannot be deleted.
 const DELETE_BLOCK_TEXT = {
@@ -184,15 +185,17 @@ const formatAmount = (value) => {
     maximumFractionDigits: 2,
   });
 };
-const formatTimestamp = (value) => {
+// 등록·수정일자: 매입등록과 같은 양식 (한국 시간) — 화면 YYYY-MM-DD HH:mm, 엑셀 YYYY-MM-DD HH:mm:ss
+const formatTimestamp = (value, withSeconds = false) => {
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
-  const parts = cachedDateFormat('en-GB', {
+  const parts = cachedDateFormat('en-CA', {
     timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
   }).formatToParts(date).reduce((result, part) => ({ ...result, [part.type]: part.value }), {});
-  return `${parts.year}${parts.month}${parts.day} ${parts.hour}:${parts.minute}`;
+  const text = `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+  return withSeconds ? `${text}:${parts.second}` : text;
 };
 const resolveMasterCode = (field, value, masters) => {
   const text = String(value ?? '').trim().toLocaleLowerCase();
@@ -1090,6 +1093,9 @@ const StockGridRowCells = memo(function StockGridRowCells({ row, rowNumber, isSe
     </GridCell>
     <GridCell className={`${codeClasses.rowNumber} ${!saved ? classes.newRowNumber : ''}`}>{rowNumber}{saved && <LinkedOrderBadge orders={row.linked_orders} compact />}</GridCell>
     {GRID_FIELDS.map(renderField)}
+    {AUDIT_COLUMNS.map(([key]) => <GridCell key={key} className={outboundClasses.savedCell}>
+      {AUDIT_TIME_FIELDS.has(key) ? formatTimestamp(row[key]) : row[key] || ''}
+    </GridCell>)}
   </>;
 });
 
@@ -1116,6 +1122,8 @@ export default function StockStandPage() {
   const [loading, setLoading] = useState(false);
   const [loadingMoreRows, setLoadingMoreRows] = useState(false);
   const [saving, setSaving] = useState(false);
+  // 새 줄 저장 중복 막기 (서버 request_key): 저장에 성공하면 비운다. 실패한 저장은 서버에 남지 않아 같은 키로 다시 저장할 수 있다
+  const standRequestKey = useRef('');
   const [uploading, setUploading] = useState(false);
   const [itemPickerId, setItemPickerId] = useState('');
   const [customerPickerId, setCustomerPickerId] = useState('');
@@ -1927,7 +1935,7 @@ export default function StockStandPage() {
         ...rowsForExport.map((row) => STOCK_EXPORT_COLUMNS.map(([key]) => {
           const value = row[key];
           if (key === 'standdate') return row.standdate || standdate;
-          if (key === 'created_at' || key === 'updated_at') return formatTimestamp(value);
+          if (key === 'created_at' || key === 'updated_at') return formatTimestamp(value, true);
           return ['myrtle', 'thickness', 'width', 'length', 'qty', 'weight', 'unitprice', 'supplyamt', 'vat', 'unitamt'].includes(key) && value !== '' && value != null
             ? Number(cleanNumber(value)) : value ?? '';
         })),
@@ -2229,8 +2237,10 @@ export default function StockStandPage() {
     setSaving(true);
     try {
       if (newRows.length) {
+        if (!standRequestKey.current) standRequestKey.current = newRequestKey();
         await axios.post('/api/stock-stand/items', {
           standdate,
+          request_key: standRequestKey.current,
           items: newRows.map((row) => ({
             standdate: row.standdate,
             itemcode: row.itemcode.trim(), itemname: row.itemname.trim(), productname: row.productname.trim(),
@@ -2252,6 +2262,7 @@ export default function StockStandPage() {
             description: row.description.trim(),
           })),
         }, authConfig());
+        standRequestKey.current = '';
       }
       if (changedPriceRows.length) {
         await axios.put('/api/stock-stand/items/prices', {
@@ -2279,6 +2290,8 @@ export default function StockStandPage() {
         await loadRows(standdate, query, false);
       }
     } catch (error) {
+        // 이미 저장된 요청(두 번 누름 · 응답을 못 받음) → 목록을 다시 조회하면 저장된 줄이 보인다. 다음 저장은 새 키로
+        if (String(error.response?.data?.detail || '').includes('이미 저장된 요청')) standRequestKey.current = '';
         notifications.show({
           title: error.response?.status === 409 ? '입력값 확인 필요' : '기초재고 저장 실패',
           message: errorText(error),
@@ -2357,7 +2370,8 @@ export default function StockStandPage() {
   }), [registerCellInput, setActiveCell]);
   const autoColumnWidths = useMemo(() => Object.fromEntries(STOCK_GRID_COLUMNS.map(([key, label]) => {
     const minWidth = key === 'select' ? 42 : key === 'number' ? 48 : 70;
-    const width = fitColumnWidth(label, rows.map((row) => row[key]), GRID_COLUMN_WIDTHS[key], minWidth);
+    const values = AUDIT_TIME_FIELDS.has(key) ? [] : rows.map((row) => row[key]);   // 일시는 길이가 일정해 기본 너비 사용
+    const width = fitColumnWidth(label, values, GRID_COLUMN_WIDTHS[key], minWidth);
     return [key, width];
   })), [rows]);
   const headerColumns = STOCK_GRID_COLUMNS.map(([key, label]) => {

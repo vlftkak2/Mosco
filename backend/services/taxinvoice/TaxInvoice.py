@@ -47,12 +47,13 @@ BOLTA_COST = 90           # 볼타 정발행 · 수정발행 단가 (1장당, �
 MAX_ITEMS = 16            # 볼타 품목 최대 줄 수
 LIST_LIMIT = 2000         # 발행 내역 한 번에 보여 주는 최대 건수 (넘으면 화면이 안내)
 MAX_RECEIPTS = 500        # 한 장에 묶을 수 있는 매출전표 수 (화면 실수 방지)
-# 볼타가 우리 쪽 사정(키 · 포인트 · 요청 과다)으로 받지 않은 건: 고객사 탓이 아니고 볼타 비용도 없다 → 이용료에서 뺀다 (12/06)
+# 이용료 (12/12 결정 "볼타 API 로 비용이 나갈 수 있는 건은 전부 차감", Prepaid.billable_invoice):
+#   볼타가 접수한 건(issuancekey 있음)은 나중에 실패해도(국세청 거절 · 실패 처리) 이용료를 받는다.
+#   볼타가 접수하지 않은 실패(요청 단계 거절 · 아래 SERVICE_ERROR · 접수 안 됨 NOT_RECEIVED)만 받지 않는다 (볼타 문서: 테스트 키는 차감 없음).
+# 볼타가 우리 쪽 사정(키 · 포인트 · 요청 과다)으로 받지 않은 건 (접수 전 거절)
 SERVICE_ERROR = "SERVICE_ERROR"
 SERVICE_ERROR_STATUS = (401, 402, 403, 429)
-MANUAL_FAILED = "MANUAL_FAILED"   # 결과가 오지 않아 모스코 운영자가 [실패 처리]한 건 — 12/06 결정: 우리 쪽 문제
-# 12/08: 실패한 건은 사유와 상관없이 이용료 0원. 아래 목록은 '발행 실패' 건수에서도 빼는 우리 쪽 문제
-NOT_BILLED_CODES = ("NOT_RECEIVED", SERVICE_ERROR, MANUAL_FAILED)   # 이용현황(TaxInvoiceUsage.UNBILLED_ERRORS)과 같은 목록
+MANUAL_FAILED = "MANUAL_FAILED"   # 결과가 오지 않아 [실패 처리]한 건 (볼타가 접수했으면 이용료 받음, 접수 안 됐으면 NOT_RECEIVED)
 SENDING_GRACE = timedelta(minutes=2)   # 이 시간이 지나도 볼타에 없으면 '접수 안 됨'으로 본다
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 EMAIL_MAX = 100           # 볼타 이메일 최대 길이
@@ -727,7 +728,7 @@ def _mark_failed(cursor, companyid: str, invoiceno: str, code: str, message: str
             (companyid, row[1], invoiceno),
         )
     if row:
-        Prepaid.sync_invoice(cursor, companyid, invoiceno, actor)   # 충전금에서 뺀 건이면 되돌린다
+        Prepaid.sync_invoice(cursor, companyid, invoiceno, actor)   # 볼타가 접수하지 않은 건이면 충전금을 되돌린다 (접수된 건은 그대로)
 
 
 def _ready_company(user: dict, cursor) -> dict:
@@ -775,6 +776,7 @@ def issue(user: dict, payload: dict) -> dict:
         company = _ready_company(user, cursor)
     _check_deadline(write_date)
 
+    _recheck_late(user["companyid"], groups, user.get("email"))
     results = []
     for group in groups:
         try:
@@ -800,7 +802,17 @@ LIST_COLUMNS = """invoiceno, kind, orginvoiceno, cancelno, writedate, purpose, t
                   supplied_email, supplied_email2, supplyamt, vat, totalamt, receiptnos, items, description, status, env,
                   issuancekey, ntsno, invoiceurl, errorcode, errormessage, issuedat, fee, createdat, created_by,
                   (SELECT c.status FROM taxinvoice01t c
-                    WHERE c.companyid = taxinvoice01t.companyid AND c.invoiceno = taxinvoice01t.cancelno) AS cancelstatus"""
+                    WHERE c.companyid = taxinvoice01t.companyid AND c.invoiceno = taxinvoice01t.cancelno) AS cancelstatus,
+                  (SELECT MIN(d.invoiceno) FROM taxinvoice01t d
+                    WHERE d.companyid = taxinvoice01t.companyid AND d.env = taxinvoice01t.env AND d.invoiceno <> taxinvoice01t.invoiceno
+                      AND d.receiptnos && taxinvoice01t.receiptnos AND taxinvoice01t.kind = 'ISSUE' AND taxinvoice01t.status <> 'FAILED'
+                      AND NOT EXISTS (SELECT 1 FROM taxinvoice01t x WHERE x.companyid = taxinvoice01t.companyid
+                                         AND x.invoiceno = taxinvoice01t.cancelno AND x.status = 'ISSUED')
+                      AND d.kind = 'ISSUE' AND d.status <> 'FAILED'
+                      AND NOT EXISTS (SELECT 1 FROM taxinvoice01t x WHERE x.companyid = d.companyid
+                                         AND x.invoiceno = d.cancelno AND x.status = 'ISSUED')) AS duplicateof"""
+# duplicateof: 같은 매출이 살아 있는 계산서 두 장에 들어 있음 (실패 처리한 장이 뒤늦게 발행완료된 뒤 다시 발행한 경우, 12/12).
+#   평소에는 발행 때 막혀 생기지 않는다. 한 장을 수정발행(취소)하면 사라진다.
 
 
 def _invoice_row(row: dict) -> dict:
@@ -855,6 +867,29 @@ def _late_watch(row: dict) -> bool:
             and bool(row.get("createdat")) and _now() - row["createdat"] < LATE_WATCH_FOR)
 
 
+def _recheck_late(companyid: str, groups: list, actor: str | None) -> None:
+    """다시 발행하기 직전: 같은 매출의 '실패 처리했지만 볼타에 접수됐던' 장(8일 안)을 볼타에 한 번 더 묻는다.
+    그사이 발행완료됐으면 그 장이 살아나 _prepare 가 '이미 세금계산서에 들어 있습니다'로 막는다 → 같은 매출 두 장 발행을 줄인다 (12/12).
+    볼타가 답하지 않으면 그대로 진행한다 (발행을 막지 않음 · 뒤늦게 발행되면 목록에 '중복 발행'으로 보인다)."""
+    receiptnos = sorted({str(no or "").strip() for group in groups for no in (group.get("receiptnos") or ()) if str(no or "").strip()})
+    if not receiptnos:
+        return
+    with _db.connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            """SELECT invoiceno FROM taxinvoice01t
+                WHERE companyid = %s AND env = %s AND kind = 'ISSUE' AND status = 'FAILED' AND errorcode = %s AND issuancekey IS NOT NULL
+                  AND createdat > now() - %s AND receiptnos && %s::varchar[]
+                ORDER BY invoiceno LIMIT 20""",
+            (companyid, bolta.env(), MANUAL_FAILED, LATE_WATCH_FOR, receiptnos),
+        )
+        late = [r[0] for r in cursor.fetchall()]
+    for invoiceno in late:
+        try:
+            _check(companyid, invoiceno, actor)
+        except Exception:  # noqa: BLE001 — 확인을 못 해도 발행은 진행 (위 설명)
+            logger.warning("late-watch recheck failed company=%s invoice=%s", companyid, invoiceno, exc_info=True)
+
+
 def _apply_issued(companyid: str, invoiceno: str, detail: dict, url: str | None = None, actor: str | None = None) -> None:
     with _db.connect() as connection, connection.cursor() as cursor:
         cursor.execute(
@@ -870,6 +905,10 @@ def _apply_issued(companyid: str, invoiceno: str, detail: dict, url: str | None 
             cursor.execute("UPDATE taxinvoice01t SET cancelno = %s, updatedat = now() WHERE companyid = %s AND invoiceno = %s AND cancelno IS NULL",
                            (invoiceno, companyid, row[1]))
         Prepaid.sync_invoice(cursor, companyid, invoiceno, actor)   # 실패로 되돌렸던 건이 뒤늦게 발행완료되면 다시 뺀다
+        if row and row[0] == "ISSUE":   # 실패 처리 뒤 같은 매출을 다시 발행했는데 이 장이 뒤늦게 발행완료 → 두 장 (목록 · 상세에 '중복 발행')
+            duplicate = _get(cursor, companyid, invoiceno).get("duplicateof")
+            if duplicate:
+                logger.error("tax invoice duplicated by late issue company=%s invoice=%s other=%s", companyid, invoiceno, duplicate)
 
 
 def _check(companyid: str, invoiceno: str, actor: str | None) -> None:
@@ -960,7 +999,8 @@ def _failable(row: dict) -> bool:
 
 
 def force_fail(user: dict, invoiceno: str) -> dict:
-    """볼타에 한 번 더 물어본 뒤에도 결과가 없을 때만 실패로 바꾼다 → 매출 잠금이 풀리고 다시 발행할 수 있다. 이용료는 붙지 않는다."""
+    """볼타에 한 번 더 물어본 뒤에도 결과가 없을 때만 실패로 바꾼다 → 매출 잠금이 풀리고 다시 발행할 수 있다.
+    이용료 (12/12): 볼타가 접수했던 건(MANUAL_FAILED)은 그대로 받고, 접수되지 않은 건(NOT_RECEIVED)은 되돌린다."""
     _require(user)
     companyid = user["companyid"]
     with _db.connect() as connection, connection.cursor() as cursor:
@@ -980,7 +1020,7 @@ def force_fail(user: dict, invoiceno: str) -> dict:
             raise ValueError("국세청 발행이 완료된 것으로 확인되어 실패 처리하지 않았습니다.")
         if row["status"] == "FAILED":
             return _invoice_row(row)
-        code = MANUAL_FAILED if row["issuancekey"] else "NOT_RECEIVED"   # 둘 다 이용료에서 빠진다 (NOT_BILLED_CODES)
+        code = MANUAL_FAILED if row["issuancekey"] else "NOT_RECEIVED"   # 접수된 건은 이용료 유지 · 접수 안 된 건은 되돌림 (Prepaid.billable_invoice)
         _mark_failed(cursor, companyid, invoiceno, code, "결과가 오지 않아 실패로 처리했습니다.", user.get("email"))
         logger.warning("tax invoice force-failed company=%s invoice=%s code=%s by=%s", companyid, invoiceno, code, user.get("email"))
         return _invoice_row(_get(cursor, companyid, invoiceno))
@@ -1097,10 +1137,12 @@ def handle_webhook(headers: dict, body: bytes) -> tuple[int, dict]:
 # ── 이용료 ─────────────────────────────────────────────────────────
 def usage(user: dict, ym: str) -> dict:
     """그달 우리 회사의 이용료. 어느 회사든 자기 회사 것만 본다.
-    12/12 결정: 돈이 빠진 날(차감일)의 달로 센다 — 충전금내역 · 충전금관리 · 이용현황과 같은 달 · 같은 금액.
+    12/12 결정: 돈이 빠진 날(차감일)의 달로 센다 — 충전금현황 · 충전금관리 · 이용현황과 같은 달 · 같은 금액.
       고객사: 충전금 장부 그대로 (TaxInvoiceUsage.ledger_stats). 발행 요청 때 빠진 결과 대기 건도 들어가고(pending 으로 따로 알림),
-              실패로 되돌린 건은 되돌린 달에서 빠진다. 발행 실패 건수는 참고 (우리 쪽 오류 NOT_BILLED_CODES 는 뺌).
-      모스코 · 모스코 사업장: 장부가 없으므로(차감 안 함) 발행 요청한 날(createdat)의 달 · 발행완료만.
+              볼타가 접수한 뒤 실패한 건은 이용료를 받고(failed, 건수에 포함), 볼타가 접수하지 않은 실패는 되돌린 달에서 빠진다 (12/12).
+      모스코 · 모스코 사업장: 장부가 없으므로(차감 안 함) 발행 요청한 날(createdat)의 달 · 발행완료 + 볼타 접수 뒤 실패.
+              fee 는 그 건들의 단가 합 (표시용 — 실제로 빠지지는 않음).
+    count = 정발행 + 수정발행 + 실패 (이용료를 받는 건수).
     작성일자로 보는 발행 내역 탭과는 월말 작성 · 다음 달 발행 건만큼 달이 다를 수 있다."""
     _require(user)
     try:
@@ -1116,16 +1158,16 @@ def usage(user: dict, ym: str) -> dict:
             issued, canceled, failed, pending, fee = (sum(int(r[i]) for r in rows) for i in range(2, 7))
         else:
             cursor.execute(
-                """SELECT COUNT(*) FILTER (WHERE status = 'ISSUED' AND kind = 'ISSUE'),
-                          COUNT(*) FILTER (WHERE status = 'ISSUED' AND kind = 'CANCEL'),
-                          COUNT(*) FILTER (WHERE status = 'FAILED'), COALESCE(SUM(fee) FILTER (WHERE status = 'ISSUED'), 0)
-                     FROM taxinvoice01t
-                    WHERE companyid = %s
-                      AND (status = 'ISSUED' OR (status = 'FAILED' AND COALESCE(errorcode, '') <> ALL(%s::text[])))
-                      AND createdat >= (%s::date::timestamp AT TIME ZONE 'Asia/Seoul') AND createdat < (%s::date::timestamp AT TIME ZONE 'Asia/Seoul')""",
-                (companyid, list(NOT_BILLED_CODES), first, nxt),
+                """SELECT COUNT(*) FILTER (WHERE t.status = 'ISSUED' AND t.kind = 'ISSUE'),
+                          COUNT(*) FILTER (WHERE t.status = 'ISSUED' AND t.kind = 'CANCEL'),
+                          COUNT(*) FILTER (WHERE """ + Prepaid.CHARGED_FAIL_SQL + """), COALESCE(SUM(t.fee), 0)
+                     FROM taxinvoice01t t
+                    WHERE t.companyid = %s
+                      AND (t.status = 'ISSUED' OR """ + Prepaid.CHARGED_FAIL_SQL + """)
+                      AND t.createdat >= (%s::date::timestamp AT TIME ZONE 'Asia/Seoul') AND t.createdat < (%s::date::timestamp AT TIME ZONE 'Asia/Seoul')""",
+                (companyid, first, nxt),
             )
             issued, canceled, failed, fee = (int(x) for x in cursor.fetchone())
             pending = 0
     return {"ym": f"{year:04d}-{month:02d}", "issued": issued, "canceled": canceled, "failed": failed, "pending": pending,
-            "count": issued + canceled, "fee": fee}
+            "count": issued + canceled + failed, "fee": fee}

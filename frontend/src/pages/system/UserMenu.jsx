@@ -70,7 +70,7 @@ const MENU_SECTIONS = [
       'PLAN_USAGE'],
   },
   // 어드민 = 모스코 운영 메뉴 (모스코 전용 · 모스코와 모스코 사업장 계정을 고를 때만 보임). 메인의 AI 업무비서처럼 다른 묶음의 모스코 전용 메뉴는 제자리에 두고 '모스코 전용' 표시만
-  { label: '어드민', menuids: ['COMPANY_REGISTRATION', 'PREPAID_BALANCE', 'AI_COST', 'LICENSE_REVENUE', 'SHARED_STOCK', 'TAX_INVOICE_USAGE'], platform: true },
+  { label: '어드민', menuids: ['COMPANY_REGISTRATION', 'PREPAID_BALANCE', 'AI_COST', 'LICENSE_REVENUE', 'SHARED_STOCK'], platform: true },
 ];
 const PLATFORM_SECTION = MENU_SECTIONS.findIndex((section) => section.platform);
 const MENU_SECTION_BY_ID = Object.fromEntries(

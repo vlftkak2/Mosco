@@ -3,7 +3,7 @@
 역할 (메뉴권한으로만 나눔 — 화면의 결재함 · 보낸문서함 통제 갈래와 같은 기준)
   ADMIN     : SUBMASTER, 모든 메뉴 (통제관리 · 전자결재 포함), 결재선에 없음 → 통제 설정 · 결재선 · 승인함 보기 ·
               결재자 변경 · 관리자 반려, 승인 불가
-  APPROVER  : USER, 업무 메뉴만 (통제관리 · 전자결재 없음), 기본 결재선의 1차 → 승인 · 반려
+  APPROVER  : USER, 업무 메뉴 + 대기결재함 (통제관리 없음), 기본 결재선의 1차 → 승인 · 반려
   APPROVER2 : APPROVER 와 같은 메뉴, 다단계 시나리오의 2차 결재자
   REQ       : USER, 업무 메뉴만 → 요청 · 내 요청 · 본인 요청 취소만
   REQ2      : REQ 와 같은 다른 직원 → REQ 요청을 보거나 취소할 수 없음
@@ -13,6 +13,7 @@ import secrets
 import pytest
 
 import db
+import security
 import fixtures_data
 import helpers
 from helpers import (D, T02_MASTER, execute, inbound_line, inbound_payload, lots_of, ok, one, outbound_line, outbound_payload,
@@ -28,7 +29,8 @@ REQ = "t04.req@mosco-test.local"
 REQ2 = "t04.req2@mosco-test.local"
 APPROVER2 = "t04.approver2@mosco-test.local"
 WORK_MENUS = ["HOME", "INBOUND_REGISTER", "INBOUND_SEARCH", "INBOUND_RETURN", "OUTBOUND_REGISTER", "OUTBOUND_SEARCH",
-              "OUTBOUND_RETURN", "RECEIPT_PAYMENT", "RECEIPT_PAYMENT_SEARCH", "DATA_CUSTOMER", "STOCK_CURRENT"]
+              "OUTBOUND_RETURN", "RECEIPT_PAYMENT", "RECEIPT_PAYMENT_SEARCH", "DATA_CUSTOMER", "STOCK_CURRENT",
+              "EAPPROVAL_INBOX"]   # 결재자 = 대기결재함 권한 (12/05 결정, 12/12 승인 통제에도 적용 — test_94)
 TARGETS = ["CUSTOMER", "INBOUND", "INBOUND_RETURN", "OUTBOUND", "OUTBOUND_RETURN", "RECEIPT_PAYMENT"]
 
 
@@ -200,8 +202,14 @@ def test_01_permissions_and_settings(api):
     assert api.get("/api/control/requests", REQ, params={"scope": "inbox"}).status_code == 403
     for user in (REQ, REQ2, APPROVER, ADMIN):
         assert api.get("/api/control/requests", user, params={"scope": "mine"}).status_code == 200
-    # 전자결재 권한이 없는 직원: 전자결재 API 는 막힘 (결재함은 통제 갈래만 열림)
-    assert api.get("/api/eapproval/docs", REQ, params={"box": "todo"}).status_code == 403
+    # 전자결재 권한이 없는 직원: 전자결재 API 는 막힘 (결재함은 통제 갈래만 열림) — 이 확인 동안만 REQ 의 대기결재함 권한을 끈다
+    execute("UPDATE usermenupermission01t SET useyn = 'N' WHERE companyid = %s AND useremail = %s AND menuid = 'EAPPROVAL_INBOX'", (C, REQ))
+    security.invalidate_all_access_cache()
+    try:
+        assert api.get("/api/eapproval/docs", REQ, params={"box": "todo"}).status_code == 403
+    finally:
+        execute("UPDATE usermenupermission01t SET useyn = 'Y' WHERE companyid = %s AND useremail = %s AND menuid = 'EAPPROVAL_INBOX'", (C, REQ))
+        security.invalidate_all_access_cache()
     assert api.get("/api/eapproval/docs", ADMIN, params={"box": "todo"}).status_code == 200
 
 
@@ -947,7 +955,7 @@ def test_19_unified_box(api):
     finally:
         for email in (APPROVER, APPROVER2, REQ):
             for menuid in DOC_MENUS:
-                _grant(email, menuid, False)
+                _grant(email, menuid, menuid in WORK_MENUS)   # 처음부터 있던 권한(대기결재함)은 남긴다
         settings(api)
 
 

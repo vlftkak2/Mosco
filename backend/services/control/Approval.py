@@ -133,6 +133,27 @@ def _active_users(cursor, companyid: str, emails) -> set:
     return {row[0] for row in cursor.fetchall()}
 
 
+# 결재자 = 대기결재함(EAPPROVAL_INBOX) 권한이 있는 직원 (12/05 결정 — 전자결재와 같은 기준, 12/12 승인 통제에도 적용).
+# 권한을 회수하면 결재선에 넣을 수 없고, 진행 중인 요청도 승인 · 반려할 수 없다 (결재설정 › 진행 문서에 '결재 멈춤'으로 보임).
+APPROVER_MENU = "EAPPROVAL_INBOX"
+_INBOX_SQL = """((u.companyid = '001' AND UPPER(COALESCE(u.authority, '')) = 'MASTER')
+    OR EXISTS (SELECT 1 FROM usermenupermission01t p WHERE p.companyid = u.companyid AND LOWER(p.useremail) = LOWER(u.email)
+                  AND p.menuid = 'EAPPROVAL_INBOX' AND UPPER(COALESCE(p.useyn, 'N')) = 'Y'))"""   # u = user01t 별칭
+NO_INBOX = "결재대기함 권한 없음"
+
+
+def can_approve(user: dict) -> bool:
+    return (user.get("companyid") == "001" and str(user.get("authority") or "").upper() == "MASTER") \
+        or APPROVER_MENU in (user.get("menuids") or ())
+
+
+def _approver_status(cursor, companyid: str, emails) -> dict:
+    """email → 결재할 수 없는 이유 ('' = 결재 가능, '사용중지', '결재대기함 권한 없음'). 같은 회사에 없는 계정은 빠진다."""
+    cursor.execute(f"""SELECT u.email, UPPER(COALESCE(u.useyn, 'N')) = 'Y', {_INBOX_SQL} FROM user01t u
+                       WHERE u.companyid = %s AND u.email = ANY(%s)""", (companyid, list(emails)))
+    return {email: ("" if active and inbox else ("사용중지" if not active else NO_INBOX)) for email, active, inbox in cursor.fetchall()}
+
+
 def _request_steps(cursor, companyid: str, target: str, reasons: list, requester: str | None) -> list[dict] | None:
     """요청에 복사할 결재선. 대상 결재선(비었으면 여신 초과는 매출 결재선)에서 요청자 본인 단계를 뺀다.
     None = 바로 저장: 결재선이 아예 없거나(통제 없이 저장), 본인만 있는 결재선.
@@ -142,13 +163,15 @@ def _request_steps(cursor, companyid: str, target: str, reasons: list, requester
         line = _line(cursor, companyid, "OUTBOUND")
     if not line:
         return None
-    active = _active_users(cursor, companyid, line)
-    inactive = [email for email in line if email not in active]
-    if inactive:
-        cursor.execute("SELECT email, username FROM user01t WHERE companyid = %s AND email = ANY(%s)", (companyid, inactive))
+    status = _approver_status(cursor, companyid, line)
+    inactive = [email for email in line if status.get(email, "사용중지") == "사용중지"]
+    no_inbox = [email for email in line if status.get(email) == NO_INBOX]
+    if inactive or no_inbox:
+        cursor.execute("SELECT email, username FROM user01t WHERE companyid = %s AND email = ANY(%s)", (companyid, inactive + no_inbox))
         names = dict(cursor.fetchall())
-        raise ValueError(f"{TARGET_LABEL.get(target, target)} 결재선의 {josa(', '.join(names.get(e) or e for e in inactive), '이가')} 사용할 수 없는 계정입니다. "
-                         "결재설정에서 결재선을 수정해 주세요.")
+        who = ", ".join(names.get(e) or e for e in (inactive or no_inbox))
+        what = "사용할 수 없는 계정입니다" if inactive else "결재대기함 권한이 없습니다"
+        raise ValueError(f"{TARGET_LABEL.get(target, target)} 결재선의 {josa(who, '은는')} {what}. 결재설정에서 결재선을 수정해 주세요.")
     line = [email for email in line if email != requester]
     if not line:
         return None
@@ -1440,6 +1463,8 @@ def approve(user: dict, requestno: str, comment: str = "") -> dict:
     요청 잠금 → 보관한 입력으로 실제 저장 → 승인 처리를 한 트랜잭션으로. 하나라도 실패하면 전부 취소되고 요청은 대기로 남는다."""
     from services.control import executors  # 저장 모듈들을 늦게 불러 순환 참조를 피한다
 
+    if not can_approve(user):   # 권한을 회수한 결재자는 승인할 수 없다 (전자결재와 같음)
+        raise PermissionError("결재대기함 권한이 없습니다.")
     companyid, email = user["companyid"], user.get("email")
     comment = (comment or "").strip()[:500] or None
     try:
@@ -1521,6 +1546,8 @@ def _finish_rejected(cursor, companyid: str, requestno: str, steps: list[dict], 
 
 def reject(user: dict, requestno: str, reason: str) -> dict:
     """지금 단계 결재자의 반려 (사유 필수). 어느 단계든 반려하면 끝."""
+    if not can_approve(user):
+        raise PermissionError("결재대기함 권한이 없습니다.")
     companyid, email = user["companyid"], user.get("email")
     reason = (reason or "").strip()
     if not reason:
@@ -1573,8 +1600,11 @@ def change_step_approver(user: dict, requestno: str, step_no: int, approver: str
         step = next((s for s in steps if int(s["step"]) == int(step_no)), None)
         if not step or step.get("status") != "WAIT" or int(step_no) < int(current_step or 0):
             raise ValueError("아직 결재하지 않은 단계만 결재자를 변경할 수 있습니다.")
-        if approver not in _active_users(cursor, companyid, [approver]):
+        problem = _approver_status(cursor, companyid, [approver]).get(approver, "사용중지")
+        if problem == "사용중지":
             raise ValueError("사용 중인 같은 회사 직원만 결재자로 지정할 수 있습니다.")
+        if problem:
+            raise ValueError("결재대기함 권한이 있는 직원만 결재자로 지정할 수 있습니다.")
         if approver == requester:
             raise ValueError("요청자 본인은 결재자로 지정할 수 없습니다.")
         if approver == email:   # 결재선을 건너뛰고 본인이 직접 승인하는 길을 막는다
@@ -1622,8 +1652,7 @@ def force_reject(user: dict, requestno: str, reason: str) -> dict:
 def admin_pending(user: dict, q: str = "", target: str = "", date_from=None, date_to=None, page: int = 1, page_size: int = 30) -> dict:
     """결재설정 › 진행 문서 › [통제 승인]: 대기 중인 요청 (결재가 멈춘 요청이 위로). 통제관리 권한자만.
     전자결재 진행 문서(EApproval.admin_pending)와 같은 모양으로 돌려준다 → 화면이 같은 표 · 결재자 변경 · 관리자 반려 창을 쓴다.
-      blocked = 지금 단계 결재자가 사용중지(결재가 진행되지 않음), warn = 뒤 단계 결재자가 사용중지(그 단계에서 멈출 예정)
-      통제 결재자는 메뉴 권한 없이 결재할 수 있으므로 '사용 중 계정'만 본다."""
+      blocked = 지금 단계 결재자가 사용중지 · 대기결재함 권한 없음(결재가 진행되지 않음), warn = 뒤 단계 결재자가 그렇다(그 단계에서 멈출 예정)."""
     _require_manager(user, "진행 중인 통제 요청 조회")
     companyid = user["companyid"]
     where, params = ["q.companyid = %s", "q.status = 'PENDING'"], [companyid]
@@ -1643,7 +1672,7 @@ def admin_pending(user: dict, q: str = "", target: str = "", date_from=None, dat
     key_from = "approval_request01t q" + (_USER_JOINS if q.strip() else "")
     blocked_sql = """NOT EXISTS (SELECT 1 FROM jsonb_array_elements(q.steps) st
                                   JOIN user01t u ON u.companyid = q.companyid AND u.email = st->>'approver' AND UPPER(COALESCE(u.useyn, 'N')) = 'Y'
-                                 WHERE (st->>'step')::int = q.current_step)"""
+                                 WHERE (st->>'step')::int = q.current_step AND """ + _INBOX_SQL + ")"
     with _db.connect() as connection, connection.cursor() as cursor:
         cursor.execute(
             f"""WITH keys AS (SELECT q.requestno, q.createdat, {blocked_sql} AS blocked FROM {key_from} WHERE {' AND '.join(where)})
@@ -1660,8 +1689,8 @@ def admin_pending(user: dict, q: str = "", target: str = "", date_from=None, dat
             cursor.execute(f"SELECT {_REQUEST_COLUMNS} FROM {_REQUEST_FROM} WHERE q.companyid = %s AND q.requestno = ANY(%s)", (companyid, numbers))
             by_no = {row["requestno"]: row for row in _rows(cursor)}
             items = _attach_steps(cursor, companyid, [_decorate(by_no[n], user.get("email")) for n in numbers if n in by_no], user.get("email"))
-        cursor.execute("""SELECT email, username, team, position FROM user01t
-                          WHERE companyid = %s AND UPPER(COALESCE(useyn, 'N')) = 'Y' ORDER BY username, email""", (companyid,))
+        cursor.execute(f"""SELECT u.email, u.username, u.team, u.position FROM user01t u
+                           WHERE u.companyid = %s AND UPPER(COALESCE(u.useyn, 'N')) = 'Y' AND {_INBOX_SQL} ORDER BY u.username, u.email""", (companyid,))
         approvers = [{"email": e, "name": n or e, "team": t or "", "position": p or ""} for e, n, t, p in cursor.fetchall()]
     docs = []
     for item in items:
@@ -1673,7 +1702,7 @@ def admin_pending(user: dict, q: str = "", target: str = "", date_from=None, dat
             "writer_name": item.get("requested_name"), "current_step": item.get("current_step"), "submitted_at": item.get("requested_at"),
             "steps": [{"step": s["step"], "approver": s.get("approver"), "status": s.get("status"), "acted_at": s.get("acted_at"),
                        "name": s.get("name"), "team": s.get("team"), "position": s.get("position"),
-                       "problem": "사용 중지 계정" if s.get("problem") else ""} for s in item["steps"]],
+                       "problem": ("사용 중지 계정" if s.get("problem") == "사용중지" else s.get("problem")) or ""} for s in item["steps"]],
             "current_name": current["name"] if current else "",
             "blocked": bool(current and current.get("problem")), "warn": bool(item.get("stalled") or item.get("warn")),
         })
@@ -1920,20 +1949,22 @@ def _attach_steps(cursor, companyid: str, items: list[dict], email: str | None) 
     emails = {s.get(k) for item in items for s in _steps_of(item.get("steps")) for k in ("approver", "acted_by", "changed_by") if s.get(k)}
     people = {}
     if emails:
-        cursor.execute("SELECT email, username, team, position, UPPER(COALESCE(useyn, 'N')) = 'Y' FROM user01t WHERE companyid = %s AND email = ANY(%s)",
-                       (companyid, list(emails)))
-        people = {row[0]: {"name": row[1] or row[0], "team": row[2] or "", "position": row[3] or "", "active": row[4]} for row in cursor.fetchall()}
+        cursor.execute(f"""SELECT u.email, u.username, u.team, u.position, UPPER(COALESCE(u.useyn, 'N')) = 'Y', {_INBOX_SQL}
+                           FROM user01t u WHERE u.companyid = %s AND u.email = ANY(%s)""", (companyid, list(emails)))
+        people = {row[0]: {"name": row[1] or row[0], "team": row[2] or "", "position": row[3] or "", "active": row[4], "inbox": row[5]}
+                  for row in cursor.fetchall()}
     for item in items:
         steps = _steps_of(item.get("steps"))
         current_step = item.get("current_step")
         for s in steps:
-            info = people.get(s.get("approver"), {"name": s.get("approver"), "team": "", "position": "", "active": False})
+            info = people.get(s.get("approver"), {"name": s.get("approver"), "team": "", "position": "", "active": False, "inbox": False})
             s.update({"name": info["name"], "team": info["team"], "position": info["position"],
                       "status_label": STEP_LABEL.get(s.get("status"), s.get("status")),
                       "acted_name": people.get(s.get("acted_by"), {}).get("name") if s.get("acted_by") else None,
                       "is_current": item.get("status") == "PENDING" and current_step is not None and int(s["step"]) == int(current_step),
-                      # 대기 중인 단계의 결재자가 사용중지 → 관리자가 결재자를 바꿔야 진행된다
-                      "problem": "사용중지" if s.get("status") == "WAIT" and item.get("status") == "PENDING" and not info["active"] else None})
+                      # 대기 중인 단계의 결재자가 사용중지 · 대기결재함 권한 없음 → 관리자가 결재자를 바꿔야 진행된다
+                      "problem": (("사용중지" if not info["active"] else NO_INBOX if not info["inbox"] else None)
+                                  if s.get("status") == "WAIT" and item.get("status") == "PENDING" else None)})
         current = next((s for s in steps if s["is_current"]), None)
         item["steps"] = steps
         item["step_total"] = len(steps)
@@ -2095,23 +2126,24 @@ def get_settings(user: dict) -> dict:
                 "delete_min": int(row["delete_min"]) if row.get("delete_min") else None,
                 "changed_at": row.get("changed_at"), "changed_by": row.get("changed_by"),
             })
-        # 결재선: 대상별 1차 → 2차 … (사용중지된 결재자는 active=false 로 보여 빼게 한다)
+        # 결재선: 대상별 1차 → 2차 … (사용중지 · 대기결재함 권한 없는 결재자는 active=false + problem 으로 보여 빼게 한다)
         cursor.execute(
-            """SELECT l.target, l.approver, COALESCE(u.username, l.approver), COALESCE(u.team, ''), COALESCE(u.position, ''),
-                      UPPER(COALESCE(u.useyn, 'N')) = 'Y'
-               FROM control_line01t l LEFT JOIN user01t u ON u.companyid = l.companyid AND u.email = l.approver
-               WHERE l.companyid = %s ORDER BY l.target, l.step""",
+            f"""SELECT l.target, l.approver, COALESCE(u.username, l.approver), COALESCE(u.team, ''), COALESCE(u.position, ''),
+                       UPPER(COALESCE(u.useyn, 'N')) = 'Y', COALESCE({_INBOX_SQL}, FALSE)
+                FROM control_line01t l LEFT JOIN user01t u ON u.companyid = l.companyid AND u.email = l.approver
+                WHERE l.companyid = %s ORDER BY l.target, l.step""",
             (companyid,),
         )
         lines = defaultdict(list)
-        for target, email, name, team, position, active in cursor.fetchall():
-            lines[target].append({"email": email, "name": name, "team": team, "position": position, "active": active})
+        for target, email, name, team, position, active, inbox in cursor.fetchall():
+            lines[target].append({"email": email, "name": name, "team": team, "position": position, "active": bool(active and inbox),
+                                  "problem": "" if active and inbox else ("사용중지" if not active else NO_INBOX)})
         for policy in policies:
             policy["line"] = lines.get(policy["target"], [])
-        # 결재자로 고를 수 있는 직원: 사용 중인 같은 회사 직원
+        # 결재자로 고를 수 있는 직원: 사용 중인 같은 회사 직원 중 대기결재함 권한이 있는 직원
         cursor.execute(
-            """SELECT u.email, u.username, u.team, u.position, u.authority FROM user01t u
-               WHERE u.companyid = %s AND UPPER(COALESCE(u.useyn, 'N')) = 'Y' ORDER BY u.username, u.email""",
+            f"""SELECT u.email, u.username, u.team, u.position, u.authority FROM user01t u
+                WHERE u.companyid = %s AND UPPER(COALESCE(u.useyn, 'N')) = 'Y' AND {_INBOX_SQL} ORDER BY u.username, u.email""",
             (companyid,),
         )
         users = _rows(cursor)
@@ -2188,9 +2220,16 @@ def _save_lines(cursor, companyid: str, lines: dict, actor: str | None):
             raise ValueError(f"{label} 결재선은 {MAX_STEPS}단계까지 지정할 수 있습니다.")
         if len(set(emails)) != len(emails):
             raise ValueError(f"{label} 결재선에 같은 직원이 두 번 들어 있습니다.")
-        inactive = [e for e in emails if e not in _active_users(cursor, companyid, emails)]
+        status = _approver_status(cursor, companyid, emails)
+        inactive = [e for e in emails if status.get(e, "사용중지") == "사용중지"]
         if inactive:
             raise ValueError(f"{label} 결재선에 사용중지된 직원({', '.join(inactive)})이 있습니다. 결재선에서 제외해 주세요.")
+        no_inbox = [e for e in emails if status.get(e) == NO_INBOX]
+        if no_inbox:
+            cursor.execute("SELECT email, username FROM user01t WHERE companyid = %s AND email = ANY(%s)", (companyid, no_inbox))
+            names = dict(cursor.fetchall())
+            raise ValueError(f"{label} 결재선의 {josa(', '.join(names.get(e) or e for e in no_inbox), '은는')} 결재대기함 권한이 없습니다. "
+                             "메뉴권한관리에서 권한을 주거나 결재선에서 제외해 주세요.")
         if _line(cursor, companyid, target) == emails:
             continue
         cursor.execute("DELETE FROM control_line01t WHERE companyid = %s AND target = %s", (companyid, target))

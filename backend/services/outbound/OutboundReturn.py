@@ -332,7 +332,8 @@ def get_return(companyid: str, receiptno: str) -> dict | None:
     with _connect() as connection, connection.cursor() as cursor:
         cursor.execute(
             f"""SELECT h.receiptno, h.receptdate, h.customcode, h.customname, h.orgreceiptno, o.receptdate AS orgreceptdate,
-                       h.manager, h.description, h.created_at, {_user('h.created_by', 'h.companyid')} AS created_by
+                       h.manager, h.description, h.created_at, {_user('h.created_by', 'h.companyid')} AS created_by,
+                       h.updated_at, {_user('h.updated_by', 'h.companyid')} AS updated_by
                 FROM outboundreturn01t h
                 LEFT JOIN Outbound01t o ON o.companyid = h.companyid AND o.receiptno = h.orgreceiptno
                 WHERE h.companyid = %s AND h.receiptno = %s""",

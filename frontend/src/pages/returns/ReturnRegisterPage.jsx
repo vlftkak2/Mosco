@@ -17,6 +17,8 @@ import outboundClasses from '../../styles/pages/OutboundRegister.module.css';
 import { cachedDateFormat, kstDate, todayKST } from '../../utils/dateFormat';
 import { apiErrorMessage } from '../../utils/apiError';
 import { isApprovalPending, notifyApprovalPending } from '../../utils/approval';
+import { loadXLSXOrNotify } from '../../utils/excelSafe';
+import { applyExcelHeaderStyle } from '../../utils/excelHeaderStyle';
 import { useUnsavedChanges } from '../../utils/dirtyRegistry';
 import { useRequestKey } from '../../utils/requestKey';
 import ReturnOriginalPicker from './ReturnOriginalPicker';
@@ -52,6 +54,29 @@ const dateTimeText = (value) => {
   const get = (type) => parts.find((part) => part.type === type)?.value || '';
   return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}`;
 };
+// 엑셀 등록 · 수정 일시: 초까지 (매입등록 · 매출등록 엑셀과 같은 표기)
+const excelDateTimeText = (value) => {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  const parts = cachedDateFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(date);
+  const get = (type) => parts.find((part) => part.type === type)?.value || '';
+  return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}:${get('second')}`;
+};
+// 엑셀 숫자 칸 (계산 · 합계가 되도록 숫자로 넣는다)
+const excelNumber = (value) => {
+  if (value === null || value === undefined || String(value).trim() === '') return '';
+  const number = Number(String(value).replace(/,/g, ''));
+  return Number.isFinite(number) ? number : value;
+};
+const safeFilePart = (value) => {
+  const invalidCharacters = '<>:"/\\|?*';
+  const safePart = [...String(value || '').trim()]
+    .map((character) => (character.charCodeAt(0) < 32 || invalidCharacters.includes(character) ? '_' : character))
+    .join('')
+    .replace(/\s+/g, '_');
+  return safePart || '미입력';
+};
 // 규격 칸: 두께 · 폭 · 길이를 따로 (0 이면 비움)
 const specCell = (value) => (Number(value) > 0 ? formatNumber(value) : '');
 const monthStart = () => { const today = kstDate(); return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-01`; };
@@ -72,8 +97,8 @@ const weightShareOf = (line, qty) => {
 const LIST_COLUMNS = [
   ['receptdate', '반품일자', 100], ['receiptno', '반품번호', 150], ['customname', '거래처', 130], ['orgreceiptno', '원전표', 155],
   ['first_item', '품명', 150], ['total_qty', '수량', 70], ['total_weight', '중량', 90], ['supply_amount', '공급가', 125],
-  ['vat_amount', '부가세', 115], ['total_amount', '합계금액', 125], ['created_by', '등록자', 80],
-  ['created_at', '등록일시', 130],
+  ['vat_amount', '부가세', 115], ['total_amount', '합계금액', 125], ['created_at', '등록일자', 130],
+  ['created_by', '등록자', 80],
 ];
 
 // 열 너비 조절 (매입등록과 같은 방식): 머리글 오른쪽 끝을 끌면 그 열이 넓어지고 좁아진다.
@@ -144,6 +169,7 @@ export default function ReturnRegisterPage({ kind }) {
   const [checked, setChecked] = useState([]);         // 새 반품에서 뺄 줄 (원 순번)
   const [detailLoading, setDetailLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteBlocked, setDeleteBlocked] = useState('');
@@ -425,8 +451,64 @@ export default function ReturnRegisterPage({ kind }) {
   }, [saved, config, resetEditor, loadList, page, filters, pageSize]);
 
   // ── 리본 ────────────────────────────────────────────────────────
+  // 엑셀: 열려 있는 저장된 반품 전표를 줄마다 한 행으로 (매입등록 · 매출등록 엑셀과 같은 틀, 맨 끝 등록 · 수정 정보)
+  const exportDocument = useCallback(async () => {
+    const items = mode === 'saved' ? (saved?.items || []) : [];
+    if (!saved?.receiptno || !items.length) {
+      notifications.show({ title: `다운로드할 ${config.title} 전표 없음`, message: `먼저 저장된 ${config.title} 전표를 선택해 주세요.`, color: 'orange' });
+      return;
+    }
+    setExporting(true);
+    try {
+      const XLSX = await loadXLSXOrNotify();
+      if (!XLSX) return;
+      const fields = [
+        ['No.', (_, index) => index + 1],
+        ['반품번호', () => saved.receiptno || ''],
+        ['반품일자', () => dateText(saved.receptdate)],
+        [config.party, () => saved.customname || ''],
+        ['담당자', () => saved.manager || ''],
+        ['원전표번호', () => saved.orgreceiptno || ''],
+        [config.orgDate, () => dateText(saved.orgreceptdate)],
+        ['원순번', (item) => excelNumber(item.orglineno)],
+        ['품명', (item) => item.itemname || ''],
+        ['제품명', (item) => item.productname || ''],
+        ['강종', (item) => item.materialname || ''],
+        ['표면', (item) => item.surfacename || ''],
+        ['두께', (item) => (Number(item.thickness) > 0 ? excelNumber(item.thickness) : '')],
+        ['폭', (item) => (Number(item.width) > 0 ? excelNumber(item.width) : '')],
+        ['길이', (item) => (Number(item.length) > 0 ? excelNumber(item.length) : '')],
+        ['반품 수량', (item) => excelNumber(item.qty)],
+        ['수량단위', (item) => item.qtyunit_name || item.qtyunit || ''],
+        ['반품 중량', (item) => excelNumber(item.weight)],
+        ['단가', (item) => excelNumber(item.unitprice)],
+        ['공급가', (item) => excelNumber(item.supplyamt)],
+        ['부가세', (item) => excelNumber(item.vat)],
+        ['합계금액', (item) => excelNumber(item.unitamt)],
+        ['반품원가', (item) => excelNumber(item.costamt)],
+        ['창고', (item) => item.warehousecodename || ''],
+        ['단가기준', (item) => item.unit || ''],
+        ['비고', (item) => item.description || ''],
+        ['등록일자', () => excelDateTimeText(saved.created_at)],
+        ['등록자', () => saved.created_by || ''],
+        ['수정일자', () => excelDateTimeText(saved.updated_at)],
+        ['수정자', () => saved.updated_by || ''],
+      ];
+      const workbook = XLSX.utils.book_new();
+      const worksheet = XLSX.utils.aoa_to_sheet([
+        fields.map(([label]) => label),
+        ...items.map((item, index) => fields.map(([, getValue]) => getValue(item, index))),
+      ]);
+      applyExcelHeaderStyle(worksheet, fields.length);
+      worksheet['!cols'] = fields.map(([label]) => ({ wch: Math.min(28, Math.max(14, String(label).length + 4)) }));
+      worksheet['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: items.length, c: fields.length - 1 } }) };
+      XLSX.utils.book_append_sheet(workbook, worksheet, `${config.title}내역`);
+      XLSX.writeFile(workbook, `${config.title}_${safeFilePart(saved.customname || saved.customcode)}_${safeFilePart(dateText(saved.receptdate))}_${safeFilePart(saved.receiptno)}.xlsx`);
+    } finally { setExporting(false); }
+  }, [mode, saved, config]);
+
   const actionsRef = useRef({});
-  actionsRef.current = { runSearch, startNew, save, requestDelete };
+  actionsRef.current = { runSearch, startNew, save, requestDelete, exportDocument };
   const invoke = useCallback((name) => actionsRef.current[name]?.(), []);
   useEffect(() => {
     if (!registerPageRibbon) return undefined;
@@ -438,12 +520,12 @@ export default function ReturnRegisterPage({ kind }) {
         <Button className={classes.ribbonTool} variant="subtle" size="sm" leftSection={<IconCopy size={15} />} disabled>복사</Button>
         <Button className={classes.ribbonTool} variant="subtle" size="sm" leftSection={<IconDeviceFloppy size={15} />} onClick={() => invoke('save')} loading={saving} disabled={saving || (mode === 'new' ? !lines.length : !managerChanged || Boolean(saved?.edit_lock))}>저장</Button>
         <Button className={classes.ribbonTool} variant="subtle" size="sm" leftSection={<IconTrash size={15} />} onClick={() => invoke('requestDelete')} disabled={saving || (mode === 'new' ? !checked.length : !saved)}>삭제</Button>
-        <Button className={classes.ribbonTool} variant="subtle" size="sm" leftSection={<IconFileSpreadsheet size={15} />} disabled>엑셀</Button>
+        <Button className={classes.ribbonTool} variant="subtle" size="sm" leftSection={<IconFileSpreadsheet size={15} />} onClick={() => invoke('exportDocument')} loading={exporting} disabled={mode !== 'saved' || !(saved?.items || []).length || detailLoading}>엑셀</Button>
         <Button className={classes.ribbonTool} variant="subtle" size="sm" leftSection={<IconPrinter size={15} />} disabled>인쇄</Button>
       </Group>,
     );
     return () => registerPageRibbon(null);
-  }, [registerPageRibbon, invoke, loading, saving, mode, lines.length, checked.length, saved, managerChanged]);
+  }, [registerPageRibbon, invoke, loading, saving, exporting, detailLoading, mode, lines.length, checked.length, saved, managerChanged]);
 
   // ── 화면 ────────────────────────────────────────────────────────
   const isNew = mode === 'new';
@@ -494,8 +576,8 @@ export default function ReturnRegisterPage({ kind }) {
                 <Table.Td ta="right">{formatAmount(row.supply_amount)}</Table.Td>
                 <Table.Td ta="right">{formatAmount(row.vat_amount)}</Table.Td>
                 <Table.Td ta="right" className={classes.receiptFinderAmount}>{formatAmount(row.total_amount)}</Table.Td>
-                <Table.Td title={row.created_by || ''}>{row.created_by}</Table.Td>
                 <Table.Td>{dateTimeText(row.created_at)}</Table.Td>
+                <Table.Td title={row.created_by || ''}>{row.created_by}</Table.Td>
               </Table.Tr>
             ))}
           </Table.Tbody>

@@ -66,7 +66,7 @@ def save_stand_items(
         saved_count = stock_stand_module.save_stand_items(
             user["companyid"], user.get("companyname") or user["companyid"],
             data.standdate, [item.model_dump() for item in data.items],
-            actor=user.get("email"),
+            actor=user.get("email"), request_key=data.request_key,
         )
         return {"success": True, "saved_count": saved_count}
     except ValueError as error:

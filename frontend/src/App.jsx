@@ -51,7 +51,6 @@ const TaxInvoice = lazy(pageLoaders['/TaxInvoice']);
 const PayrollItems = lazy(pageLoaders['/PayrollItems']);
 const MyPayroll = lazy(pageLoaders['/MyPayroll']);
 const AiCost = lazy(pageLoaders['/AiCost']);
-const TaxInvoiceUsage = lazy(pageLoaders['/TaxInvoiceUsage']);
 const ComingSoon = lazy(pageLoaders['/Notice']);
 const PlanUsage = lazy(pageLoaders['/PlanUsage']);
 const PrepaidBalance = lazy(pageLoaders['/PrepaidBalance']);
@@ -183,7 +182,8 @@ function App() {
           <Route path="/Company" element={menuPage('COMPANY_REGISTRATION', <Company />)} />
           <Route path="/LicenseRevenue" element={menuPage('LICENSE_REVENUE', <LicenseRevenue />)} />
           <Route path="/AiCost" element={menuPage('AI_COST', <AiCost />)} />
-          <Route path="/TaxInvoiceUsage" element={menuPage('TAX_INVOICE_USAGE', <TaxInvoiceUsage />)} />
+          {/* 12/12: 세금계산서 이용현황은 사용량현황의 [세금계산서] 탭으로 합침 (0060) — 예전 주소 · 열려 있던 탭은 그쪽으로 */}
+          <Route path="/TaxInvoiceUsage" element={<Navigate to="/AiCost?tab=tax" replace />} />
           {/* 준비 중 화면: 메뉴 자리와 권한만 먼저 (메뉴 개편 2단계 · 0048) */}
           <Route path="/Notice" element={menuPage('NOTICE', <ComingSoon parent="게시판" title="공지사항" />)} />
           <Route path="/PlanUsage" element={menuPage('PLAN_USAGE', <PlanUsage />)} />

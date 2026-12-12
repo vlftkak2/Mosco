@@ -7,7 +7,9 @@
   - 잔액은 고객사마다 하나(원). 계산서와 AI 가 같이 쓴다 (12/09). 잔액 = 장부(prepaid_ledger01t) qty 합계.
     장부는 추가만 한다 (DB 트리거가 수정 · 삭제를 막음). 금액은 모두 공급가, 입금액은 부가세 10%를 더한 값.
   - 모스코가 하는 일은 입금 충전 · 환불 두 가지 (+ 잘못 넣은 충전 취소).
-  - 계산서: 발행 요청 때 차감, 실패하면 전액 되돌림, 실패 뒤 발행완료로 바뀌면 다시 차감. 상태가 바뀔 때마다 sync_invoice 가
+  - 계산서: 발행 요청 때 차감. 12/12 결정 "볼타 API 로 비용이 나갈 수 있는 건은 전부 차감": 볼타가 접수한 건(issuancekey 있음)은
+    나중에 실패해도 되돌리지 않는다. 볼타가 접수하지 않은 실패(요청 단계 거절 · 접수 안 됨)만 전액 되돌림 (billable_invoice).
+    실패 뒤 발행완료로 바뀌면 다시 차감. 상태가 바뀔 때마다 sync_invoice 가
     '지금 빠져 있어야 할 금액'과 장부를 맞추므로 같은 웹훅이 여러 번 와도 한 번만 반영된다.
   - 잔액 부족: 정발행은 -overdraft 원까지, 수정발행은 막지 않는다.
   - AI: 성공했을 때만 뺀다. 실제 원가(달러) × 환율(usd_krw) × 배수(ai_markup_pct %)를 원 단위로 올림.
@@ -92,6 +94,17 @@ def _add(cursor, companyid: str, kind: str, entrytype: str, qty: int, actor: str
 
 
 # ── 세금계산서 차감 · 되돌림 ────────────────────────────────────────
+def billable_invoice(status: str, issuancekey) -> bool:
+    """이용료를 받아야 하는 계산서인가 (12/12 결정): 실패가 아니거나, 실패여도 볼타가 접수했던 건(볼타 비용이 나갈 수 있음).
+    볼타가 접수하지 않은 실패(요청 단계 거절 · 접수 안 됨 · 볼타 키 · 포인트 문제로 거절)만 받지 않는다.
+    같은 기준의 SQL: BILLABLE_SQL (이용현황 · 이용료 탭 집계)."""
+    return status != "FAILED" or bool(issuancekey)
+
+
+BILLABLE_SQL = "(t.status <> 'FAILED' OR t.issuancekey IS NOT NULL)"            # 별칭 t = taxinvoice01t
+CHARGED_FAIL_SQL = "(t.status = 'FAILED' AND t.issuancekey IS NOT NULL)"        # 이용료를 받는 실패 (볼타 접수 뒤 실패)
+
+
 def sync_invoice(cursor, companyid: str, invoiceno: str, actor: str | None, *, first: bool = False) -> None:
     """계산서 상태에 맞게 장부를 맞춘다. 계산서를 저장 · 변경한 같은 트랜잭션의 맨 끝에서 부른다.
     first = 발행 요청을 만들 때 (고객사만 차감 시작, 정발행은 잔액 검사). 모스코 쪽 계산서는 장부에 들어오지 않는다."""
@@ -99,17 +112,18 @@ def sync_invoice(cursor, companyid: str, invoiceno: str, actor: str | None, *, f
     if first and not rate["prepaid"]:
         return
     _lock(cursor, companyid)
-    cursor.execute("SELECT status, fee, kind, clientref FROM taxinvoice01t WHERE companyid = %s AND invoiceno = %s", (companyid, invoiceno))
+    cursor.execute("SELECT status, fee, kind, clientref, issuancekey FROM taxinvoice01t WHERE companyid = %s AND invoiceno = %s",
+                   (companyid, invoiceno))
     row = cursor.fetchone()
     if not row:
         return
-    status, fee, kind, clientref = row
+    status, fee, kind, clientref, issuancekey = row
     cursor.execute("SELECT COUNT(*), COALESCE(SUM(qty), 0) FROM prepaid_ledger01t WHERE companyid = %s AND refkey = %s AND kind = 'TAX'",
                    (companyid, clientref))
     count, net = cursor.fetchone()
     if not first and not count:
         return
-    diff = (0 if status == "FAILED" else -int(fee)) - int(net)
+    diff = (-int(fee) if billable_invoice(status, issuancekey) else 0) - int(net)
     if not diff:
         return
     if first and kind == "ISSUE" and balance_of(cursor, companyid) + diff < -rate["overdraft"]:
@@ -126,10 +140,24 @@ def ai_price(rate: dict, cost_usd) -> tuple[int, int]:
 
 
 def ai_check(cursor, companyid: str, feature: str) -> str | None:   # noqa: ARG001 (기능마다 기준이 같다)
-    """AI 요청을 받기 전: 고객사는 잔액이 남아 있어야 한다. 안 되면 안내 문구, 되거나 모스코 쪽이면 None."""
-    if not rates(cursor, companyid)["prepaid"]:
+    """AI 요청을 받기 전: 고객사는 잔액이 남아 있어야 한다. 안 되면 안내 문구, 되거나 모스코 쪽이면 None.
+    12/12: 같은 회사의 동시 요청이 모두 같은 잔액을 보고 통과해 충전금이 크게 마이너스가 되던 것을 막는다 →
+      회사 잠금 안에서 '처리 중인 AI 요청의 예약 금액(reserved_usd × 환율 × 배수)'을 잔액에서 빼고 본다.
+      부르는 쪽은 같은 트랜잭션에서 처리 중 행(예약)을 넣으므로, 다음 요청은 앞 요청의 예약을 보고 판단한다.
+      멈춘 요청이 예약을 계속 잡지 않게 최근 것만 센다 (업무비서 10분 · 주문서인식 30분)."""
+    rate = rates(cursor, companyid)
+    if not rate["prepaid"]:
         return None
-    return NO_AI_BALANCE if balance_of(cursor, companyid) <= 0 else None
+    _lock(cursor, companyid)
+    cursor.execute(
+        """SELECT COALESCE((SELECT SUM(reserved_usd) FROM aichatusage01t
+                             WHERE companyid = %s AND status = 'processing' AND createdat > now() - interval '10 minutes'), 0)
+                + COALESCE((SELECT SUM(reserved_usd) FROM aiorderusage01t
+                             WHERE companyid = %s AND status IN ('queued', 'processing') AND created_at > now() - interval '30 minutes'), 0)""",
+        (companyid, companyid),
+    )
+    held, _cost = ai_price(rate, cursor.fetchone()[0])
+    return NO_AI_BALANCE if balance_of(cursor, companyid) - held <= 0 else None
 
 
 def ai_use(cursor, companyid: str, feature: str, request_id: str, actor: str | None, cost_usd) -> None:
@@ -415,7 +443,7 @@ def history(companyid: str, date_from: date, date_to: date, page: int = 1, size:
         cursor.execute("SELECT COUNT(*) AS count, COALESCE(SUM(p.qty) FILTER (WHERE p.entrytype NOT IN ('USE', 'RETURN')), 0)::bigint AS charged, "
                        "COALESCE(-SUM(p.qty) FILTER (WHERE p.entrytype IN ('USE', 'RETURN')), 0)::bigint AS used " + where, params)
         total = dict(cursor.fetchone())
-        cursor.execute("""SELECT p.*, u.username, t.customname, t.kind AS invoicekind,
+        cursor.execute("""SELECT p.*, u.username, t.customname, t.kind AS invoicekind, """ + CHARGED_FAIL_SQL + """ AS chargedfail,
                                  EXISTS (SELECT 1 FROM prepaid_ledger01t x WHERE x.cancelof = p.ledgerid) AS canceled
                             FROM (SELECT p.* """ + where + """ ORDER BY p.ledgerid DESC LIMIT %(size)s OFFSET %(skip)s) p
                             LEFT JOIN LATERAL (SELECT username FROM user01t u WHERE LOWER(u.email) = LOWER(p.created_by)
@@ -423,7 +451,9 @@ def history(companyid: str, date_from: date, date_to: date, page: int = 1, size:
                             LEFT JOIN taxinvoice01t t ON t.companyid = p.companyid AND t.clientref = p.refkey
                            ORDER BY p.ledgerid DESC""", params)
         rows = cursor.fetchall()
-    keys = ("ledgerid", "kind", "entrytype", "qty", "balance", "supplyamt", "vat", "refno", "depositor", "memo", "customname", "invoicekind", "canceled")
+    keys = ("ledgerid", "kind", "entrytype", "qty", "balance", "supplyamt", "vat", "refno", "depositor", "memo", "customname", "invoicekind",
+            "chargedfail", "canceled")   # chargedfail: 볼타가 접수한 뒤 실패한 계산서 → 차감 줄에 '접수 후 발행 실패' (12/12 이용료 받음)
+                                         # 접수되지 않은 실패는 차감 줄 + 되돌림 줄이 같이 있으므로 표시 없음
     return {"total": total, "items": [{
         **{k: row[k] for k in keys}, "ledgerdate": row["ledgerdate"].isoformat(), "at": row["createdat"].astimezone(KST).strftime("%Y-%m-%d %H:%M"),
         "who": (row["username"] or "자동") if admin or row["entrytype"] in ("USE", "RETURN") else "운영사",
@@ -466,7 +496,7 @@ def my(companyid: str, date_from: date, date_to: date) -> dict:
             license_of.setdefault(this, int(seats * price))
         # 조회한 달만 읽는다 (장부 인덱스 companyid, ledgerdate). 달 = 차감일(ledgerdate) — 충전금관리 · 세금계산서 이용 탭 · 이용현황과 같은 기준 (12/12)
         span = {"c": companyid, "d1": f"{months[0]}-01", "d2": _next_month(months[-1])}
-        # 계산서 이용료: 충전금에서 뺀 달 (실패로 되돌린 건은 되돌린 달에서 빠짐)
+        # 계산서 이용료: 충전금에서 뺀 달 (볼타가 접수하지 않아 되돌린 건은 되돌린 달에서 빠짐)
         cursor.execute(
             """SELECT to_char(ledgerdate, 'YYYY-MM') AS m, SUM(-qty), SUM(CASE entrytype WHEN 'USE' THEN 1 ELSE -1 END)
                  FROM prepaid_ledger01t WHERE companyid = %(c)s AND kind = 'TAX' AND entrytype IN ('USE', 'RETURN')

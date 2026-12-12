@@ -513,7 +513,7 @@ function SettingsTab({ reloadKey, saveRef, onDirty, bare = false }) {
     }
     const inactive = settings.policies.flatMap((policy) => (policy.line || []).filter((member) => member.active === false).map((member) => `${policy.label} ${member.name}`));
     if (inactive.length) {
-      notifications.show({ title: '사용중지 직원 포함', message: `결재선에 사용중지된 직원이 있습니다. ${inactive.join(', ')} 직원을 결재선에서 제외해 주세요.`, color: 'red' });
+      notifications.show({ title: '결재할 수 없는 직원 포함', message: `결재선에 사용중지되었거나 대기결재함 권한이 없는 직원이 있습니다. ${inactive.join(', ')} 직원을 결재선에서 제외해 주세요.`, color: 'red' });
       return;
     }
     setSaving(true);
@@ -569,7 +569,7 @@ function SettingsTab({ reloadKey, saveRef, onDirty, bare = false }) {
               <div className={ea.lineEditor}>
                 {(policy.line || []).map((member, index) => <span key={member.email} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                   {index > 0 && <span className={ea.lineArrow}>→</span>}
-                  <span className={ea.lineChip} title={[member.name, member.team, member.position, member.active === false ? '사용중지 — 결재선에서 제외해 주세요' : ''].filter(Boolean).join(' · ')}
+                  <span className={ea.lineChip} title={[member.name, member.team, member.position, member.active === false ? `${member.problem || '사용중지'} — 결재선에서 제외해 주세요` : ''].filter(Boolean).join(' · ')}
                     style={member.active === false ? { borderColor: '#e0434b', color: '#e0434b' } : undefined}>
                     <em>{index + 1}차</em>{member.name}
                     <button type="button" aria-label={`${policy.label} ${index + 1}차 ${member.name} 제외`}

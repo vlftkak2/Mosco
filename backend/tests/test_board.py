@@ -24,7 +24,8 @@ class BoardTests(unittest.TestCase):
         self.admin = user('001')
         self.site = user('005')
         self.tenant = user('002')
-        self.post = dict(id=1, companyid='002', category='stock', reply='')
+        self.master = dict(user('001'), authority='MASTER')   # 플랫폼 관리자
+        self.post = dict(id=1, companyid='002', category='stock', reply='', created_by='user@example.com')
 
     def test_creation_matrix(self):
         for category in ('notice', 'stock', 'system'):
@@ -40,6 +41,17 @@ class BoardTests(unittest.TestCase):
         self.assertFalse(Board.permissions(dict(self.post, category='notice', companyid='001'), self.tenant)['can_reply'])
         self.assertTrue(Board.permissions(self.post, self.admin)['can_reply'])
         self.assertFalse(Board.permissions(self.post, self.admin)['can_edit'])
+
+    def test_only_author_or_platform_admin_edits_post(self):
+        # 12/12: 같은 회사 다른 직원은 수정 · 삭제 불가, 플랫폼 관리자(모스코 MASTER)는 모든 글
+        colleague = dict(self.tenant, email='other@example.com')
+        self.assertFalse(Board.permissions(self.post, colleague)['can_edit'])
+        self.assertTrue(Board.permissions(dict(self.post, created_by='USER@example.com'), self.tenant)['can_edit'])
+        self.assertFalse(Board.permissions(self.post, dict(self.tenant, authority='SUBMASTER', email='boss@example.com'))['can_edit'])
+        self.assertTrue(Board.permissions(self.post, self.master)['can_edit'])
+        notice = dict(self.post, category='notice', companyid='001', created_by='staff@example.com')
+        self.assertFalse(Board.permissions(notice, self.admin)['can_edit'])     # 운영사 다른 직원의 공지
+        self.assertTrue(Board.permissions(notice, self.master)['can_edit'])
 
     def test_tenant_detail_is_scoped_and_missing_is_404(self):
         cursor = MagicMock()
@@ -128,6 +140,7 @@ class BoardTests(unittest.TestCase):
     def test_notice_has_no_replies_even_for_operator(self):
         notice = dict(self.post, category='notice', companyid='001')
         self.assertFalse(Board.permissions(notice, self.admin)['can_reply'])
+        self.assertFalse(Board.permissions(notice, self.master)['can_reply'])
         self.assertTrue(Board.permissions(notice, self.admin)['can_edit'])
         self.assertFalse(Board.permissions(notice, self.tenant)['can_edit'])     # 고객사는 공지를 보기만
         self.assertTrue(Board.permissions(notice, self.tenant)['operator'])
@@ -143,7 +156,7 @@ class BoardTests(unittest.TestCase):
     def test_site_operator_replies_and_sees_all(self):
         self.assertTrue(Board.permissions(self.post, self.site)['can_reply'])
         self.assertFalse(Board.permissions(self.post, self.site)['can_edit'])
-        self.assertTrue(Board.reply_can_delete(dict(companyid='002', created_by='x@example.com'), self.site))
+        self.assertFalse(Board.reply_can_delete(dict(companyid='002', created_by='x@example.com'), self.site))   # 12/12 본인만
 
     def test_reply_edit_delete_permissions(self):
         mine = dict(companyid='002', created_by='user@example.com')
@@ -152,7 +165,9 @@ class BoardTests(unittest.TestCase):
         self.assertFalse(Board.reply_can_edit(other, self.tenant))
         self.assertFalse(Board.reply_can_delete(other, self.tenant))
         self.assertFalse(Board.reply_can_edit(other, self.admin))
-        self.assertTrue(Board.reply_can_delete(other, self.admin))
+        self.assertFalse(Board.reply_can_delete(other, self.admin))        # 12/12: 운영사 직원도 본인 답글만
+        self.assertTrue(Board.reply_can_edit(other, self.master))          # 플랫폼 관리자는 모든 답글
+        self.assertTrue(Board.reply_can_delete(other, self.master))
 
     def test_status_follows_last_reply(self):
         cursor = MagicMock()

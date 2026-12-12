@@ -101,10 +101,13 @@ const describe = (row) => {
   if (row.kind === 'AI') return row.refno;   // AI 주문서인식 · AI 업무비서
   if (row.entrytype === 'USE' || row.entrytype === 'RETURN') {
     if (!row.customname) return row.refno;
-    return `${row.invoicekind === 'CANCEL' ? '수정발행' : '정발행'} ${row.refno} · ${row.customname}${row.entrytype === 'RETURN' ? ' (발행 실패)' : ''}`;
+    // 12/12: 접수된 뒤 실패한 건은 차감 그대로(접수 후 발행 실패 표시), 접수되지 않은 실패만 되돌림 줄이 생긴다
+    const note = row.entrytype === 'RETURN' ? ' (접수되지 않아 되돌림)' : row.chargedfail ? ' (접수 후 발행 실패)' : '';
+    return `${row.invoicekind === 'CANCEL' ? '수정발행' : '정발행'} ${row.refno} · ${row.customname}${note}`;
   }
   const paid = row.supplyamt ? `${row.supplyamt > 0 ? '입금' : row.entrytype === 'CANCEL' ? '입금 취소' : '반환'} ${num(Math.abs(row.supplyamt + row.vat))}원 (부가세 포함)` : '';
-  return [paid, row.depositor, row.memo].filter(Boolean).join(' · ');
+  // 운영사가 나중에 취소한 충전은 고객사 화면에도 취소됨을 남긴다 (아래 '충전 취소' 줄과 짝)
+  return [row.canceled ? '취소됨' : '', paid, row.depositor, row.memo].filter(Boolean).join(' · ');
 };
 
 // 충전 · 차감 내역 (계산서 · AI 한 목록, 원): url 은 그 화면의 조회 API. admin 이면 처리자 · AI 원가 · [충전 취소]

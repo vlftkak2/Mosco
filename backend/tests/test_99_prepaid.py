@@ -3,7 +3,8 @@
 
 12/11: 후불 없음 — 고객사는 모두 충전식, 모스코 · 모스코 사업장은 충전금을 쓰지 않는다.
 시험이 끝날 때마다 장부를 처음부터 다시 더해 본다 (_audit): 줄마다 저장된 잔액 = 앞줄까지의 합계,
-계산서마다 장부 합계 = 실패면 0 · 아니면 -(발행할 때 단가).
+계산서마다 장부 합계 = 볼타가 접수하지 않은 실패면 0 · 아니면 -(발행할 때 단가)
+(12/12 결정: 볼타 API 로 비용이 나갈 수 있는 건은 전부 차감 — 접수된 뒤 실패한 건도 되돌리지 않는다).
 """
 import random
 import threading
@@ -77,10 +78,11 @@ def _audit(companyid=C):
         assert row["balance"] == total, row                   # 계산서 · AI 가 한 잔액
         assert row["vat"] == Prepaid.vat_of(row["supplyamt"])
         assert row["kind"] == "TAX" or (row["entrytype"], row["supplyamt"]) == ("USE", 0) and row["qty"] < 0 < row["cost_krw"], row
-    for row in rows("""SELECT t.invoiceno, t.status, t.fee, SUM(p.qty) AS net FROM prepaid_ledger01t p
+    for row in rows("""SELECT t.invoiceno, t.status, t.fee, t.issuancekey, SUM(p.qty) AS net FROM prepaid_ledger01t p
                          JOIN taxinvoice01t t ON t.companyid = p.companyid AND t.clientref = p.refkey
-                        WHERE p.companyid = %s AND p.kind = 'TAX' GROUP BY 1, 2, 3""", (companyid,)):
-        assert row["net"] == (0 if row["status"] == "FAILED" else -row["fee"]), row
+                        WHERE p.companyid = %s AND p.kind = 'TAX' GROUP BY 1, 2, 3, 4""", (companyid,)):
+        billable = row["status"] != "FAILED" or bool(row["issuancekey"])
+        assert row["net"] == (-row["fee"] if billable else 0), row
 
 
 @pytest.fixture
@@ -161,13 +163,13 @@ def test_bad_rates_are_refused(hq):
         hq.entry(1000, companyid=company, expect=404)
 
 
-# ── 2. 발행 차감 · 실패 환불 ────────────────────────────────────────
+# ── 2. 발행 차감 · 실패 (12/12: 볼타가 접수한 뒤 실패는 차감 유지, 접수 안 된 실패만 되돌림) ─────────
 def test_every_customer_is_prepaid_and_platform_never(api, hq):
     """12/11 후불 없앰: 충전한 적 없는 고객사도 첫 장부터 차감(부족 허용 안에서). 모스코 쪽은 장부 · AI 차감이 없다."""
     no = send(api)["invoiceno"]
     assert invoice(no)["fee"] == 150 and ledger() == [("USE", -150)] and bal() == -150
-    webhook(api, event(no, False))
-    assert bal() == 0
+    webhook(api, event(no, False))                             # 볼타가 접수한 뒤 실패 → 되돌리지 않는다 (12/12)
+    assert bal() == -150 and ledger() == [("USE", -150)]
     with db.connect() as connection, connection.cursor() as cursor:
         assert Prepaid.rates(cursor, C)["prepaid"] and not Prepaid.rates(cursor, "001")["prepaid"]
         assert Prepaid.ai_check(cursor, "001", "ORDER") is None                       # 모스코는 잔액과 상관없이
@@ -181,15 +183,16 @@ def test_every_customer_is_prepaid_and_platform_never(api, hq):
 
 
 def test_failure_duplicate_and_late_webhooks_settle_once(api, hq):
+    """접수 뒤 실패 웹훅이 여러 번 와도 · 실패 뒤 성공이 늦게 와도 · 다시 실패가 와도 차감은 처음 한 번 그대로."""
     hq.entry(50000)
     no = send(api)["invoiceno"]
     assert bal() == 49850
     for _ in range(3):
         assert webhook(api, event(no, False)).status_code == 200
-    assert bal() == 50000 and ledger()[1:] == [("USE", -150), ("RETURN", 150)]
-    for _ in range(3):                                         # 실패 뒤 성공이 늦게 옴 → 한 번만 다시 차감
+    assert bal() == 49850 and ledger()[1:] == [("USE", -150)] and invoice(no)["status"] == "FAILED"
+    for _ in range(3):                                         # 실패 뒤 성공이 늦게 옴 → 발행완료, 더 빼지 않는다
         assert webhook(api, event(no)).status_code == 200
-    assert bal() == 49850 and ledger()[3:] == [("USE", -150)]
+    assert bal() == 49850 and ledger()[1:] == [("USE", -150)] and invoice(no)["status"] == "ISSUED"
     webhook(api, event(no, False))
     assert bal() == 49850
 
@@ -216,7 +219,8 @@ def test_unknown_outcome_keeps_deduction_until_known(api, hq, fake):  # noqa: F8
         assert (invoice(no)["status"], bal()) == (("ISSUED", before - 150) if received else ("FAILED", before))
 
 
-def test_force_fail_returns_money(api, hq, monkeypatch):
+def test_force_fail_keeps_fee_when_accepted(api, hq, monkeypatch):
+    """12/12: 볼타가 접수한 건을 [실패 처리]해도 이용료는 그대로 (볼타 비용이 나갈 수 있음)."""
     def not_yet(key):
         raise bolta.BoltaError(404, "NOT_FOUND", "없음")
     monkeypatch.setattr(bolta, "retrieve", not_yet)
@@ -225,7 +229,22 @@ def test_force_fail_returns_money(api, hq, monkeypatch):
     execute("UPDATE taxinvoice01t SET createdat = now() - interval '25 hours' WHERE companyid = %s AND invoiceno = %s", (C, no))
     for _ in range(2):
         ok(api.post(f"/api/taxinvoice/invoices/{no}/fail"))
-    assert bal() == 50000
+    assert (invoice(no)["status"], invoice(no)["errorcode"]) == ("FAILED", "MANUAL_FAILED")
+    assert bal() == 49850 and ledger()[1:] == [("USE", -150)]
+
+
+def test_force_fail_returns_money_when_never_accepted(api, hq, fake):  # noqa: F811
+    """응답을 못 받고(확인 필요) 볼타에도 접수되지 않은 건을 [실패 처리] → 접수 안 됨 · 이용료 되돌림."""
+    hq.entry(50000)
+    fake.fail_next = bolta.BoltaError(503, "TIMEOUT", "응답 없음")
+    no = send(api)["invoiceno"]
+    fake.received.clear()
+    execute("UPDATE taxinvoice01t SET createdat = now() - interval '25 hours' WHERE companyid = %s AND invoiceno = %s", (C, no))
+    assert invoice(no)["status"] == "SENDING" and bal() == 49850
+    for _ in range(2):
+        api.post(f"/api/taxinvoice/invoices/{no}/fail")
+    assert (invoice(no)["status"], invoice(no)["errorcode"], invoice(no)["issuancekey"]) == ("FAILED", "NOT_RECEIVED", None)
+    assert bal() == 50000 and ledger()[1:] == [("USE", -150), ("RETURN", 150)]
 
 
 def test_late_issue_after_force_fail_is_charged_again(api, hq, fake, monkeypatch):  # noqa: F811
@@ -239,13 +258,13 @@ def test_late_issue_after_force_fail_is_charged_again(api, hq, fake, monkeypatch
     first = send(api, no)["invoiceno"]
     execute("UPDATE taxinvoice01t SET createdat = now() - interval '25 hours' WHERE companyid = %s AND invoiceno = %s", (C, first))
     ok(api.post(f"/api/taxinvoice/invoices/{first}/fail"))
-    assert bal() == 50000 and (invoice(first)["status"], invoice(first)["errorcode"]) == ("FAILED", "MANUAL_FAILED")
+    assert bal() == 49850 and (invoice(first)["status"], invoice(first)["errorcode"]) == ("FAILED", "MANUAL_FAILED")   # 접수된 건: 그대로
     second = send(api, no)["invoiceno"]                       # 매출이 풀려 다시 발행
-    assert bal() == 49850
+    assert bal() == 49700
     monkeypatch.setattr(bolta, "retrieve", fake.retrieve)     # 그사이 국세청에서 첫 장도 발행 완료
     for _ in range(2):
         api.post(f"/api/taxinvoice/invoices/{first}/refresh")
-    assert invoice(first)["status"] == "ISSUED" and bal() == 49700
+    assert invoice(first)["status"] == "ISSUED" and bal() == 49700   # 이미 빠져 있어 더 빼지 않는다
     tax_module.auto_check_once()                               # 자동 확인이 또 돌아도 한 번만
     assert bal() == 49700 and invoice(second)["status"] == "REQUESTED"
 
@@ -286,8 +305,8 @@ def test_overdraft_boundary_blocks_issue_but_not_amend(api, hq, fake):  # noqa: 
     hq.entry(600)
     assert bal() == 150 and send(api, no)["status"] == "REQUESTED" and bal() == 0
     assert send(api)["status"] == "FAILED" and bal() == 0
-    webhook(api, event(second, False))
-    assert bal() == 150
+    webhook(api, event(second, False))                         # 접수 뒤 실패는 되돌리지 않는다 (12/12)
+    assert bal() == 0
 
 
 def test_parallel_issue_never_passes_limit(api, hq):
@@ -303,11 +322,18 @@ def test_parallel_issue_never_passes_limit(api, hq):
     assert sorted(results) == ["FAILED"] * 5 + ["REQUESTED"] * 3 and bal() == 0
 
 
-def test_parallel_webhooks_return_once(api, hq):
+def test_parallel_webhooks_return_once(api, hq, fake):  # noqa: F811
+    """같은 실패 웹훅이 동시에 여러 번: 접수된 건은 장부가 그대로, 접수 안 된 건(응답 없음 → 접수 안 됨)은 한 번만 되돌린다."""
     hq.entry(50000)
     nos = [send(api)["invoiceno"] for _ in range(2)]
     together(*((webhook, api, event(no, False)) for no in nos for _ in range(5)))
-    assert bal() == 50000 and [t for t, _ in ledger()].count("RETURN") == 2
+    assert bal() == 49700 and [t for t, _ in ledger()].count("RETURN") == 0
+    fake.fail_next = bolta.BoltaError(503, "TIMEOUT", "응답 없음")
+    lost = send(api)["invoiceno"]
+    fake.received.clear()
+    execute("UPDATE taxinvoice01t SET createdat = now() - interval '10 minutes' WHERE companyid = %s AND invoiceno = %s", (C, lost))
+    together(*((api.post, f"/api/taxinvoice/invoices/{lost}/refresh") for _ in range(5)))
+    assert invoice(lost)["status"] == "FAILED" and bal() == 49700 and [t for t, _ in ledger()].count("RETURN") == 1
 
 
 # ── 4. 충전 · 정정 · 환불 ───────────────────────────────────────────
@@ -427,7 +453,7 @@ def test_ai_cost_times_markup_from_one_wallet(api, hq):
 
 def test_real_order_and_chat_records(hq):
     """실제 예약 · 기록 함수로: 성공만 원가 × 배수 차감, 실패는 0, 잔액 0원이면 새 요청을 받지 않는다."""
-    hq.entry(1000)
+    hq.entry(3000)   # 주문서인식 예약 2건(0.5달러 × 1,400원 × 2배 = 1,400원씩)이 동시에 들어갈 만큼 (12/12 예약 금액도 잔액에서 뺌)
     made = []
     for _ in range(2):
         rid = str(uuid.uuid4())
@@ -437,12 +463,12 @@ def test_real_order_and_chat_records(hq):
         usage = {**AIOrder._record_usage(request_hash, None, index == 0), "estimated_cost_usd": 0.01}
         if index == 0:
             AIOrder._update_analysis_audit(C, rid, "response_received", usage=usage)
-            assert bal() == 1000                               # 성공이 확정되기 전에는 빼지 않는다
+            assert bal() == 3000                               # 성공이 확정되기 전에는 빼지 않는다
             AIOrder._update_analysis_audit(C, rid, "succeeded", usage=usage, extraction={})
         else:
             AIOrder._update_analysis_audit(C, rid, "failed_unknown", usage=usage, error_type="x")
     quota = AIOrder.month_quota(C)["prepaid"]                  # 주문서인식 화면: 이번 달 사용 금액 · 잔액 (횟수 대신)
-    assert bal() == 972 and (quota["balance"], quota["used_amount"]) == (972, 28) and AIOrder.month_quota("001")["prepaid"] is None
+    assert bal() == 2972 and (quota["balance"], quota["used_amount"]) == (2972, 28) and AIOrder.month_quota("001")["prepaid"] is None
     tokens = {"input_tokens": 20000, "cached_input_tokens": 0, "output_tokens": 3000, "reasoning_tokens": 0, "api_calls": 1}
     costs = []
     for success in (True, False):
@@ -451,7 +477,7 @@ def test_real_order_and_chat_records(hq):
         costs.append(AIChat._finish(rid, tokens, success, []))
     with db.connect() as connection, connection.cursor() as cursor:
         price = Prepaid.ai_price(Prepaid.rates(cursor, C), costs[0])[0]
-    assert price > 0 and bal() == 972 - price                  # 실패한 대화는 토큰을 썼어도 고객사 충전금에서는 안 뺀다
+    assert price > 0 and bal() == 2972 - price                  # 실패한 대화는 토큰을 썼어도 고객사 충전금에서는 안 뺀다
     hq.entry(bal(), entrytype="PAYBACK")
     with pytest.raises(AIOrder.AIOrderError, match="잔액"):
         AIOrder._reserve_request(C, "T01", T01_MASTER, uuid.uuid4().hex, str(uuid.uuid4()))
@@ -460,44 +486,53 @@ def test_real_order_and_chat_records(hq):
 
 
 # ── 6. 조회 · 권한 · 회사 분리 ──────────────────────────────────────
-def test_screens_agree_with_ledger(api, hq):
-    """12/12 결정 A: 모든 화면이 '돈이 빠진 날'의 달로 센다 → 충전금내역 · 충전금관리 · 세금계산서 이용 탭 · 이용현황 금액이 같다.
+def test_screens_agree_with_ledger(api, hq, fake):  # noqa: F811
+    """12/12 결정 A: 모든 화면이 '돈이 빠진 날'의 달로 센다 → 충전금현황 · 충전금관리 · 세금계산서 이용 탭 · 이용현황 금액이 같다.
     시험 계산서는 작성일자가 11/20 이고 오늘 발행한다 (월말 작성 · 다음 달 발행과 같은 경우) → 오늘이 속한 달로 센다.
-    1장 발행완료 + 1장 실패(되돌림) + 1장 결과 대기(빠진 돈이라 센다)."""
+    1장 발행완료 + 1장 접수 뒤 실패(12/12: 이용료 받음) + 1장 결과 대기(빠진 돈이라 센다) + 1장 볼타가 받지 않음(아무 데도 안 셈)."""
     execute("DELETE FROM taxinvoice01t WHERE companyid = %s", (C,))
     hq.entry(50000)
     pre = send(api)["invoiceno"]
     webhook(api, event(pre))
     webhook(api, event(send(api)["invoiceno"], False))
     waiting = send(api)["invoiceno"]
+    fake.fail_next = bolta.BoltaError(400, "INVALID_INPUT", "입력 오류")   # 요청 단계에서 거절 → 차감 + 되돌림 (같은 날, 0)
+    assert send(api)["status"] == "FAILED"
     assert invoice(waiting)["status"] == "REQUESTED" and invoice(pre)["writedate"].isoformat() == "2026-11-20"
     this = TODAY.strftime("%Y-%m")
     body = ok(api.get("/api/prepaid/my", params={"date_from": "2026-11-01", "date_to": TODAY.isoformat()}))
     month = {m["month"]: m for m in body["months"]}
-    assert body["balance"] == 49700 and body["prepaid"] and (month[this]["tax"], month[this]["tax_count"]) == (300, 2)
+    assert body["balance"] == 49550 and body["prepaid"] and (month[this]["tax"], month[this]["tax_count"]) == (450, 3)
     usage = ok(api.get("/api/taxinvoice/usage", params={"ym": this}))
-    assert (usage["issued"], usage["failed"], usage["pending"], usage["count"], usage["fee"]) == (2, 1, 1, 2, 300)
+    # 정발행 = 발행완료 + 결과 대기, 실패 = 접수 뒤 실패(이용료 받음), 이용 건수 = 셋의 합 = 충전금현황 건수
+    assert (usage["issued"], usage["failed"], usage["pending"], usage["count"], usage["fee"]) == (2, 1, 1, 3, 450)
     if this != "2026-11":                                      # 작성일자 달(11월)에는 들어가지 않는다
         assert ok(api.get("/api/taxinvoice/usage", params={"ym": "2026-11"}))["fee"] == 0 and month["2026-11"]["tax"] == 0
     row = next(r for r in TaxInvoiceUsage.report(TODAY, TODAY)["companies"] if r["companyid"] == C)
-    assert (row["total_fee"], row["total_count"], row["total_failed"], row["total_pending"]) == (300, 2, 1, 1) and "total_bill" not in row
+    assert (row["total_fee"], row["total_count"], row["total_failed"], row["total_pending"]) == (450, 3, 1, 1) and "total_bill" not in row
     span = {"date_from": TODAY.isoformat(), "date_to": TODAY.isoformat()}
     page = ok(api.get("/api/prepaid/my/history", params={**span, "size": 2}))
-    assert page["total"] == {"count": 5, "charged": 50000, "used": 300} and len(page["items"]) == 2
+    # 장부: 충전 + 차감 3 + (거절된 건) 차감 · 되돌림 = 6줄
+    assert page["total"] == {"count": 6, "charged": 50000, "used": 450} and len(page["items"]) == 2
+    items = ok(api.get("/api/prepaid/my/history", params={**span, "size": 10}))["items"]
+    # 화면: 접수 뒤 실패한 차감 줄만 '접수 후 발행 실패' (1줄) · 거절된 건은 차감 줄에 표시 없이 되돌림 줄이 짝
+    assert sorted((i["entrytype"], i["chargedfail"]) for i in items if i["entrytype"] in ("USE", "RETURN") and i["chargedfail"]) == [("USE", True)]
+    refused = [i for i in items if i["entrytype"] == "RETURN"]
+    assert len(refused) == 1 and not any(i["chargedfail"] for i in items if i["refno"] == refused[0]["refno"])
     last = ok(api.get("/api/prepaid/my/history", params={**span, "size": 2, "page": 3}))["items"]
     assert last[-1]["who"] == "운영사" and last[-1]["entrytype"] == "CHARGE"
     assert hq("GET", "/history", params={**span, "companyid": C}).json()["items"][-1]["who"] == "충전담당"
     listed = hq("GET", "").json()["items"]
     mine = next(i for i in listed if i["companyid"] == C)
-    assert (mine["balance"], mine["tax_month"], mine["low"]) == (49700, 300, False) and "prepaid" not in mine
+    assert (mine["balance"], mine["tax_month"], mine["low"]) == (49550, 450, False) and "prepaid" not in mine
     assert not any(i["companyid"] == "001" for i in listed)
     setup = ok(api.get("/api/taxinvoice/setup"))["billing"]
-    assert (setup["prepaid"], setup["balance"], setup["issue_fee"]) == (True, 49700, 150)
-    webhook(api, event(waiting, False))                        # 결과 대기가 실패로 끝나면 모든 화면에서 함께 빠진다
+    assert (setup["prepaid"], setup["balance"], setup["issue_fee"]) == (True, 49550, 150)
+    webhook(api, event(waiting, False))                        # 결과 대기가 접수 뒤 실패로 끝나도 이용료는 그대로 · 실패로 옮겨 센다
     usage = ok(api.get("/api/taxinvoice/usage", params={"ym": this}))
     month = {m["month"]: m for m in ok(api.get("/api/prepaid/my", params=span))["months"]}
-    assert (usage["fee"], usage["pending"], usage["failed"], month[this]["tax"]) == (150, 0, 2, 150)
-    assert next(i for i in hq("GET", "").json()["items"] if i["companyid"] == C)["tax_month"] == 150
+    assert (usage["fee"], usage["pending"], usage["failed"], usage["issued"], usage["count"], month[this]["tax"]) == (450, 0, 2, 1, 3, 450)
+    assert next(i for i in hq("GET", "").json()["items"] if i["companyid"] == C)["tax_month"] == 450
 
 
 def test_permissions_and_company_isolation(api, hq):
@@ -543,11 +578,10 @@ def test_random_days(api, hq, fake, seed):  # noqa: F811
             no = rng.choice(list(live))
             paid, now = live[no]
             webhook(api, event(no, action != "fail"))
+            # 12/12: 접수된 건은 실패해도 · 늦게 성공해도 처음 뺀 금액 그대로 (paid 는 바뀌지 않음)
             if action == "fail" and now == "REQUESTED":
-                expected += paid
                 live[no][1] = "FAILED"
             elif action != "fail":
-                expected -= paid if now == "FAILED" else 0
                 live[no][1] = "ISSUED"
         elif action == "charge":
             amount = rng.randint(1, 9999)

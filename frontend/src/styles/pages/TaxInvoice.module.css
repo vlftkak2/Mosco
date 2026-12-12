@@ -93,3 +93,6 @@
 .stickyEdge { box-shadow: inset -1px 0 var(--dk-ln-cfd4db, #cfd4db); }
 /* 고른 줄은 마우스를 올려도 고정 칸까지 같은 색 */
 .layout tbody tr[class*="_selected_"] td[class*="_stickyCol_"] { background: var(--dk-bg-fff0f1, #fff0f1) !important; }
+
+/* 같은 매출이 살아 있는 계산서 두 장에 들어 있음 (실패 처리 뒤 늦은 발행, 12/12) */
+.dupMark { color: #e0434b; font-weight: 600; }

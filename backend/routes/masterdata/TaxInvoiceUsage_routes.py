@@ -6,12 +6,12 @@ import security as security_module
 from services.masterdata import TaxInvoiceUsage as tax_usage_module
 
 
-# 세금계산서 이용현황 (어드민 › 모니터링 · 모스코 전용 메뉴: 모스코 · 모스코 사업장 계정 + 메뉴 권한)
+# 세금계산서 이용현황 (어드민 › 사용량현황의 [세금계산서] 탭 · 12/12 통합: 사용량현황 메뉴 권한 AI_COST + 모스코 · 모스코 사업장 계정)
 router = APIRouter(
     prefix="/api/tax-invoice-usage",
     tags=["tax-invoice-usage"],
     dependencies=[Depends(security_module.audit_platform_access), Depends(security_module.require_platform_company),
-                  Depends(security_module.require_menu_access("TAX_INVOICE_USAGE"))],
+                  Depends(security_module.require_menu_access("AI_COST"))],
 )
 
 
