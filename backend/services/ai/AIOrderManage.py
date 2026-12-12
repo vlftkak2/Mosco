@@ -334,9 +334,27 @@ def _check_item_values(rows) -> None:
         raise ValueError("입력값을 확인해 주세요: " + " / ".join(bad[:5]) + ". 두께 · 폭은 필수이고, 수량 · 중량 · 두께 · 폭은 0보다 커야 합니다.")
 
 
+# 순수한 숫자 원문: 600 · 600.5 · 1,200 · 1,200.25 (쉼표는 세 자리마다만, 소수 셋째 자리까지 · DB numeric(15,3) 범위)
+_PLAIN_NUMBER = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,3})?|[0-9]{1,3}(?:,[0-9]{3}){1,3}(?:\.[0-9]{1,3})?")
+
+
+def _fill_numbers_from_raw(items) -> None:
+    """수량 · 중량: 숫자 칸이 비었는데 원문이 순수한 숫자면 숫자 칸을 채운다 (원문은 AI가 읽은 그대로 둔다).
+    '전량' · '나머지' · 흐려서 일부만 읽힌 값처럼 숫자가 아닌 원문은 손대지 않는다 (가공 최적화가 원문으로 판단).
+    계산(목록 총중량 · 재고 배분 · 0 검사)은 숫자 칸만 보므로, 숫자인 값이 원문 칸에만 남지 않게 한다 (12/12)."""
+    for item in items:
+        for number_key, raw_key in (("quantity", "quantity_raw"), ("weight_kg", "weight_raw")):
+            if getattr(item, number_key) is not None:
+                continue
+            text = str(getattr(item, raw_key) or "").strip(" \t\r\n")
+            if _PLAIN_NUMBER.fullmatch(text):
+                setattr(item, number_key, Decimal(text.replace(",", "")))
+
+
 def _insert_order(cur, companyid, companyname, username, email, request_id, header, items, sourcefilename, check_existing=None):
     """주문 1건 저장 (AI 주문서 확정 · 수기 주문 공통): 필수값 · 품명 마스터 검사 → 오늘 날짜 주문번호 → 01t/02t INSERT.
     request_id 가 없으면 수기 주문 (analysis_request_id NULL)."""
+    _fill_numbers_from_raw(items)
     missing_rows = []
     for position, item in enumerate(items, start=1):
         missing = [label for label, present in (
@@ -447,6 +465,7 @@ def update_order_items(companyid, orderid, items, actor=None):
                 )
 
             # 필수값: 품명 · 강종 · 수량 · 중량 (숫자 또는 AI 원문 값). 보낸 품목은 잠겨 있어 검사하지 않는다
+            _fill_numbers_from_raw([item for item in items if item.lineno not in locked_lines])
             missing_rows = []
             for position, item in enumerate(items, start=1):
                 if item.lineno in locked_lines:

@@ -947,13 +947,9 @@ export default function AIOrderManage() {
     }]);
   };
 
+  // 칸을 고쳐도 AI 원문(quantity_raw · weight_raw)은 그대로 둔다 → 저장 때 숫자는 숫자 칸으로, 빈칸이면 둘 다 지운다
   const changeItemDraft = (_rowKey, key, value) => {
-    setItemDrafts((rows) => rows.map((row) => row._rowKey === _rowKey ? {
-      ...row,
-      [key]: value,
-      ...(key === 'quantity' ? { quantity_raw: null } : {}),
-      ...(key === 'weight_kg' ? { weight_raw: null } : {}),
-    } : row));
+    setItemDrafts((rows) => rows.map((row) => row._rowKey === _rowKey ? { ...row, [key]: value } : row));
   };
 
   const toggleItemSelection = (_rowKey, shiftKey = false) => {
@@ -1018,11 +1014,7 @@ export default function AIOrderManage() {
         let index = next.findIndex((row) => row._rowKey === rowKey);
         if (index < 0 && append) { next.push({ ...blankItemDraft(), _rowKey: rowKey }); index = next.length - 1; }
         if (index < 0 || isLocked(next[index])) return;
-        next[index] = {
-          ...next[index], [field]: value,
-          ...(field === 'quantity' ? { quantity_raw: null } : {}),
-          ...(field === 'weight_kg' ? { weight_raw: null } : {}),
-        };
+        next[index] = { ...next[index], [field]: value };
       });
       return next;
     });
@@ -1152,15 +1144,17 @@ export default function AIOrderManage() {
         const raw = String(row[key] ?? '').replaceAll(',', '').trim();
         const rawKey = key === 'quantity' ? 'quantity_raw' : key === 'weight_kg' ? 'weight_raw' : null;
         if (!raw) { converted[key] = null; if (rawKey) converted[rawKey] = null; continue; }
-        if (rawKey && row[rawKey] != null && raw === String(row[rawKey])) {
+        // 숫자면 항상 숫자 칸에 저장한다 (원문 칸은 AI가 읽은 값 그대로 둔다 · 계산은 숫자 칸만 본다)
+        if (/^\d+(?:\.\d{1,3})?$/.test(raw) && Number.isFinite(Number(raw))) {
+          converted[key] = Number(raw);
+          continue;
+        }
+        // 숫자가 아닌 AI 원문(전량 · 나머지 · 흐려서 일부만 읽힌 값)을 그대로 두었으면 원문 칸에만 남긴다
+        if (rawKey && row[rawKey] != null && String(row[key] ?? '').trim() === String(row[rawKey]).trim()) {
           converted[key] = null;
           continue;
         }
-        if (!/^\d+(?:\.\d{1,3})?$/.test(raw) || !Number.isFinite(Number(raw))) {
-          return notify(`${row.lineno || itemDrafts.indexOf(row) + 1}행 ${key === 'weight_kg' ? '중량' : key === 'quantity' ? '수량' : key === 'thickness' ? '두께' : key === 'width' ? '폭' : '길이'}은 숫자만 입력해 주세요. 소수점은 셋째 자리까지 가능합니다.`, '숫자 입력 확인');
-        }
-        converted[key] = Number(raw);
-        if (rawKey) converted[rawKey] = null;
+        return notify(`${row.lineno || itemDrafts.indexOf(row) + 1}행 ${key === 'weight_kg' ? '중량' : key === 'quantity' ? '수량' : key === 'thickness' ? '두께' : key === 'width' ? '폭' : '길이'}은 숫자만 입력해 주세요. 소수점은 셋째 자리까지 가능합니다.`, '숫자 입력 확인');
       }
       rows.push(converted);
     }

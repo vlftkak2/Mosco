@@ -40,7 +40,7 @@ function AIQuotaText({ quota }) {
   const month = Number(String(quota.month).slice(5, 7));
   if (quota.prepaid) {
     const { balance, used_amount: spent } = quota.prepaid;
-    return <span className={`${classes.aiqText} ${balance <= 0 ? classes.aiqTextFull : ''}`} title="성공한 분석만 사용한 만큼 충전금에서 차감합니다 · 사용 내역은 충전금내역에서 볼 수 있습니다">
+    return <span className={`${classes.aiqText} ${balance <= 0 ? classes.aiqTextFull : ''}`} title="성공한 분석만 사용한 만큼 충전금에서 차감합니다 · 사용 내역은 충전금현황에서 볼 수 있습니다">
       {month}월 사용 <b>{spent.toLocaleString('ko-KR')}원</b> · 충전금 잔액 <b>{balance.toLocaleString('ko-KR')}원</b>{balance <= 0 ? ' · 충전 필요' : ''}
     </span>;
   }
@@ -798,8 +798,9 @@ function OrderDocumentWorkspace({ doc, updateDocument, onConfirm, confirming }) 
       items: current.items.map((item, itemIndex) => itemIndex !== index ? item : {
         ...item,
         [key]: NUMERIC_LINE_FIELDS[key] ? numericValue(rawValue) : (rawValue || null),
-        ...(key === 'quantity' ? { quantity_raw: rawValue || null } : {}),
-        ...(key === 'weight_kg' ? { weight_raw: rawValue || null } : {}),
+        // AI 원문(quantity_raw · weight_raw)은 고쳐도 그대로 둔다 · 칸을 비우면 원문도 지운다 (원문이 다시 보이지 않게)
+        ...(key === 'quantity' && !rawValue ? { quantity_raw: null } : {}),
+        ...(key === 'weight_kg' && !rawValue ? { weight_raw: null } : {}),
         __draft: { ...(item.__draft || {}), [key]: rawValue },
       }),
     }));
@@ -834,8 +835,8 @@ function OrderDocumentWorkspace({ doc, updateDocument, onConfirm, confirming }) 
         const item = { ...(items[itemIndex] || createManualOrderLine()) };
         const value = String(text ?? '');
         item[key] = NUMERIC_LINE_FIELDS[key] ? numericValue(value) : (value || null);
-        if (key === 'quantity') item.quantity_raw = value || null;
-        if (key === 'weight_kg') item.weight_raw = value || null;
+        if (key === 'quantity' && !value) item.quantity_raw = null;   // AI 원문은 그대로 · 비우면 함께 지움
+        if (key === 'weight_kg' && !value) item.weight_raw = null;
         item.__draft = { ...(item.__draft || {}), [key]: value };
         if (itemIndex >= items.length) items.push(item);
         else items[itemIndex] = item;

@@ -296,7 +296,8 @@ def _plans_by_line(cur, companyid: str, lines: list[dict]) -> dict:
 
 
 def update_line(companyid: str, orderid: str, lineno: int, values: dict, actor=None) -> bool:
-    """최적화 대기 품목의 값 보완 (두께·폭·길이·수량·중량). 숫자를 넣으면 원문 값은 지운다."""
+    """최적화 대기 품목의 값 보완 (두께·폭·길이·수량·중량). 숫자 칸만 바꾸고 AI 원문은 그대로 둔다
+    (계산은 숫자 칸이 있으면 숫자 칸만 본다 · 원문은 AI가 읽은 값 기록, 12/12)."""
     fields = {k: values[k] for k in ("thickness", "width", "length", "quantity", "weight_kg") if k in values}
     with _connection() as conn, conn.cursor() as cur:
         cur.execute("SELECT optimize_status FROM aiorder02t WHERE companyid=%s AND orderid=%s AND lineno=%s FOR UPDATE",
@@ -310,10 +311,6 @@ def update_line(companyid: str, orderid: str, lineno: int, values: dict, actor=N
         for key, value in fields.items():
             sets.append(f"{key} = %s")
             params.append(value)
-            if key == "quantity" and value is not None:
-                sets.append("quantity_raw = NULL")
-            if key == "weight_kg" and value is not None:
-                sets.append("weight_raw = NULL")
         if sets:
             cur.execute(f"""UPDATE aiorder02t SET {', '.join(sets)}, updated_at = CURRENT_TIMESTAMP,
                             updated_by = COALESCE(%s, updated_by)
