@@ -1,4 +1,4 @@
-"""어드민 화면 시나리오 (12/08): 고객사관리 과금 → 라이선스현황, 타사재고현황, 연동비용현황, 세금계산서 이용현황, 접근 권한.
+"""어드민 화면 시나리오 (12/08): 고객사관리 과금 → 라이선스현황, 타사재고현황, 사용량현황, 세금계산서 이용현황, 접근 권한.
 
 금액은 고객사관리 API 로 저장하고 라이선스현황 API 로 읽어 손으로 계산한 값과 맞춘다 (지난달 상황은 날짜를 과거로 넣어 만든다).
 """
@@ -42,7 +42,7 @@ def mail(name):
 
 def _purge():
     for table in ("aiorderanalysis01t", "aichatusage01t", "taxinvoice01t", "usermenufavorite01t", "usermenupermission01t", "user01t",
-                  "company_ai_quota01t", "company_license_charge01t", "company_license01t", "codemaster01t", "company01t"):
+                  "company_license_charge01t", "company_license01t", "codemaster01t", "company01t"):
         execute(f"DELETE FROM {table} WHERE companyid = ANY(%s)", (list(ALL),))
     for table, column in (("usermenufavorite01t", "useremail"), ("usermenupermission01t", "useremail"), ("user01t", "email")):
         execute(f"DELETE FROM {table} WHERE {column} LIKE 'asc.%%@mosco-test.local'")
@@ -296,7 +296,7 @@ def test_ai_cost_counts_only_real_calls(adm):
     body = ok(adm.call("GET", "/api/ai-cost", params={"date_from": back(1).isoformat(), "date_to": THIS.isoformat(), "companyid": CO}))
     (row,), (user,) = body["companies"], body["users"]
     assert row["costs"] == pytest.approx([0.04, 0.035]) and row["failed"] == [0, 1] and row["chat_calls"] == [0, 1]
-    assert row["calls"] == [1, 1] and row["used_month"] == 1 == adm.listed()["ai_used_month"]
+    assert row["calls"] == [1, 1] and row["used_month"] == 1 and "ai_used_month" not in adm.listed()   # 12/11 고객사관리 AI 한도 · 사용 칸 없앰
     assert (user["order_calls"], user["calls_now"]) == (2, 2) and user["total_cost"] == pytest.approx(0.075)   # 이번 달 = 주문서 1 + 업무비서 1
     assert body["summary"]["cost_per_call"] == pytest.approx(0.02)
 

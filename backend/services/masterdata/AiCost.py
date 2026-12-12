@@ -1,15 +1,15 @@
-"""연동비용현황 (어드민 · 모스코 전용 메뉴 AI_COST) - 고객사별 AI 비용(주문서인식 + 업무비서)을 월별로 집계한다.
+"""사용량현황 (어드민 · 모스코 전용 메뉴 AI_COST) - 고객사별 AI 비용(주문서인식 + 업무비서)을 월별로 집계한다.
 
 화면: frontend/src/pages/system/AiCost.jsx, API: routes/masterdata/AiCost_routes.py
 규칙:
   - 자료: aiorderanalysis01t (AI 를 실제로 호출한 분석 기록 · 삭제하지 않음). 같은 파일을 다시 올려 저장된 결과를 쓴 경우는 기록이 없다(비용 0).
   - 비용: 분석마다 저장된 추정 비용(USD) = 토큰 × 그때의 단가 (OpenAI 청구서와 조금 다를 수 있음). 실패한 분석은 비용 0.
-  - 호출: 성공한 분석 건수 (고객사관리의 AI 월 호출 한도와 같은 기준). 실패 건수는 따로.
+  - 호출: 성공한 분석 건수. 실패 건수는 따로. (12/11 AI 월 호출 한도는 없앰 — 고객사는 충전금으로 관리)
   - 원화: USD × 환율 (기본값 .env AI_COST_USD_KRW, 화면에서 바꿔 볼 수 있음). 달 경계는 한국 시간(KST).
   - 플랫폼 운영사(001)도 포함 (AI 비용은 운영사가 내는 비용).
   - 업무비서(챗봇): aichatusage01t (질문 1건 = 1행 · 삭제하지 않음). 비용 = 성공 · 실패 모두 쓴 토큰만큼, 달 = usage_month(KST).
     · 비용(costs · cost)은 주문서인식 + 업무비서 합계. 나눠 본 값은 order_* / chat_* 칸.
-    · 호출(calls)은 지금처럼 주문서인식 성공 건수만 (고객사 AI 월 호출 한도와 같은 기준). 업무비서 질문 수는 chat_calls.
+    · 호출(calls)은 주문서인식 성공 건수만. 업무비서 질문 수는 chat_calls.
     · 테이블이 아직 없으면(마이그레이션 0003 전) 업무비서는 0 으로 본다.
   - 사용자별(users): 회사 · 사용자(이메일)마다 조회 기간 합계와 이번 달 합계. 이름은 직원 정보(user01t)의 지금 이름, 없으면 기록된 이름.
 """
@@ -55,12 +55,12 @@ def report(date_from: date, date_to: date, companyid: str | None = None) -> dict
 
     with _shared_db.connect() as connection, connection.cursor() as cursor:
         cursor.execute(
-            """SELECT c.companyid, c.companyname, c.company_status, q.monthly_limit
-               FROM company01t c LEFT JOIN company_ai_quota01t q ON q.companyid = c.companyid
+            """SELECT c.companyid, c.companyname, c.company_status
+               FROM company01t c
                WHERE (%s::varchar IS NULL OR c.companyid = %s) ORDER BY c.companyid""",
             (companyid, companyid),
         )
-        companies = {r[0]: {"companyid": r[0], "companyname": r[1] or r[0], "company_status": r[2], "monthly_limit": r[3]} for r in cursor.fetchall()}
+        companies = {r[0]: {"companyid": r[0], "companyname": r[1] or r[0], "company_status": r[2]} for r in cursor.fetchall()}
         # 회사 · 월(KST)별 합계 — (companyid, created_at) 인덱스
         cursor.execute(
             """SELECT companyid, MAX(companyname),
@@ -142,7 +142,7 @@ def report(date_from: date, date_to: date, companyid: str | None = None) -> dict
     rows = {}
 
     def company_row(cid, name=None):
-        info = companies.get(cid) or {"companyid": cid, "companyname": name or cid, "company_status": None, "monthly_limit": None}
+        info = companies.get(cid) or {"companyid": cid, "companyname": name or cid, "company_status": None}
         return rows.setdefault(cid, {**info, "costs": [0.0] * span, "order_costs": [0.0] * span, "chat_costs": [0.0] * span,
                                      "calls": [0] * span, "failed": [0] * span, "chat_calls": [0] * span, "chat_failed": [0] * span,
                                      "input_tokens": 0, "output_tokens": 0})
@@ -169,10 +169,6 @@ def report(date_from: date, date_to: date, companyid: str | None = None) -> dict
         row["chat_failed"][i] += int(failed)
         row["input_tokens"] += int(tin)
         row["output_tokens"] += int(tout)
-    # 한도를 정한 고객사는 사용이 없어도 보인다
-    for cid, info in companies.items():
-        if cid not in rows and info["monthly_limit"] is not None:
-            company_row(cid)
 
     base_month = current if first <= current <= last else last
     base = index_of[base_month]

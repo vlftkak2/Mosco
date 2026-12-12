@@ -357,6 +357,10 @@ def save_transfer(companyid: str, companyname: str, payload: dict, actor: str | 
             ensure_not_linked(cursor, companyid, {
                 (item["stocksourcetype"], item["stocksourceno"], item["stocksourceline"]) for item in payload["items"]
             })
+            # 승인 통제: 매출 승인요청에 예약된 재고는 이동할 수 없다 (재고 선택창과 같은 규칙)
+            reservation_module.ensure_keys_not_reserved(cursor, companyid, {
+                (item["stocksourcetype"], item["stocksourceno"], item["stocksourceline"]) for item in payload["items"]
+            }, "이동")
             receiptno = _next_receiptno(cursor, companyid)
             cursor.execute(
                 """INSERT INTO inoutmove01t

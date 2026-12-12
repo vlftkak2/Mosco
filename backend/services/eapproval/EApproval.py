@@ -25,11 +25,11 @@ MENU_DRAFTS = "EAPPROVAL_DRAFTS"             # 임시저장함
 MENU_MINE = "EAPPROVAL_MINE"                 # 보낸문서함 (내가 신청한 문서 · 회수)
 MENU_INBOX = "EAPPROVAL_INBOX"               # 결재대기함 (결재 · 반려) — 결재선에 넣을 수 있는 직원도 이 권한으로 정한다
 MENU_DONE = "EAPPROVAL_DONE"                 # 결재완료함 (내가 승인 · 반려한 문서 조회) — 0036
-MENU_LEAVE = "EAPPROVAL_LEAVE"               # 나의 휴가
+MENU_LEAVE = "EAPPROVAL_LEAVE"               # 나의휴가
 MENU_FORM = "EAPPROVAL_FORM"                 # 결재설정(전자결재): 양식 사용 · 결재선 · 진행 문서
 MENU_FORM_MANAGE = "EAPPROVAL_FORM_MANAGE"   # 양식관리 (양식 추가 · 수정 · 분류)
 MENU_LEAVE_SETTING = "EAPPROVAL_LEAVE_SETTING"   # 휴가설정 (휴가 시간 · 연차 발생 일수)
-MENU_LEAVE_LEDGER = "EAPPROVAL_LEAVE_LEDGER"     # 연차관리 (직원별 연차 사용 · 월별) — 0038
+MENU_LEAVE_LEDGER = "EAPPROVAL_LEAVE_LEDGER"     # 휴가현황 (직원별 연차 사용 · 월별) — 0038
 DOC_MENUS = (MENU_DOC, MENU_DRAFTS, MENU_MINE, MENU_INBOX, MENU_DONE)
 
 FORMS = [("LEAVE", "휴가신청서", 1), ("TRIP", "출장신청서", 2), ("REPORT", "업무보고서", 3)]
@@ -176,7 +176,7 @@ def _require_any(user: dict, menuids: tuple, what: str):
 
 
 # 사람 기준 인사 데이터 (12/06 결정): 한 사람의 연차 · 휴가 · 급여는 소속 사업장(로그인 계정이 있는 고객사) 한 곳에만 둔다.
-#  다른 사업장에 사업장 계정으로 들어가 있어도 나의 휴가 · 연차 현황은 소속 사업장 기준, 휴가신청서는 소속 사업장에서만 쓴다.
+#  다른 사업장에 사업장 계정으로 들어가 있어도 나의휴가 · 연차 현황은 소속 사업장 기준, 휴가신청서는 소속 사업장에서만 쓴다.
 #  사업장 계정(user01t.home_companyid 있음)은 그 사업장 업무용이라 연차 · 휴가 · 급여 대상 직원에서 빠진다.
 LEAVE_HOME_ONLY = "휴가신청은 소속 사업장으로 전환한 뒤 작성해 주세요."
 
@@ -309,10 +309,10 @@ def leave_status(user: dict, year: int | None = None, email: str | None = None) 
 
 
 def my_leave(user: dict, year: int | None = None) -> dict:
-    """나의 휴가: 연도별 발생 · 사용 · 결재중 · 잔여 + 선택한 해의 승인된 휴가 내역 (내역은 승인된 것만).
+    """나의휴가: 연도별 발생 · 사용 · 결재중 · 잔여 + 선택한 해의 승인된 휴가 내역 (내역은 승인된 것만).
     연차 차감은 연차 · 반차 · 반반차만, 휴가가 속한 해는 시작일 기준.
-    잔여 = 발생 − 사용 − 결재중 (휴가신청서 · 휴가설정 · 연차관리와 같은 계산, 12/06 맞춤)."""
-    _require(user, MENU_LEAVE, "나의 휴가")
+    잔여 = 발생 − 사용 − 결재중 (휴가신청서 · 휴가설정 · 휴가현황과 같은 계산, 12/06 맞춤)."""
+    _require(user, MENU_LEAVE, "나의휴가")
     companyid, email = home_company(user), user.get("email")   # 다른 사업장에 들어가 있어도 소속 사업장의 내 휴가
     today = _today()
     year = int(year or today.year)
@@ -385,10 +385,10 @@ def _month_split(kind: str, start: date, end: date, days: Decimal, year: int) ->
 
 
 def leave_ledger(user: dict, year: int | None = None) -> dict:
-    """연차관리 (관리자): 그 해에 재직한 직원별 부여 · 사용 · 결재중 · 잔여 · 사용률 + 월별 사용 (승인된 연차 · 반차 · 반반차).
-    휴가가 속한 해는 시작일 기준 (나의 휴가 · 연차 현황과 같은 규칙). 직원은 지금 사업장(법인) 소속 로그인 계정 중 그 해에 재직한 사람.
+    """휴가현황 (관리자): 그 해에 재직한 직원별 부여 · 사용 · 결재중 · 잔여 · 사용률 + 월별 사용 (승인된 연차 · 반차 · 반반차).
+    휴가가 속한 해는 시작일 기준 (나의휴가 · 연차 현황과 같은 규칙). 직원은 지금 사업장(법인) 소속 로그인 계정 중 그 해에 재직한 사람.
     사업장 계정(home_companyid 있음)은 다른 법인 직원의 관리용이라 빼고, 퇴사 · 입사는 로그인 계정 것만 쓴다."""
-    _require(user, MENU_LEAVE_LEDGER, "연차관리")
+    _require(user, MENU_LEAVE_LEDGER, "휴가현황")
     companyid = user["companyid"]
     today = _today()
     year = int(year or today.year)
@@ -446,8 +446,8 @@ def leave_ledger(user: dict, year: int | None = None) -> dict:
 
 
 def ledger_leaves(user: dict, email: str, year: int) -> dict:
-    """연차관리 › 직원 휴가 내역: 그 해(시작일 기준) 승인된 휴가 전부 (차감하지 않는 휴가 포함). 신청사유는 싣지 않는다."""
-    _require(user, MENU_LEAVE_LEDGER, "연차관리")
+    """휴가현황 › 직원 휴가 내역: 그 해(시작일 기준) 승인된 휴가 전부 (차감하지 않는 휴가 포함). 신청사유는 싣지 않는다."""
+    _require(user, MENU_LEAVE_LEDGER, "휴가현황")
     with _db.connect() as connection, connection.cursor() as cursor:
         cursor.execute(
             """SELECT docno, content, completed_at FROM eappr_doc01t
@@ -462,9 +462,9 @@ def ledger_leaves(user: dict, email: str, year: int) -> dict:
 
 
 def cancel_leave(user: dict, docno: str, reason: str) -> dict:
-    """승인된 휴가 취소 (연차관리 담당자): 문서를 반려 상태로 바꿔 연차를 되돌린다. 기존 승인 기록은 두고 마지막 단계로 취소 기록을 덧붙인다.
+    """승인된 휴가 취소 (휴가현황 담당자): 문서를 반려 상태로 바꿔 연차를 되돌린다. 기존 승인 기록은 두고 마지막 단계로 취소 기록을 덧붙인다.
     본인 휴가는 다른 담당자가 취소한다 (결재선이 본인뿐이라 스스로 승인된 휴가만 본인이 취소 가능)."""
-    _require(user, MENU_LEAVE_LEDGER, "연차관리")
+    _require(user, MENU_LEAVE_LEDGER, "휴가현황")
     companyid, actor = user["companyid"], user.get("email")
     reason = (reason or "").strip()
     if not reason:

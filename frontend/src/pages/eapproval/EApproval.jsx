@@ -81,7 +81,7 @@ function LeaveBox({ leave, requestDays }) {
         <td className={after < 0 ? ea.over : ea.after}>{num(after)}{after < 0 ? ' (초과)' : ''}</td>
       </tr></tbody>
     </table>
-    {!leave.registered && <div className={ea.hint}>올해 연차 발생 일수가 등록되지 않았습니다. 인사 › 휴가설정 › 연차 관리에서 등록할 수 있습니다.</div>}
+    {!leave.registered && <div className={ea.hint}>올해 연차 발생 일수가 등록되지 않았습니다. 인사 › 휴가설정 › 휴가부여에서 등록할 수 있습니다.</div>}
   </div>;
 }
 
@@ -355,7 +355,7 @@ function DocDetail({ docno, setup, onChanged, onRewrite, onWithdrawn }) {
     </div>}
     {/* 결재 의견 · 반려 사유만 따로 (신청자 본인 단계 자동 승인 문구는 빼고) */}
     {view.steps.filter((x) => x.comment && x.comment !== '신청자 본인 단계').map((x) => <div key={x.step} className={`${ea.opinion} ${x.status === 'REJECTED' ? ea.opinionNo : ''}`}>
-      {/* 관리자 반려 · 승인 취소(연차관리): "[관리자 반려 · 이름] 사유" */}
+      {/* 관리자 반려 · 승인 취소(휴가현황): "[관리자 반려 · 이름] 사유" */}
       {/^\[(관리자 반려|승인 취소)/.test(x.comment) ? <><b>{x.comment.slice(1).split(/ · |\]/)[0]}</b><span>{x.comment.slice(1, x.comment.indexOf(']')).split(' · ').slice(1).join(' · ')}</span><p>{x.comment.slice(x.comment.indexOf(']') + 1).trim()}</p></>
         : <><b>{x.status === 'REJECTED' ? '반려 사유' : '결재 의견'}</b><span>{x.step}차 {x.name}</span><p>{x.comment}</p></>}
     </div>)}

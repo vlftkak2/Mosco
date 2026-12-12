@@ -46,7 +46,7 @@ const DEFAULT_PAGE_SIZE = 15;
 
 // 화면 표시용 묶음: 사이드 메뉴의 대메뉴 구성과 같은 순서 (권한 저장 값과는 무관)
 const MENU_SECTIONS = [
-  // 네비게이션과 같은 묶음 · 순서 (2026-12-08 메뉴 개편 3단계). 묶음 안의 순서는 메뉴 카탈로그 sort_order (0049)
+  // 네비게이션과 같은 묶음 · 순서 (2026-12-08 메뉴 개편 3단계). 묶음 안의 순서는 메뉴 카탈로그 sort_order (0049 · 0058)
   // 모스코 전용 메뉴는 서버가 모스코(001) 직원을 고를 때만 내려준다
   { label: '메인', menuids: ['HOME', 'AI_ASSISTANT', 'PAYROLL_MY', 'EAPPROVAL_LEAVE'] },
   // 메뉴(화면) 하나에 권한 하나 (0028). 결재설정만 구역이 둘이라 권한도 둘 (전자결재 · 승인 통제)
@@ -70,7 +70,7 @@ const MENU_SECTIONS = [
       'PLAN_USAGE'],
   },
   // 어드민 = 모스코 운영 메뉴 (모스코 전용 · 모스코와 모스코 사업장 계정을 고를 때만 보임). 메인의 AI 업무비서처럼 다른 묶음의 모스코 전용 메뉴는 제자리에 두고 '모스코 전용' 표시만
-  { label: '어드민', menuids: ['COMPANY_REGISTRATION', 'PREPAID_BALANCE', 'LICENSE_REVENUE', 'AI_COST', 'SHARED_STOCK', 'TAX_INVOICE_USAGE'], platform: true },
+  { label: '어드민', menuids: ['COMPANY_REGISTRATION', 'PREPAID_BALANCE', 'AI_COST', 'LICENSE_REVENUE', 'SHARED_STOCK', 'TAX_INVOICE_USAGE'], platform: true },
 ];
 const PLATFORM_SECTION = MENU_SECTIONS.findIndex((section) => section.platform);
 const MENU_SECTION_BY_ID = Object.fromEntries(

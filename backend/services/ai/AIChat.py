@@ -5,7 +5,7 @@
 설정은 모두 AI_CHAT_* 환경변수로 AI 주문서인식(AI_ORDER_*, OPENAI_MODEL)과 분리한다. 같이 쓰는 것은 OPENAI_API_KEY 하나.
   - 값이 잘못되면 기본값으로 쓰고 경고만 남긴다 (설정 오타로 백엔드 전체가 뜨지 않는 일이 없게).
   - 예산 · 횟수는 aichatusage01t 로 따로 센다 → 챗봇을 많이 써도 주문서인식 예산(aiorderusage01t)이 줄지 않는다.
-  - 질문 원문은 aichatusage01t.question 에 영구 보관한다 (연동비용현황 · 모스코 전용에서만 열람). 답변은 저장하지 않는다.
+  - 질문 원문은 aichatusage01t.question 에 영구 보관한다 (사용량현황 · 모스코 전용에서만 열람). 답변은 저장하지 않는다.
 """
 from __future__ import annotations
 
@@ -175,9 +175,9 @@ def _instructions(user: dict, tools: list[dict]) -> str:
                    if "credit_status" in names else "")
     own_rule = "".join((
         "   본인 급여는 my_payroll 로만 답한다. " if "my_payroll" in names else
-        "   본인 급여를 물으면 \"나의 급여 메뉴 권한이 없어 답할 수 없습니다. 관리자에게 메뉴 권한을 요청해 주세요.\"라고 답한다. ",
+        "   본인 급여를 물으면 \"나의급여 메뉴 권한이 없어 답할 수 없습니다. 관리자에게 메뉴 권한을 요청해 주세요.\"라고 답한다. ",
         "본인 휴가 · 연차는 my_leave 로만 답한다." if "my_leave" in names else
-        "본인 휴가 · 연차를 물으면 \"나의 휴가 메뉴 권한이 없어 답할 수 없습니다. 관리자에게 메뉴 권한을 요청해 주세요.\"라고 답한다.",
+        "본인 휴가 · 연차를 물으면 \"나의휴가 메뉴 권한이 없어 답할 수 없습니다. 관리자에게 메뉴 권한을 요청해 주세요.\"라고 답한다.",
     ))
     cover = tools_module.menu_coverage(user)
     join = lambda key: ", ".join(cover[key]) or "(없음)"  # noqa: E731

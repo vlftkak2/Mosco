@@ -1,15 +1,15 @@
-"""급여관리 (메뉴: 급여입력 PAYROLL · 급여대장 PAYROLL_LEDGER(= PAYROLL 권한) · 나의 급여 PAYROLL_MY).
+"""급여관리 (메뉴: 급여입력 PAYROLL · 급여대장 PAYROLL_LEDGER(= PAYROLL 권한) · 나의급여 PAYROLL_MY).
 
 테이블: pay_slip01t (한 행 = 회사 × 귀속월 × 직원) · pay_item01t (회사별 지급항목: 기본 11개 사용 여부 + 추가 항목). 흐름은 세 단계뿐이다.
   0) 지급항목 설정(메뉴 PAYROLL_ITEMS = PAYROLL 권한): 항목 추가 · 삭제 · 순서 · 전월 복사 여부.
      기본 항목은 pay_slip01t 칸, 추가 항목(x1, x2 …) 금액은 pay_slip01t.pay_extra(jsonb)에 둔다.
-     금액이 있는 급여가 있는 항목은 지워도 행을 남겨(useyn = 'N') 지난 급여 · 급여대장 · 나의 급여에 그대로 보인다.
+     금액이 있는 급여가 있는 항목은 지워도 행을 남겨(useyn = 'N') 지난 급여 · 급여대장 · 나의급여에 그대로 보인다.
      추가 항목의 이름 · 과세 기준은 급여마다 extra_info 에 남긴다: limit = 공제를 계산할 때 쓴 비과세 한도, label = 마감할 때 이름
      → 설정을 나중에 바꿔도 마감된 명세서는 그대로. 마감취소하면 이름은 지금 설정을 따르고, 과세 기준은 다시 계산할 때 바뀐다.
   1) 전월 불러오기 : 그달 재직자 행을 만든다. 지난달 행이 있으면 고정값(가족 수 · 기본급 · 고정수당 · 계좌)을 복사,
                      연장근무 · 상여 같은 변동분은 0. 공제는 자동 계산.
   2) 입력 · 저장   : 변동분을 넣으면 화면이 /calc 로 공제를 다시 계산해 채운다 (공제 칸은 직접 고칠 수 있다).
-  3) 마감          : 그달 전체를 잠근다. 마감된 달만 직원 본인이 '나의 급여'에서 본다. 마감취소하면 다시 고칠 수 있다.
+  3) 마감          : 그달 전체를 잠근다. 마감된 달만 직원 본인이 '나의급여'에서 본다. 마감취소하면 다시 고칠 수 있다.
 
 회사 분리: 모든 조회 · 저장은 로그인한 사용자의 companyid 로만 한다 (모스코 관리자도 다른 회사 급여는 볼 수 없다).
 
@@ -41,7 +41,7 @@ KST = ZoneInfo("Asia/Seoul")
 MENU_PAYROLL = "PAYROLL"        # 급여등록 (생성 · 계산 · 저장 · 삭제 · 마감)
 MENU_LEDGER = "PAYROLL_LEDGER"  # 급여대장 (조회)
 MENU_ITEMS = "PAYROLL_ITEMS"    # 급여설정 (지급 · 공제 항목)
-MENU_MY = "PAYROLL_MY"          # 나의 급여
+MENU_MY = "PAYROLL_MY"          # 나의급여
 
 PAY_FIELDS = ("pay_base", "pay_position", "pay_duty", "pay_overtime", "pay_bonus", "pay_leave", "pay_etc",
               "pay_meal", "pay_car", "pay_childcare", "pay_research")
@@ -745,8 +745,8 @@ def set_close(user: dict, payym: str, close: bool) -> dict:
 
 
 def my_slips(user: dict) -> dict:
-    """나의 급여: 마감된 내 급여만 (최근 달부터)."""
-    _require(user, MENU_MY, "나의 급여")
+    """나의급여: 마감된 내 급여만 (최근 달부터)."""
+    _require(user, MENU_MY, "나의급여")
     # 다른 사업장에 들어가 있어도 소속 사업장(로그인 계정의 고객사)에서 받은 내 급여 (12/06)
     companyid, email = str(user.get("home_companyid") or user["companyid"]), user.get("email")
     with _db.connect() as connection, connection.cursor() as cursor:
@@ -766,5 +766,5 @@ def my_slips(user: dict) -> dict:
     for item in items:
         item.pop("retiredate", None)
     pay_items = [{k: d[k] for k in ("key", "label", "builtin", "limit", "use")} for d in defs]
-    from services.eapproval.EApproval import _home_info   # 소속 사업장 안내 (나의 휴가와 같은 정보)
+    from services.eapproval.EApproval import _home_info   # 소속 사업장 안내 (나의휴가와 같은 정보)
     return {"items": items, "pay_items": pay_items, "home": _home_info(user)}

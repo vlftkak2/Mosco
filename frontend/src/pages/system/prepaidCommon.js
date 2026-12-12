@@ -1,4 +1,4 @@
-// 충전금관리(모스코) · 충전금내역(고객사) 공통 (서버: backend/services/masterdata/Prepaid.py)
+// 충전금관리(모스코) · 충전금현황(고객사) 공통 (서버: backend/services/masterdata/Prepaid.py)
 import { notifications } from '@mantine/notifications';
 import { apiErrorMessage } from '../../utils/apiError';
 
@@ -26,13 +26,13 @@ export const periodOk = (range) => {
   return false;
 };
 // 충전 알림 단계 (서버 need_level 과 같다, 심한 것부터): limit = 정발행이 막힘 · empty = 0원 이하(AI 멈춤) · low = 부족 알림 기준 밑
-export const needLevel = ({ prepaid, balance, issue_fee: fee, overdraft, low_balance: low }) => {
-  if (!prepaid) return null;
+export const needLevel = ({ prepaid = true, balance, issue_fee: fee, overdraft, low_balance: low }) => {
+  if (!prepaid) return null;   // 모스코 쪽은 충전금을 쓰지 않는다
   if (balance - (fee || 0) < -(overdraft || 0)) return 'limit';
   if (balance <= 0) return 'empty';
   return balance < (low || 0) ? 'low' : null;
 };
-// 헤더 종 · 충전금내역에 쓰는 문구 (tag = 짧은 표시, title = 알림 한 줄)
+// 헤더 종 · 충전금현황에 쓰는 문구 (tag = 짧은 표시, title = 알림 한 줄)
 export const NEED_LEVEL = {
   limit: { tag: '발행 불가', title: (balance) => (balance <= 0 ? '충전금이 모자라 세금계산서 발행 · AI 사용이 멈췄습니다' : '충전금이 모자라 세금계산서를 발행할 수 없습니다') },
   empty: { tag: '잔액 없음', title: () => '충전금을 다 써서 AI를 사용할 수 없습니다' },

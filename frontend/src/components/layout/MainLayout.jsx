@@ -106,10 +106,12 @@ const mockdata = [
     link: '/HomePage',
     MenuID: 'HOME',
     links: [
-      { label: 'AI 업무비서', link: '/AIAssistant', MenuID: 'AI_ASSISTANT', assistant: true },
+      { label: 'AI 업무', links: [
+        { label: 'AI 업무비서', link: '/AIAssistant', MenuID: 'AI_ASSISTANT' },
+      ] },
       { label: '나의정보', links: [
-        { label: '나의 급여', link: '/MyPayroll', MenuID: 'PAYROLL_MY' },
-        { label: '나의 휴가', link: '/LeaveStatus', MenuID: 'EAPPROVAL_LEAVE' },
+        { label: '나의급여', link: '/MyPayroll', MenuID: 'PAYROLL_MY' },
+        { label: '나의휴가', link: '/LeaveStatus', MenuID: 'EAPPROVAL_LEAVE' },
       ] },
     ],
   },
@@ -163,8 +165,8 @@ const mockdata = [
     label: '가공',
     icon: 'prc',
     links: [
-      { label: 'AI 가공솔루션', links: [
-        { label: '주문서인식', link: '/AIOrderPage', MenuID: 'AI_ORDER_RECOGNITION' },
+      { label: 'AI 가공', links: [
+        { label: 'AI 주문서인식', link: '/AIOrderPage', MenuID: 'AI_ORDER_RECOGNITION' },
         { label: '주문서관리', link: '/AIOrderManage', MenuID: 'AI_ORDER_MANAGEMENT' },
         { label: '가공최적화', link: '/AIOrderOptimization', MenuID: 'AI_OPTIMIZATION' },
       ] },
@@ -223,7 +225,7 @@ const mockdata = [
         { label: '급여설정', link: '/PayrollItems', MenuID: 'PAYROLL_ITEMS' },
       ] },
       { label: '휴가관리', links: [
-        { label: '연차관리', link: '/LeaveLedger', MenuID: 'EAPPROVAL_LEAVE_LEDGER' },
+        { label: '휴가현황', link: '/LeaveLedger', MenuID: 'EAPPROVAL_LEAVE_LEDGER' },
         { label: '휴가설정', link: '/LeaveSetting', MenuID: 'EAPPROVAL_LEAVE_SETTING' },
       ] },
     ],
@@ -232,12 +234,12 @@ const mockdata = [
     label: '게시판',
     icon: 'brd',
     links: [
-      { label: '커뮤니티', links: [
+      { label: '사내게시판', links: [
         { label: '공지사항', link: '/Notice', MenuID: 'NOTICE' },
-        { label: '자료실', disabled: true },
+        { label: '자유게시판', disabled: true },
       ] },
       { label: '고객센터', links: [
-        { label: '상담게시판', link: '/CustomerSupport', MenuID: 'CUSTOMER_SUPPORT' },
+        { label: '문의게시판', link: '/CustomerSupport', MenuID: 'CUSTOMER_SUPPORT' },
       ] },
     ],
   },
@@ -247,8 +249,8 @@ const mockdata = [
     links: [
       { label: '기초정보', links: [
         { label: '회사정보', link: '/Workplace', MenuID: 'WORKPLACE_MANAGEMENT' },
-        { label: '공통코드', link: '/CodeMasterPage', MenuID: 'DATA_CODE' },
-        { label: '품목코드', link: '/ItemMasterPage', MenuID: 'DATA_ITEM' },
+        { label: '공통코드관리', link: '/CodeMasterPage', MenuID: 'DATA_CODE' },
+        { label: '품목코드관리', link: '/ItemMasterPage', MenuID: 'DATA_ITEM' },
         { label: '거래처관리', link: '/CustomerPage', MenuID: 'DATA_CUSTOMER' },
       ] },
       { label: '시스템관리', links: [
@@ -257,7 +259,7 @@ const mockdata = [
         { label: '월마감관리', link: '/MonthClose', MenuID: 'MONTH_CLOSING' },
       ] },
       { label: '요금관리', links: [
-        { label: '충전금내역', link: '/PlanUsage', MenuID: 'PLAN_USAGE' },
+        { label: '충전금현황', link: '/PlanUsage', MenuID: 'PLAN_USAGE' },
       ] },
     ],
   },
@@ -270,8 +272,8 @@ const mockdata = [
         { label: '충전금관리', link: '/PrepaidBalance', MenuID: 'PREPAID_BALANCE' },
       ] },
       { label: '모니터링', links: [
+        { label: '사용량현황', link: '/AiCost', MenuID: 'AI_COST' },
         { label: '라이선스현황', link: '/LicenseRevenue', MenuID: 'LICENSE_REVENUE' },
-        { label: '연동비용현황', link: '/AiCost', MenuID: 'AI_COST' },
         { label: '타사재고현황', link: '/SharedStock', MenuID: 'SHARED_STOCK' },
         { label: '세금계산서 이용현황', link: '/TaxInvoiceUsage', MenuID: 'TAX_INVOICE_USAGE' },
       ] },
@@ -297,7 +299,7 @@ function findMenuLabel(items, path) {
   const routeLabelAliases = {
     '/inboundregister': '매입등록',
     '/inboundsearch': '매입현황',
-    '/board': '상담게시판',
+    '/board': '문의게시판',
     '/processmap': '업무 흐름',
     '/mockideas': '새 기능 미리보기', // MOCK (확인 후 삭제)
   };
@@ -573,7 +575,7 @@ export default function MainLayout({ children }) {
   // 메뉴 권한으로 먼저 그린다. 곧바로 서버 응답으로 다시 맞추며(권한이 빠졌으면 그 화면을 닫음), 데이터 권한은 API 마다 서버가 검사한다.
   const [myPermissions, setMyPermissions] = useState(() => readCachedMenuids() || []);
   const [myPermissionsLoaded, setMyPermissionsLoaded] = useState(() => readCachedMenuids() !== null);
-  // 상담게시판 알림 (헤더 종): 운영사 = 답변 기다리는 문의, 고객사 = 내 문의 답변 · 새 공지. 글을 열면 사라진다.
+  // 문의게시판 알림 (헤더 종): 운영사 = 답변 기다리는 문의, 고객사 = 내 문의 답변 · 새 공지. 글을 열면 사라진다.
   const canBoard = myPermissions.includes('CUSTOMER_SUPPORT');
   const [boardAlerts, setBoardAlerts] = useState(null);
   useEffect(() => {
@@ -594,7 +596,7 @@ export default function MainLayout({ children }) {
       window.clearInterval(timer);
     };
   }, [canBoard]);
-  // 충전금 알림 (헤더 종): 고객사 = 우리 회사 잔액 부족 · 0원 · 발행 불가(충전금내역 권한), 모스코 = 충전 필요 고객사 · 충전 요청(충전금관리 권한)
+  // 충전금 알림 (헤더 종): 고객사 = 우리 회사 잔액 부족 · 0원 · 발행 불가(충전금현황 권한), 모스코 = 충전 필요 고객사 · 충전 요청(충전금관리 권한)
   // 충전식 고객사가 아니고 처리할 것도 없으면 탭이 생기지 않는다. 계산서 발행 · AI 사용 · 충전 뒤에는 'prepaid-changed' 로 바로 다시 받는다.
   const canPlanUsage = myPermissions.includes('PLAN_USAGE');
   // 모스코 MASTER 는 메뉴권한 없이 모든 메뉴를 본다 (아래 canSeeMenu 와 같은 규칙). 회사 · 권한은 로그인 정보에서 바로 읽는다
@@ -631,10 +633,10 @@ export default function MainLayout({ children }) {
     navigate(admin ? '/PrepaidBalance' : '/PlanUsage');
     if (admin) window.dispatchEvent(new Event('prepaid-filter'));
   }, [navigate]);
-  // 알림 줄을 누르면 상담게시판에서 그 글을 연다 (게시판이 아직 안 열렸으면 열릴 때 읽어 간다)
+  // 알림 줄을 누르면 문의게시판에서 그 글을 연다 (게시판이 아직 안 열렸으면 열릴 때 읽어 간다)
   const openBoardPost = useCallback((item) => {
     if (item) try { sessionStorage.setItem('board:open', JSON.stringify({ id: item.id, category: item.category })); } catch { /* 열기만 못 함 */ }
-    navigate('/CustomerSupport');   // 메뉴와 같은 주소 (다르면 상담게시판 탭이 하나 더 열린다)
+    navigate('/CustomerSupport');   // 메뉴와 같은 주소 (다르면 문의게시판 탭이 하나 더 열린다)
     window.dispatchEvent(new Event('board-open'));
   }, [navigate]);
 
@@ -1322,7 +1324,7 @@ function prepaidRows(prepaid) {
   const rows = [];
   const mine = prepaid?.mine;
   if (mine?.level) rows.push({ key: `pm:${mine.level}`, level: mine.level, tag: NEED_LEVEL[mine.level].tag, title: NEED_LEVEL[mine.level].title(mine.balance),
-    who: `잔액 ${won(mine.balance)}원 · ${mine.pending ? '충전 요청 입금 확인 중' : '충전금내역에서 충전'}`, at: mine.at, admin: false });
+    who: `잔액 ${won(mine.balance)}원 · ${mine.pending ? '충전 요청 입금 확인 중' : '충전금현황에서 충전'}`, at: mine.at, admin: false });
   const admin = prepaid?.admin;
   (admin?.requests || []).forEach((r) => rows.push({ key: `pr:${r.requestid}`, level: 'request', tag: '충전 요청', title: `${r.companyname} ${won(r.qty)}원 충전 요청`,
     who: '입금 확인 후 충전', at: r.at, admin: true }));
@@ -1356,13 +1358,13 @@ function ApprovalBell({ summary, eappr, board, prepaid, seenKey, onOpen, onOpenE
   const label = [(eapprTodo || controlTodo) && `결재 대기 ${eapprTodo + controlTodo}건`,
     (eapprRejected || controlRejected) && `최근 반려 ${eapprRejected + controlRejected}건`,
     boardCount && `게시판 ${boardCount}건`, prepaidCount && `충전금 ${prepaidCount}건`].filter(Boolean).join(' · ') || '알림 없음';
-  // 탭: 결재(전자결재 · 승인통제) / 상담게시판 / 충전금 — 두 가지 이상 있을 때만 탭이 보인다. 열 때는 알림이 있는 쪽부터
+  // 탭: 결재(전자결재 · 승인통제) / 문의게시판 / 충전금 — 두 가지 이상 있을 때만 탭이 보인다. 열 때는 알림이 있는 쪽부터
   const hasApproval = Boolean(summary || eappr);
   const hasBoard = Boolean(board);
   const hasPrepaid = prepaidList.length > 0;
   const approvalCount = count - boardCount - prepaidCount;
   const tabs = [hasApproval && ['approval', '결재', approvalCount, classes.bellCountA, '결재 알림'],
-    hasBoard && ['board', '상담게시판', boardCount, classes.bellCountB, '상담게시판 알림'],
+    hasBoard && ['board', '문의게시판', boardCount, classes.bellCountB, '문의게시판 알림'],
     hasPrepaid && ['prepaid', '충전금', prepaidCount, classes.bellCountP, '충전금 알림']].filter(Boolean);
   const [tab, setTab] = useState('approval');
   const shownTab = tabs.some((t) => t[0] === tab) ? tab : tabs[0]?.[0];
@@ -1440,9 +1442,9 @@ function ApprovalBell({ summary, eappr, board, prepaid, seenKey, onOpen, onOpenE
           </span>
         </button>)}
       </div> : <div className={classes.bellEmpty}>새 알림이 없습니다.</div>}
-      {shownTab === 'board' && <button type="button" className={classes.bellFoot} onClick={() => { setOpened(false); onOpenBoard(null); }}>상담게시판에서 모두 보기 ›</button>}
+      {shownTab === 'board' && <button type="button" className={classes.bellFoot} onClick={() => { setOpened(false); onOpenBoard(null); }}>문의게시판에서 모두 보기 ›</button>}
       {shownTab === 'prepaid' && <button type="button" className={classes.bellFoot} onClick={() => { setOpened(false); onOpenPrepaid(Boolean(prepaid?.admin)); }}>
-        {prepaid?.admin ? '충전금관리에서 보기 ›' : '충전금내역에서 보기 ›'}
+        {prepaid?.admin ? '충전금관리에서 보기 ›' : '충전금현황에서 보기 ›'}
       </button>}
       {shownTab === 'approval' && hasApproval && <button type="button" className={classes.bellFoot} onClick={() => (footToInbox ? openEappr(null) : openEappr(null, true))}>
         {footToInbox ? '결재대기함에서 모두 보기 ›' : '보낸문서함에서 모두 보기 ›'}

@@ -1084,6 +1084,10 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
         ensure_not_linked(cursor, companyid, {
             (source["stocksourcetype"], source["stocksourceno"], source["stocksourceline"]) for source in payload["sources"]
         }, plan["lot_keys"] if plan else set())
+        # 승인 통제: 매출 승인요청에 예약된 재고는 가공 원소재로 쓸 수 없다 (재고 선택창과 같은 규칙)
+        reservation_module.ensure_keys_not_reserved(cursor, companyid, {
+            (source["stocksourcetype"], source["stocksourceno"], source["stocksourceline"]) for source in payload["sources"]
+        })
         processno = _next_processno(cursor, companyid)
 
         cursor.execute(

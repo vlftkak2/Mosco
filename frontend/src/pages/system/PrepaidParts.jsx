@@ -1,4 +1,4 @@
-// 충전금관리(모스코) · 충전금내역(고객사)이 같이 쓰는 부품: 구역 · 입력 창 · 충전/차감 내역 표
+// 충전금관리(모스코) · 충전금현황(고객사)이 같이 쓰는 부품: 구역 · 입력 창 · 충전/차감 내역 표
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import axios from 'axios';
 import { Loader, Modal, Pagination, Paper } from '@mantine/core';

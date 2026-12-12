@@ -1,5 +1,6 @@
 from psycopg2.extras import execute_values
 from services.ai.stock_links import ensure_not_linked, linked_orders_sql
+from services.control import reservation as reservation_module
 import logging
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
@@ -654,6 +655,9 @@ def delete_stand_lines(companyid: str, linenos: list[int]):
 
         ensure_not_linked(cursor, companyid, {("OPENING", sourceno, lineno) for lineno, _i, _p, sourceno, _b in rows if sourceno},
                           action="삭제")
+        # 승인 통제: 매출 승인요청에 예약된 기초재고는 삭제할 수 없다
+        reservation_module.ensure_keys_not_reserved(
+            cursor, companyid, {("OPENING", sourceno, lineno) for lineno, _i, _p, sourceno, _b in rows if sourceno}, "삭제")
         cursor.execute(
             """DELETE FROM CurrentStock01t
                WHERE companyid = %s AND sourcetype = 'OPENING' AND sourceline = ANY(%s)
@@ -710,7 +714,10 @@ def delete_stand_items(companyid: str):
             raise ValueError("입고 또는 출고 수불 내역이 있어 기초재고 전체를 삭제할 수 없습니다.")
         # 확정 가공계획 · 주문에 잡힌 기초재고가 있으면 전체 삭제도 불가 (줄 삭제와 같은 규칙)
         cursor.execute("SELECT sourceno, sourceline FROM CurrentStock01t WHERE companyid = %s AND sourcetype = 'OPENING'", (companyid,))
-        ensure_not_linked(cursor, companyid, {("OPENING", no, int(line)) for no, line in cursor.fetchall()}, action="삭제")
+        opening_keys = {("OPENING", no, int(line)) for no, line in cursor.fetchall()}
+        ensure_not_linked(cursor, companyid, opening_keys, action="삭제")
+        # 승인 통제: 매출 승인요청에 예약된 기초재고가 있으면 전체 삭제도 불가 (승인 대기 매출은 아직 출고 전표가 없다)
+        reservation_module.ensure_keys_not_reserved(cursor, companyid, opening_keys, "삭제")
 
         current_stock_module.reverse_all_opening_stock(cursor, companyid)
 

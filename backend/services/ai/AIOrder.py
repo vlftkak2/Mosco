@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from config import JWT_SECRET_KEY  # Loads backend/.env before the AI settings are read.
 import db as _shared_db
 from services.masterdata import Prepaid
+from security import PLATFORM_SIDE_SQL
 
 logger = logging.getLogger(__name__)
 SEOUL = timezone(timedelta(hours=9), name="KST")
@@ -38,22 +39,9 @@ REASONING_EFFORT = _configured_reasoning_effort
 EXTRACTION_SCHEMA_VERSION = 21  # 21: 품목 표면(surface) 추가
 DAILY_LIMIT = max(1, int(os.getenv("AI_ORDER_DAILY_LIMIT", "100")))
 COMPANY_DAILY_LIMIT = max(1, int(os.getenv("AI_ORDER_COMPANY_DAILY_LIMIT", "100")))
+# 월 예산(달러): 모스코 · 모스코 사업장이 쓰는 AI 만 (12/11). 고객사는 충전금에서 원가 × 배수를 빼므로 잔액으로만 막는다.
 MONTHLY_BUDGET_USD = max(0.01, float(os.getenv("AI_ORDER_MONTHLY_BUDGET_USD", "20")))
 COMPANY_MONTHLY_BUDGET_USD = max(0.0, float(os.getenv("AI_ORDER_COMPANY_MONTHLY_BUDGET_USD", "0")))
-# 고객사관리에 AI 월 한도가 없는 고객사의 기본 월 호출 한도 (한 회사가 전체 예산을 다 써서 다른 회사가 막히지 않게).
-# 0 이면 기본 한도 없음. 운영사(001)는 적용하지 않는다.
-COMPANY_DEFAULT_MONTHLY_LIMIT = max(0, int(os.getenv("AI_ORDER_COMPANY_DEFAULT_MONTHLY_LIMIT", "300")))
-
-
-def _company_monthly_limit(cursor, companyid: str):
-    """고객사 월 호출 한도: 고객사관리 값 → 없으면 기본 한도 (001 은 없음 = 제한 없음)."""
-    cursor.execute("SELECT monthly_limit FROM company_ai_quota01t WHERE companyid = %s", (companyid,))
-    row = cursor.fetchone()
-    if row:
-        return row[0]
-    if companyid == "001" or COMPANY_DEFAULT_MONTHLY_LIMIT <= 0:
-        return None
-    return COMPANY_DEFAULT_MONTHLY_LIMIT
 INPUT_PRICE_PER_MILLION = max(0.0, float(os.getenv("AI_ORDER_INPUT_PRICE_PER_MILLION", "0.75")))
 CACHED_INPUT_PRICE_PER_MILLION = max(0.0, float(os.getenv("AI_ORDER_CACHED_INPUT_PRICE_PER_MILLION", "0.075")))
 OUTPUT_PRICE_PER_MILLION = max(0.0, float(os.getenv("AI_ORDER_OUTPUT_PRICE_PER_MILLION", "4.50")))
@@ -328,42 +316,23 @@ def _reserve_request(
                         f"회사 일일 분석 한도({COMPANY_DAILY_LIMIT}회)에 도달했습니다.",
                     )
 
-                cursor.execute(
-                    "SELECT COALESCE(SUM(CASE WHEN status = 'complete' THEN estimated_cost_usd ELSE reserved_usd END), 0) "
-                    "FROM aiorderusage01t WHERE usage_month = %s",
-                    (month,),
-                )
-                spent = float(cursor.fetchone()[0] or 0)
-                if spent + REQUEST_RESERVE_USD > MONTHLY_BUDGET_USD:
-                    raise AIOrderError(
-                        status.HTTP_429_TOO_MANY_REQUESTS,
-                        "이번 달 AI 분석 예산 한도에 도달했습니다.",
-                    )
-
-                # 고객사관리의 AI 월 호출 한도: 이번 달 성공한 분석 + 지금 대기 · 분석 중인 요청 (실패는 비용 0이라 빼고 센다)
-                # [새 주문으로 저장] 복사본(error_type 'reorder_copy')은 AI 를 다시 부르지 않아 비용 0 → 횟수에서 뺀다
-                # 충전식 고객사는 충전금 잔액으로 본다 (한도 0 = AI 사용 중지만 그대로 적용)
+                # 고객사: 충전금 잔액이 있어야 한다 (쓴 만큼 원가 × 배수로 뺀다 · 횟수 한도는 12/11 없앰)
                 prepaid = Prepaid.rates(cursor, companyid)["prepaid"]
                 shortage = Prepaid.ai_check(cursor, companyid, "ORDER")
                 if shortage:
                     raise AIOrderError(status.HTTP_429_TOO_MANY_REQUESTS, shortage)
-                monthly_limit = _company_monthly_limit(cursor, companyid)
-                if monthly_limit is not None and not (prepaid and monthly_limit):
-                    month_start = datetime(day.year, day.month, 1, tzinfo=SEOUL)
+                spent = 0.0
+                if not prepaid:   # 모스코 쪽: 모스코 쪽 회사들이 이번 달 쓴 금액으로 월 예산 검사
                     cursor.execute(
-                        """SELECT (SELECT COUNT(*) FROM aiorderanalysis01t
-                                    WHERE companyid = %s AND created_at >= %s AND status = 'succeeded'
-                                      AND COALESCE(error_type, '') <> 'reorder_copy')
-                                + (SELECT COUNT(*) FROM aiorderusage01t
-                                    WHERE companyid = %s AND usage_month = %s AND status IN ('queued', 'processing'))""",
-                        (companyid, month_start, companyid, month),
+                        "SELECT COALESCE(SUM(CASE WHEN u.status = 'complete' THEN u.estimated_cost_usd ELSE u.reserved_usd END), 0) "
+                        "FROM aiorderusage01t u JOIN company01t c ON c.companyid = u.companyid WHERE u.usage_month = %s AND " + PLATFORM_SIDE_SQL,
+                        (month,),
                     )
-                    month_used = int(cursor.fetchone()[0] or 0)
-                    if month_used >= monthly_limit:
+                    spent = float(cursor.fetchone()[0] or 0)
+                    if spent + REQUEST_RESERVE_USD > MONTHLY_BUDGET_USD:
                         raise AIOrderError(
                             status.HTTP_429_TOO_MANY_REQUESTS,
-                            f"이번 달 AI 호출 한도({monthly_limit:,}회)를 모두 사용했습니다. 관리자에게 문의해 주세요."
-                            if monthly_limit else "AI 주문서인식을 사용할 수 없는 고객사입니다. 관리자에게 문의해 주세요.",
+                            "이번 달 AI 분석 예산 한도에 도달했습니다.",
                         )
 
                 if COMPANY_MONTHLY_BUDGET_USD > 0:
@@ -401,28 +370,27 @@ def _reserve_request(
 
 
 def month_quota(companyid: str) -> dict[str, Any]:
-    """AI 주문서인식 화면용 이번 달 사용 현황: 성공한 분석 건수 · 지금 분석 중 · 고객사관리의 월 한도 (없으면 제한 없음)."""
+    """AI 주문서인식 화면용 (12/11 횟수 한도 없앰 → 금액):
+    고객사 = 충전금 잔액 · 이번 달 AI 주문서인식으로 뺀 금액(원), 모스코 쪽 = 이번 달 성공한 분석 건수."""
     now = datetime.now(SEOUL)
     month = date(now.year, now.month, 1)
     month_start = datetime(now.year, now.month, 1, tzinfo=SEOUL)
     db = _ai_order_usage_connection()
     try:
         with db, db.cursor() as cursor:
-            limit = _company_monthly_limit(cursor, companyid)
             rate = Prepaid.rates(cursor, companyid)
-            prepaid = {"balance": Prepaid.balance_of(cursor, companyid)} if rate["prepaid"] and limit != 0 else None   # 충전식: 충전금 잔액(원)
             cursor.execute(
                 """SELECT (SELECT COUNT(*) FROM aiorderanalysis01t WHERE companyid = %s AND created_at >= %s AND status = 'succeeded'
                                   AND COALESCE(error_type, '') <> 'reorder_copy'),
-                          (SELECT COUNT(*) FROM aiorderusage01t WHERE companyid = %s AND usage_month = %s AND status IN ('queued', 'processing'))""",
-                (companyid, month_start, companyid, month),
+                          (SELECT COUNT(*) FROM aiorderusage01t WHERE companyid = %s AND usage_month = %s AND status IN ('queued', 'processing')),
+                          (SELECT COALESCE(-SUM(qty), 0) FROM prepaid_ledger01t WHERE companyid = %s AND kind = 'AI' AND refno = %s AND createdat >= %s)""",
+                (companyid, month_start, companyid, month, companyid, Prepaid.USE_LABEL["ORDER"], month_start),
             )
-            used, running = cursor.fetchone()
+            used, running, spent = cursor.fetchone()
+            prepaid = {"balance": Prepaid.balance_of(cursor, companyid), "used_amount": int(spent or 0)} if rate["prepaid"] else None
     finally:
         db.close()
-    used, running = int(used or 0), int(running or 0)
-    return {"month": month.strftime("%Y-%m"), "monthly_limit": limit, "used": used, "running": running, "prepaid": prepaid,
-            "remaining": None if limit is None else max(0, limit - used - running)}
+    return {"month": month.strftime("%Y-%m"), "used": int(used or 0), "running": int(running or 0), "prepaid": prepaid}
 
 
 def _claim_analysis_slot(request_hash: str) -> bool:

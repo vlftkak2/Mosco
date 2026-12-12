@@ -1,6 +1,6 @@
 """요금 단가 · 충전금 API (services/masterdata/Prepaid.py).
 /api/prepaid-admin : 모스코 전용 (충전금관리 PREPAID_BALANCE) — 단가 · 충전 · 환불은 여기서만
-/api/prepaid       : 고객사 (충전금내역 PLAN_USAGE) — 자기 회사 조회 · 충전 요청 · 요청 취소만"""
+/api/prepaid       : 고객사 (충전금현황 PLAN_USAGE) — 자기 회사 조회 · 충전 요청 · 요청 취소만"""
 from datetime import date
 from typing import Literal
 
@@ -58,7 +58,6 @@ class DefaultRates(BaseModel):
 
 
 class CompanyRates(BaseModel):
-    prepaid: bool
     issue_fee: int | None = Field(default=None, ge=0, le=100_000)
     amend_fee: int | None = Field(default=None, ge=0, le=100_000)
     overdraft: int | None = Field(default=None, ge=0, le=10_000_000)
@@ -70,7 +69,7 @@ class ChargeRequest(BaseModel):
 
 
 @admin.get("")
-def admin_list(q: str = Query(default="", max_length=50), status: Literal["", "low", "prepaid", "postpaid"] = Query(default=""),
+def admin_list(q: str = Query(default="", max_length=50), status: Literal["", "low"] = Query(default=""),
                page: int = Query(default=1, ge=1, le=100_000), size: int = Query(default=15, ge=1, le=100)):
     return _call(prepaid.admin_list, q, status, page, size)
 

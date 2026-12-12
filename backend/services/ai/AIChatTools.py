@@ -5,11 +5,11 @@
   - 사용자에게 권한이 없는 도구는 모델에 아예 보여주지 않고, 실행 직전에 한 번 더 검사한다.
   - 회사는 항상 로그인한 사용자의 companyid. 모델이 회사를 고를 수 있는 인자는 없다.
   - 숫자는 각 화면과 같은 계산 함수 · 같은 조건(_search_conditions 등)을 써서 화면 숫자와 같다.
-  - 급여 · 휴가는 본인 것만 (12/09): my_payroll(나의 급여) · my_leave(나의 휴가)는 사람을 고르는 인자 없이 로그인 계정으로만 조회한다.
-    다른 사람의 급여 · 휴가 · 인사(급여등록 · 급여대장 · 급여설정 · 인사기록부 · 연차관리 · 휴가설정 · 계정관리 · 권한관리)는
+  - 급여 · 휴가는 본인 것만 (12/09): my_payroll(나의급여) · my_leave(나의휴가)는 사람을 고르는 인자 없이 로그인 계정으로만 조회한다.
+    다른 사람의 급여 · 휴가 · 인사(급여등록 · 급여대장 · 급여설정 · 인사기록부 · 휴가현황 · 휴가설정 · 계정관리 · 권한관리)는
     권한과 관계없이(모스코 MASTER 포함) 도구도 업무 안내도 두지 않는다. 결재함 조회도 다른 사람의 휴가신청서는 뺀다.
-  - 다른 회사(고객사) 자료 화면(고객사관리 · 라이선스현황 · 연동비용현황 · 타사재고현황 · 세금계산서 이용현황 · 충전금관리)은
-    사용 방법 안내만 두고 자료는 조회하지 않는다. 상담게시판은 공지사항만 (문의 글은 다른 회사 글이 섞인다).
+  - 다른 회사(고객사) 자료 화면(고객사관리 · 라이선스현황 · 사용량현황 · 타사재고현황 · 세금계산서 이용현황 · 충전금관리)은
+    사용 방법 안내만 두고 자료는 조회하지 않는다. 문의게시판은 공지사항만 (문의 글은 다른 회사 글이 섞인다).
 업무 안내(MENU_GUIDES)도 권한이 있는 메뉴 것만 모델에 준다.
 """
 from __future__ import annotations
@@ -770,7 +770,7 @@ def _credit_status(user: dict, args: dict) -> dict:
 
 
 # ── 본인 급여 · 본인 휴가 (12/09: 본인 것만 · 사람을 고르는 인자가 없다) ──────────────────────
-# 화면(나의 급여 · 나의 휴가)과 같은 함수를 쓴다 → 로그인 계정 이메일 + 소속 사업장으로만 조회된다.
+# 화면(나의급여 · 나의휴가)과 같은 함수를 쓴다 → 로그인 계정 이메일 + 소속 사업장으로만 조회된다.
 # 모델이 다른 사람 이름 · 이메일을 넣을 칸이 아예 없으므로, 지시를 어겨도 다른 사람 자료는 꺼낼 수 없다.
 _DED_LABELS = {"ded_pension": "국민연금", "ded_health": "건강보험", "ded_care": "장기요양보험", "ded_employ": "고용보험",
                "ded_income": "소득세", "ded_local": "지방소득세", "ded_etc": "기타공제"}
@@ -811,7 +811,7 @@ def _my_payroll(user: dict, args: dict) -> dict:
             y[k] += int(s.get(k) or 0)
     first = slips[0] if slips else {}
     return {
-        "note": ("로그인한 본인의 급여만 (나의 급여 화면과 같은 자료 · 마감된 달만). 다른 사람 급여는 이 도구로 볼 수 없다. "
+        "note": ("로그인한 본인의 급여만 (나의급여 화면과 같은 자료 · 마감된 달만). 다른 사람 급여는 이 도구로 볼 수 없다. "
                  "pay_total = 지급 합계, ded_total = 공제 합계, net_pay = 실지급액, taxable = 과세 대상 지급액 (원)"),
         "employee": {k: first.get(k) for k in ("username", "empno", "team", "position") if first.get(k)},
         "home_company": (data.get("home") or {}).get("companyname"),
@@ -841,7 +841,7 @@ def _my_leave(user: dict, args: dict) -> dict:
                     "date_from": (c or {}).get("date_from"), "date_to": (c or {}).get("date_to"), "days": (c or {}).get("days")}
                    for no, c in cursor.fetchall()]
     return {
-        "note": ("로그인한 본인의 휴가만 (나의 휴가 화면과 같은 계산). 다른 사람 휴가는 이 도구로 볼 수 없다. "
+        "note": ("로그인한 본인의 휴가만 (나의휴가 화면과 같은 계산). 다른 사람 휴가는 이 도구로 볼 수 없다. "
                  "잔여 = 발생 − 사용 − 결재중 (일). 연차에서 빠지는 것은 연차휴가 · 오전반차 · 오후반차 · 반반차만, 해는 시작일 기준. "
                  "registered=false 면 그 해 연차 발생 일수가 아직 등록되지 않음"),
         "year": data["year"], "current": data["current"], "years": data["years"][:5],
@@ -967,8 +967,8 @@ def _tax_invoice_status(user: dict, args: dict) -> dict:
 
 
 # ── 기준정보 · 회사정보 (거래처관리 · 품목코드 · 공통코드 · 회사정보) ─────────────────────────
-MASTER_KINDS = {"customer": ("거래처관리", "DATA_CUSTOMER"), "item": ("품목코드", "DATA_ITEM"),
-                "code": ("공통코드", "DATA_CODE"), "company": ("회사정보", "WORKPLACE_MANAGEMENT")}
+MASTER_KINDS = {"customer": ("거래처관리", "DATA_CUSTOMER"), "item": ("품목코드관리", "DATA_ITEM"),
+                "code": ("공통코드관리", "DATA_CODE"), "company": ("회사정보", "WORKPLACE_MANAGEMENT")}
 
 
 def master_kinds_for(user: dict) -> list[str]:
@@ -1098,7 +1098,7 @@ def _notice_list(user: dict, args: dict) -> dict:
                             WHERE {' AND '.join(where)} ORDER BY pinned DESC, id DESC LIMIT 15""", params)
         names = [c[0] for c in cursor.description]
         rows = [dict(zip(names, r)) for r in cursor.fetchall()]
-    return {"note": "상담게시판 › 공지사항 탭과 같은 공지 (상단 고정 먼저, 최근 순 15건). 내용은 post_id 로 다시 조회",
+    return {"note": "문의게시판 › 공지사항 탭과 같은 공지 (상단 고정 먼저, 최근 순 15건). 내용은 post_id 로 다시 조회",
             "count": rows[0]["total_count"] if rows else 0, "notices": [_slim(r, {"total_count"}) for r in rows]}
 
 
@@ -1378,7 +1378,7 @@ TOOLS: list[dict] = [
     {
         "name": "my_payroll",
         "menus": ("PAYROLL_MY",),
-        "label": "나의 급여",
+        "label": "나의급여",
         "description": ("질문한 사람 본인의 급여 명세(마감된 달): 지급 · 공제 항목, 지급 합계 · 공제 합계 · 실지급액, 연도별 합계. "
                         "본인 것만 나온다 — 다른 사람 · 회사 전체 급여는 조회할 수 없다."),
         "parameters": _schema({
@@ -1390,7 +1390,7 @@ TOOLS: list[dict] = [
     {
         "name": "my_leave",
         "menus": ("EAPPROVAL_LEAVE",),
-        "label": "나의 휴가",
+        "label": "나의휴가",
         "description": ("질문한 사람 본인의 연차 발생 · 사용 · 결재중 · 잔여(연도별)와 승인된 휴가 · 결재중인 휴가 목록. "
                         "본인 것만 나온다 — 다른 사람 휴가는 조회할 수 없다."),
         "parameters": _schema({

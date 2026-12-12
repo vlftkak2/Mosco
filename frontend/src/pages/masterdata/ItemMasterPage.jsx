@@ -819,7 +819,7 @@ export default function ItemMaster() {
     sheet['!cols'] = FIELDS.map(({ width }) => ({ wch: Math.max(12, Math.round(width / 8)) }));
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, sheet, '품목등록');
-    XLSX.writeFile(workbook, '품목코드_일괄등록_샘플.xlsx');
+    XLSX.writeFile(workbook, '품목코드관리_일괄등록_샘플.xlsx');
   }, []);
 
   const exportExcel = useCallback(async () => {
@@ -841,7 +841,7 @@ export default function ItemMaster() {
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, sheet, '품목코드');
       const date = todayKST().replaceAll('-', '');
-      XLSX.writeFile(workbook, `품목코드_${date}.xlsx`);
+      XLSX.writeFile(workbook, `품목코드관리_${date}.xlsx`);
     } catch {
       notifications.show({ title: '엑셀 다운로드 실패', message: '엑셀 파일을 생성하지 못했습니다.', color: 'red' });
     } finally {
@@ -1023,7 +1023,7 @@ export default function ItemMaster() {
 
   return (
     <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${classes.page} ${s.screen}`}>
-      <ErpBreadcrumb parent="설정" current="품목코드" filterOpen={filterOpen} onOpenFilters={() => setFilterOpen(true)} />
+      <ErpBreadcrumb parent="설정" current="품목코드관리" filterOpen={filterOpen} onOpenFilters={() => setFilterOpen(true)} />
 
       <Box className={s.workspace}>
       <Paper className={s.panel} withBorder>

@@ -1,4 +1,4 @@
-// 충전금내역 (설정 › 요금관리 · 고객사 PLAN_USAGE) — 우리 회사 요금제 · 충전금 잔액 · 월별 이용료 · 계산서/AI 사용 내역
+// 충전금현황 (설정 › 요금관리 · 고객사 PLAN_USAGE) — 우리 회사 요금제 · 충전금 잔액 · 월별 이용료 · 계산서/AI 사용 내역
 // 충전금 하나(원)를 세금계산서와 AI 가 같이 쓴다. 고객사는 보기와 충전 요청만 한다 (서버: backend/services/masterdata/Prepaid.py)
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
@@ -86,7 +86,7 @@ export default function PlanUsage() {
       const response = await axios.get('/api/prepaid/my', { ...authConfig(), params: range });
       if (my === seq.current) { setData(response.data); setVersion((v) => v + 1); }
     } catch (error) {
-      if (my === seq.current) fail('충전금내역 조회 실패', error, '충전금내역을 불러오지 못했습니다.');
+      if (my === seq.current) fail('충전금현황 조회 실패', error, '충전금현황을 불러오지 못했습니다.');
     } finally { if (my === seq.current) setLoading(false); }
   }, [range]);
   useEffect(() => { void load(); }, [load]);
@@ -109,7 +109,7 @@ export default function PlanUsage() {
   const level = data ? needLevel(data) : null;   // 잔액 부족 · 잔액 없음 · 발행 불가 (헤더 종 알림과 같은 기준)
 
   return <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${searchClasses.page} ${classes.page}`}>
-    <DashboardHeader parent="설정" title="충전금내역">
+    <DashboardHeader parent="설정" title="충전금현황">
       <PeriodFilter value={inputs} onChange={setInputs} onSearch={search} loading={loading}>
         <input className={`${pc.input} ${px.filter}`} placeholder="사용자" aria-label="사용자" value={user} onChange={(e) => setUser(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') search(); }} />
       </PeriodFilter>
@@ -122,7 +122,7 @@ export default function PlanUsage() {
         {prepaid ? <KpiCard palette={KPI_PALETTE.blue} icon={IconWallet} label="충전금 잔액" value={num(data.balance)} negative={data.balance < 0}
           basis={level ? NEED_LEVEL[level].title(data.balance) : `계산서 · AI 공용${cases === null ? '' : ` · 계산서 약 ${num(cases)}건`}`}
           trend={<>{level && <span className={`${px.chip} ${level === 'low' ? px.warn : px.bad} ${px.needTag}`}>{NEED_LEVEL[level].tag}</span>}<button type="button" className={px.kpiBtn} disabled={waiting} onClick={() => setModal(true)}>{waiting ? '입금 확인 중' : '충전'}</button></>} />
-          : <KpiCard palette={KPI_PALETTE.blue} icon={IconWallet} label="이용료" basis={`후불 · 정발행 ${num(data.issue_fee)}원 · 수정발행 ${num(data.amend_fee)}원`} value="월말 청구" unit="" />}
+          : <KpiCard palette={KPI_PALETTE.blue} icon={IconWallet} label="충전금" basis="모스코 쪽은 충전금을 쓰지 않습니다" value="해당 없음" unit="" />}
         <KpiCard palette={KPI_PALETTE.green} icon={IconChartBar} label="이번 달 사용" value={num((now?.tax || 0) + (now?.ai || 0))}
           basis={`세금계산서 ${num(now?.tax || 0)}원 · AI ${num(now?.ai || 0)}원 · 부가세 별도`} />
       </KpiGrid>

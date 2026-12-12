@@ -207,7 +207,7 @@ export const PROCESS_FLOWS = [
       ['/UserInfo', '/PayrollItems', '급여'], ['/PayrollItems', '/PayrollEntry'], ['/PayrollEntry', '/PayrollLedger'], ['/PayrollLedger', '/MyPayroll'],
     ],
     views: [],
-    notes: ['나의 휴가에는 결재가 끝난(승인) 휴가만 보입니다.'],
+    notes: ['나의휴가에는 결재가 끝난(승인) 휴가만 보입니다.'],
   },
   {
     key: '설정',

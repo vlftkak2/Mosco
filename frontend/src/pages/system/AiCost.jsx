@@ -1,6 +1,6 @@
-// 연동비용현황 (어드민 · 모스코 전용 메뉴 AI_COST) - 라이선스 매출현황과 같은 배치
+// 사용량현황 (어드민 · 모스코 전용 메뉴 AI_COST) - 라이선스 매출현황과 같은 배치
 // 자료: aiorderanalysis01t (AI 주문서인식 분석 기록) + aichatusage01t (AI 업무비서 질문 기록). 비용은 저장된 추정 비용(USD), 원화는 USD × 환율.
-// 비용은 두 기능 합계, '호출'은 주문서인식 성공 건수(고객사 AI 월 호출 한도와 같은 기준) · 업무비서는 '질문'으로 따로 센다.
+// 비용은 두 기능 합계, '호출'은 주문서인식 성공 건수 · 업무비서는 '질문'으로 따로 센다.
 // (서버: services/masterdata/AiCost.py)
 //  ① 요약 카드: 이번 달 AI 비용 · 이번 달 호출 · 사용 고객사 · 누적 비용
 //  ② 월별 요약: 비용(USD) · 원화 환산 · 호출 · 실패 · 사용 고객사 · 건당 비용
@@ -128,15 +128,9 @@ const PAGE_SIZE = 12;
 const VIEWS = [{ value: 'quarter', label: '분기별' }, { value: 'month', label: '월별' }];
 const CURRENCIES = [{ value: 'usd', label: 'USD' }, { value: 'krw', label: '원화' }];
 
-// 이번 달 한도 대비: '12 / 100회' + 막대 (80% 넘으면 주황, 다 쓰면 빨강) · 한도 없으면 '제한 없음'
+// 이번 달 주문서인식 성공 건수 (12/11 월 호출 한도 없앰 — 고객사는 충전금으로 관리)
 function QuotaCell({ row }) {
-  if (row.monthly_limit === null || row.monthly_limit === undefined) return <span className={classes.zero}>{row.used_month ? `${count(row.used_month)}회 · 제한 없음` : '제한 없음'}</span>;
-  const ratio = row.monthly_limit ? row.used_month / row.monthly_limit : 1;
-  const tone = ratio >= 1 ? classes.down : ratio >= 0.8 ? classes.quotaWarn : '';
-  return <span className={`${classes.quotaCell} ${tone}`} title={`이번 달 ${count(row.used_month)}회 사용 / 한도 ${count(row.monthly_limit)}회`}>
-    {count(row.used_month)} / {count(row.monthly_limit)}회
-    <i className={classes.quotaBar}><b style={{ width: `${Math.min(100, ratio * 100)}%` }} /></i>
-  </span>;
+  return row.used_month ? <span>{count(row.used_month)}회</span> : <span className={classes.zero}>0회</span>;
 }
 
 // ③ 고객사별 비용
@@ -155,7 +149,7 @@ function CompanySection({ data, rate, switcher }) {
   const money = (value) => (currency === 'usd' ? usd(value) : krw(value * rate));
   const startRank = (safePage - 1) * PAGE_SIZE;
   // 칸 너비: 앞뒤 칸은 정해진 너비, 기간 칸(분기 / 월)은 모두 같은 너비 → 보기 · 금액 단위를 바꿔도 표가 흔들리지 않음. 끌어서 조절
-  const gridColumns = useMemo(() => [RANK, { key: 'name', label: '고객사', width: 170 }, { key: 'quota', label: '이번 달 사용 / 한도', width: 190 },
+  const gridColumns = useMemo(() => [RANK, { key: 'name', label: '고객사', width: 170 }, { key: 'quota', label: '이번 달 호출', width: 120 },
     { key: 'calls', label: '호출', width: 110 },
     ...columns.map((column) => ({ key: `${view}-${column.key}`, label: column.label, width: view === 'quarter' ? 130 : 108 })),
     { key: 'total', label: '합계', width: 124 }, { key: 'share', label: '비중', width: 76 }], [columns, view]);
@@ -175,7 +169,7 @@ function CompanySection({ data, rate, switcher }) {
           <thead><tr>
             <ResizeHead column={head(0)} cols={cols} className={classes.rankCol}>순위</ResizeHead>
             <ResizeHead column={head(1)} cols={cols} className={classes.stickyCol}>고객사</ResizeHead>
-            <ResizeHead column={head(2)} cols={cols}>이번 달 사용 / 한도</ResizeHead>
+            <ResizeHead column={head(2)} cols={cols}>이번 달 호출</ResizeHead>
             <ResizeHead column={head(3)} cols={cols} className={classes.num}>호출</ResizeHead>
             {columns.map((column, index) => <ResizeHead key={column.key} column={head(4 + index)} cols={cols} className={`${classes.num} ${column.current ? classes.estimatedHead : ''}`}
               title={view === 'quarter' ? column.months.map((month) => `${monthNo(month)}월`).join(' · ') : undefined}>
@@ -449,7 +443,7 @@ export default function AiCost() {
       '주문서인식 호출(성공)': row.calls, '주문서인식 실패': row.failed, '업무비서 질문': row.chat_calls, '업무비서 실패': row.chat_failed, '사용 고객사': row.companies,
     })), '월별 요약');
     addSheet(data.companies.map((row) => ({
-      고객사: row.companyname, 코드: row.companyid, '이번 달 사용': row.used_month, '월 한도': row.monthly_limit ?? '제한 없음', '주문서인식 호출': row.total_calls, '주문서인식 실패': row.total_failed,
+      고객사: row.companyname, 코드: row.companyid, '이번 달 호출': row.used_month, '주문서인식 호출': row.total_calls, '주문서인식 실패': row.total_failed,
       '업무비서 질문': row.total_chat_calls, '업무비서 실패': row.total_chat_failed,
       ...Object.fromEntries(data.months.map((month, index) => [`${month}(추정 USD)`, Number(toNumber(row.costs[index]).toFixed(4))])),
       '주문서인식 합계(USD)': Number(toNumber(row.total_order_cost).toFixed(4)), '업무비서 합계(USD)': Number(toNumber(row.total_chat_cost).toFixed(4)),
@@ -462,7 +456,7 @@ export default function AiCost() {
       [`${data.current_month} 사용(USD)`]: Number(toNumber(row.cost_now).toFixed(4)),
       '추정 합계(USD)': Number(toNumber(row.total_cost).toFixed(4)), '추정 합계(원)': Math.round(row.total_cost * rate),
     })), '사용자별');
-    XLSX.writeFile(workbook, `연동비용현황_${data.month_from.replace('-', '')}_${data.month_to.replace('-', '')}.xlsx`);
+    XLSX.writeFile(workbook, `사용량현황_${data.month_from.replace('-', '')}_${data.month_to.replace('-', '')}.xlsx`);
   }, [data, rate]);
 
   useErpPageRibbon({ onSearch: search, onExcel: data ? exportExcel : undefined, showExcel: true, useSaveColor: false });
@@ -472,7 +466,7 @@ export default function AiCost() {
 
   return (
     <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${searchClasses.page} ${classes.page}`}>
-      <DashboardHeader parent="어드민" title="연동비용현황" note="모스코가 내는 돈">
+      <DashboardHeader parent="어드민" title="사용량현황" note="모스코가 내는 돈">
         <PeriodFilter value={inputs} onChange={setInputs} onSearch={() => { void search(); }} loading={loading}>
           <CustomerPicker label="고객사" picker={picker} onPick={pickCustomer} onClear={clearCustomer} onEnter={() => { void search(); }} />
           <label className={classes.rateBox} title="원화 환산에 쓰는 환율 (이 브라우저에 기억)">

@@ -247,35 +247,37 @@ def test_issue_webhook_protection_and_cancel(api, fake):
     inv = invoice(result["invoiceno"])
     assert (inv["status"], inv["ntsno"], inv["invoiceurl"]) == ("ISSUED", f"NTS-{key}", "https://bolta.test/v/1")
 
-    # 이용료 (12/06 발행 내역 기준): 테스트 · 운영 구분 없이, 작성일자 달로. 어느 회사든 자기 회사 것만
-    def usage_now(user=T01_MASTER, ym="2026-11"):
+    # 이용료 (12/12 결정: 돈이 빠진 날의 달). 어느 회사든 자기 회사 것만
+    #   고객사(T01): 충전금 장부 그대로 → 충전금내역과 같은 금액, 장부에 없는 계산서 행은 세지 않는다
+    #   모스코(001): 장부가 없으므로 발행 요청한 날(createdat)의 달 · 발행완료만, 작성일자 달은 상관없다
+    this = date.today().strftime("%Y-%m")
+    def usage_now(user=T01_MASTER, ym=this):
         body = ok(api.get("/api/taxinvoice/usage", user, params={"ym": ym}))
         return body["issued"], body["failed"], body["count"], body["fee"]
     before = usage_now()
-    assert before[0] >= 1                                               # 방금 테스트 키로 발행한 장도 센다
-    execute("""INSERT INTO taxinvoice01t (companyid, companyname, invoiceno, writedate, purpose, taxtype, customcode, customname,
-                   supplied_bizno, supplied_email, supplyamt, vat, totalamt, status, env, clientref, issuedat, fee, cost)
-               VALUES (%s, 'x', 'TXLIVE0001', '2026-11-20', 'CLAIM', 'TAXABLE', 'C001', 'x', '1234567890', 'a@b.c',
-                       1000, 100, 1100, 'ISSUED', 'live', 'live-usage-test', '2026-11-20 10:00+09', 100, 90)""", (C,))
+    mine = next(m for m in ok(api.get("/api/prepaid/my", params={"date_from": f"{this}-01", "date_to": f"{this}-01"}))["months"] if m["month"] == this)
+    assert (before[2], before[3]) == (mine["tax_count"], mine["tax"])
+    other = usage_now(T02_MASTER)
+    hq = {"companyid": "001", "authority": "MASTER", "menuids": frozenset()}
+    hq_before = tax_module.usage(hq, this)
+    rows_in = (("TXLIVE0001", C, "ISSUED", None, "2026-11-20", "now()"),
+               ("TXLIVE0002", "001", "ISSUED", None, "2026-10-31", "now()"),                         # 작성일자 10월 · 오늘 요청 → 이번 달
+               ("TXLIVE0003", "001", "FAILED", "INVALID_REQUEST", "2026-11-21", "now()"),            # 볼타 거절 실패 → 실패 건수만
+               ("TXLIVE0004", "001", "FAILED", "NOT_RECEIVED", "2026-11-21", "now()"),               # 접수 안 됨 → 안 셈
+               ("TXLIVE0005", "001", "ISSUED", None, date.today().isoformat(), "now() - interval '45 days'"))   # 지난달 요청 → 이번 달 아님
     try:
-        # 볼타가 거절한 실패도 이용료에 들어가고, 볼타에 접수조차 안 된 실패(NOT_RECEIVED)는 빠진다
-        for live_no, code in (("TXLIVE0002", "INVALID_REQUEST"), ("TXLIVE0003", "NOT_RECEIVED")):
-            execute("""INSERT INTO taxinvoice01t (companyid, companyname, invoiceno, writedate, purpose, taxtype, customcode, customname,
-                           supplied_bizno, supplied_email, supplyamt, vat, totalamt, status, env, clientref, errorcode, createdat, fee, cost)
-                       VALUES (%s, 'x', %s, '2026-11-21', 'CLAIM', 'TAXABLE', 'C001', 'x', '1234567890', 'a@b.c',
-                               1000, 100, 1100, 'FAILED', 'live', %s, %s, '2026-11-21 10:00+09', 100, 90)""", (C, live_no, f"ref-{live_no}", code))
-        # 작성일자가 10월이면 발행 시각이 11월이어도 10월 이용료
-        execute("""INSERT INTO taxinvoice01t (companyid, companyname, invoiceno, writedate, purpose, taxtype, customcode, customname,
-                       supplied_bizno, supplied_email, supplyamt, vat, totalamt, status, env, clientref, issuedat, fee, cost)
-                   VALUES (%s, 'x', 'TXLIVE0004', '2026-10-31', 'CLAIM', 'TAXABLE', 'C001', 'x', '1234567890', 'a@b.c',
-                           1000, 100, 1100, 'ISSUED', 'test', 'ref-TXLIVE0004', '2026-11-02 10:00+09', 100, 90)""", (C,))
-        after = usage_now()
-        assert tuple(a - b for a, b in zip(after, before)) == (1, 1, 1, 100)
-        other = usage_now(T02_MASTER)
-        execute("DELETE FROM taxinvoice01t WHERE companyid = %s AND invoiceno LIKE 'TXLIVE%%'", (C,))
-        assert usage_now(T02_MASTER) == other                           # 다른 회사 숫자는 우리 회사 발행과 무관
+        for live_no, company, status, code, writedate, created in rows_in:
+            execute(f"""INSERT INTO taxinvoice01t (companyid, companyname, invoiceno, writedate, purpose, taxtype, customcode, customname,
+                           supplied_bizno, supplied_email, supplyamt, vat, totalamt, status, env, clientref, errorcode, issuedat, createdat, fee, cost)
+                       VALUES (%s, 'x', %s, %s, 'CLAIM', 'TAXABLE', 'C001', 'x', '1234567890', 'a@b.c',
+                               1000, 100, 1100, %s, 'live', %s, %s, now(), {created}, 100, 90)""",
+                    (company, live_no, writedate, status, f"ref-{live_no}", code))
+        assert usage_now() == before and usage_now(T02_MASTER) == other     # 장부에 없는 행은 고객사 이용료에 없다
+        hq_after = tax_module.usage(hq, this)
+        assert {k: hq_after[k] - hq_before[k] for k in ("issued", "failed", "count", "fee")} == {"issued": 1, "failed": 1, "count": 1, "fee": 100}
+        assert hq_after["pending"] == 0
     finally:
-        execute("DELETE FROM taxinvoice01t WHERE companyid = %s AND invoiceno LIKE 'TXLIVE%%'", (C,))
+        execute("DELETE FROM taxinvoice01t WHERE invoiceno LIKE 'TXLIVE%%' AND clientref LIKE 'ref-TXLIVE%%'")
 
     # 수정발행: 접수 중에는 원 매출이 여전히 잠겨 있고, 취소가 발행완료되면 풀린다
     cancel = ok(api.post(f"/api/taxinvoice/invoices/{inv['invoiceno']}/cancel", json={"writedate": "2026-11-25"}))
@@ -453,13 +455,13 @@ def test_not_received_never_overrides_a_received_invoice(api, fake):
 def test_service_side_refusal_is_not_billed_and_hides_vendor_text(api, fake):
     """볼타가 키 · 포인트 · 요청 과다로 받지 않은 건: 실패로 풀어 주되 일반 안내 문구, 이용료에서 제외."""
     no = sale(api)
-    failed_before = ok(api.get("/api/taxinvoice/usage", params={"ym": "2026-11"}))["failed"]
+    failed_before = ok(api.get("/api/taxinvoice/usage", params={"ym": date.today().strftime("%Y-%m")}))["failed"]
     fake.fail_next = bolta.BoltaError(402, "INSUFFICIENT_POINTS", "포인트가 부족합니다")
     failed = issue(api, [no])["results"][0]
     assert failed["status"] == "FAILED" and "포인트" not in failed["message"] and "관리자" in failed["message"]
     row = invoice(failed["invoiceno"])
     assert (row["status"], row["errorcode"]) == ("FAILED", "SERVICE_ERROR")
-    assert ok(api.get("/api/taxinvoice/usage", params={"ym": "2026-11"}))["failed"] == failed_before   # 이용료 제외
+    assert ok(api.get("/api/taxinvoice/usage", params={"ym": date.today().strftime("%Y-%m")}))["failed"] == failed_before   # 이용료 제외
     assert issue(api, [no])["results"][0]["status"] == "REQUESTED"      # 같은 매출을 다시 발행할 수 있다
 
 
@@ -480,11 +482,11 @@ def test_force_fail_only_after_a_day_and_never_over_issued(api, fake, monkeypatc
     assert listed["failable"] and listed["statuslabel"] == "확인 필요"
     assert api.post(path, T02_MASTER).status_code in (403, 404)                  # 다른 회사는 못 건드린다
     assert api.post(path, T01_NOMENU).status_code == 403                         # 메뉴 권한 없는 사용자
-    failed_before = ok(api.get("/api/taxinvoice/usage", params={"ym": "2026-11"}))["failed"]
+    failed_before = ok(api.get("/api/taxinvoice/usage", params={"ym": date.today().strftime("%Y-%m")}))["failed"]
     failed = ok(api.post(path))
     row = invoice(stuck["invoiceno"])
     assert (failed["status"], row["errorcode"]) == ("FAILED", "MANUAL_FAILED") and not failed["failable"]
-    assert ok(api.get("/api/taxinvoice/usage", params={"ym": "2026-11"}))["failed"] == failed_before   # 이용료 없음
+    assert ok(api.get("/api/taxinvoice/usage", params={"ym": date.today().strftime("%Y-%m")}))["failed"] == failed_before   # 이용료 없음
     assert issue(api, [no])["results"][0]["status"] == "REQUESTED"              # 매출 잠금이 풀려 다시 발행
 
     monkeypatch.setattr(bolta, "retrieve", fake.retrieve)                         # 그사이 국세청 발행이 끝난 건

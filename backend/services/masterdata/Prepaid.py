@@ -1,9 +1,9 @@
 """요금 단가 · 충전금 (0051 · 0055).
 
-화면: 어드민 › 서비스관리 › 충전금관리(모스코, PREPAID_BALANCE) · 설정 › 요금관리 › 충전금내역(고객사, PLAN_USAGE)
+화면: 어드민 › 서비스관리 › 충전금관리(모스코, PREPAID_BALANCE) · 설정 › 요금관리 › 충전금현황(고객사, PLAN_USAGE)
 규칙:
   - 단가: billing_rate01t '*' 행이 기본값, 고객사 행의 빈 칸은 기본값. 계산서마다 발행할 때 단가(taxinvoice01t.fee)를 저장하므로 바꿔도 지난 건은 그대로.
-  - 충전식(prepaid)인 고객사만 장부를 쓴다. 꺼져 있으면 후불(월말 청구). 발행할 때의 방식이 그 계산서에 끝까지 남는다.
+  - 12/11: 후불은 없앴다. 고객사는 모두 충전식(장부 사용), 모스코 · 모스코 사업장(security.PLATFORM_SIDE_SQL)은 차감하지 않는다.
   - 잔액은 고객사마다 하나(원). 계산서와 AI 가 같이 쓴다 (12/09). 잔액 = 장부(prepaid_ledger01t) qty 합계.
     장부는 추가만 한다 (DB 트리거가 수정 · 삭제를 막음). 금액은 모두 공급가, 입금액은 부가세 10%를 더한 값.
   - 모스코가 하는 일은 입금 충전 · 환불 두 가지 (+ 잘못 넣은 충전 취소).
@@ -23,16 +23,16 @@ from psycopg2.extras import Json, RealDictCursor
 
 import db as _db
 import idempotency
-from security import CUSTOMER_SIDE_SQL
+from security import CUSTOMER_SIDE_SQL, PLATFORM_SIDE_SQL
 
 KST = ZoneInfo("Asia/Seoul")
 DEFAULT = "*"
 COMPANY_FIELDS = ("issue_fee", "amend_fee", "overdraft")                                 # 고객사마다 다르게 정할 수 있는 값
 NUMBER_FIELDS = COMPANY_FIELDS + ("low_balance", "ai_markup_pct", "usd_krw")             # 기본값에는 모두 있어야 한다
-RATE_KEYS = ("prepaid",) + NUMBER_FIELDS + ("charge_amounts", "bank_info")
+RATE_KEYS = NUMBER_FIELDS + ("charge_amounts", "bank_info")
 USE_LABEL = {"ORDER": "AI 주문서인식", "CHAT": "AI 업무비서"}
-NO_BALANCE = "충전금 잔액이 부족하여 발행할 수 없습니다. 충전금내역에서 충전해 주세요."
-NO_AI_BALANCE = "충전금 잔액이 없어 AI를 사용할 수 없습니다. 충전금내역에서 충전해 주세요."
+NO_BALANCE = "충전금 잔액이 부족하여 발행할 수 없습니다. 충전금현황에서 충전해 주세요."
+NO_AI_BALANCE = "충전금 잔액이 없어 AI를 사용할 수 없습니다. 충전금현황에서 충전해 주세요."
 
 
 def _today() -> date:
@@ -50,18 +50,19 @@ def _text(value, limit: int) -> str:
 
 # ── 단가 ───────────────────────────────────────────────────────────
 def rates(cursor, companyid: str) -> dict:
-    """그 회사에 적용되는 값 (고객사 값 → 기본값)."""
+    """그 회사에 적용되는 값 (고객사 값 → 기본값). prepaid = 충전금을 쓰는 회사인지 = 고객사 (모스코 · 모스코 사업장은 False)."""
     cursor.execute(
-        """SELECT COALESCE(c.prepaid, FALSE), COALESCE(c.issue_fee, d.issue_fee), COALESCE(c.amend_fee, d.amend_fee),
+        """SELECT NOT EXISTS (SELECT 1 FROM company01t c WHERE c.companyid = %s AND """ + PLATFORM_SIDE_SQL + """),
+                  COALESCE(c.issue_fee, d.issue_fee), COALESCE(c.amend_fee, d.amend_fee),
                   COALESCE(c.overdraft, d.overdraft), d.low_balance, d.ai_markup_pct, d.usd_krw, d.charge_amounts, COALESCE(d.bank_info, '')
              FROM billing_rate01t d LEFT JOIN billing_rate01t c ON c.companyid = %s AND c.companyid <> '*'
             WHERE d.companyid = '*'""",
-        (companyid,),
+        (companyid, companyid),
     )
     row = cursor.fetchone()
     if not row:
         raise RuntimeError("billing_rate01t default row is missing (migration 0051)")
-    return dict(zip(RATE_KEYS, row))
+    return dict(zip(("prepaid",) + RATE_KEYS, row))
 
 
 def _lock(cursor, companyid: str) -> None:
@@ -93,7 +94,7 @@ def _add(cursor, companyid: str, kind: str, entrytype: str, qty: int, actor: str
 # ── 세금계산서 차감 · 되돌림 ────────────────────────────────────────
 def sync_invoice(cursor, companyid: str, invoiceno: str, actor: str | None, *, first: bool = False) -> None:
     """계산서 상태에 맞게 장부를 맞춘다. 계산서를 저장 · 변경한 같은 트랜잭션의 맨 끝에서 부른다.
-    first = 발행 요청을 만들 때 (충전식 고객사만 차감 시작, 정발행은 잔액 검사). 후불로 나간 계산서는 나중에도 장부에 들어오지 않는다."""
+    first = 발행 요청을 만들 때 (고객사만 차감 시작, 정발행은 잔액 검사). 모스코 쪽 계산서는 장부에 들어오지 않는다."""
     rate = rates(cursor, companyid) if first else None
     if first and not rate["prepaid"]:
         return
@@ -125,7 +126,7 @@ def ai_price(rate: dict, cost_usd) -> tuple[int, int]:
 
 
 def ai_check(cursor, companyid: str, feature: str) -> str | None:   # noqa: ARG001 (기능마다 기준이 같다)
-    """AI 요청을 받기 전: 충전식 고객사는 잔액이 남아 있어야 한다. 안 되면 안내 문구, 되거나 후불이면 None."""
+    """AI 요청을 받기 전: 고객사는 잔액이 남아 있어야 한다. 안 되면 안내 문구, 되거나 모스코 쪽이면 None."""
     if not rates(cursor, companyid)["prepaid"]:
         return None
     return NO_AI_BALANCE if balance_of(cursor, companyid) <= 0 else None
@@ -167,7 +168,7 @@ def _take_request(cursor, companyid: str, requestid: int, actor: str) -> tuple[i
 
 
 def add_entry(actor: str, data: dict) -> dict:
-    """entrytype CHARGE(입금 확인) · PAYBACK(잔액 환불). 금액은 공급가(원). 충전하면 그 고객사는 충전식으로 바뀐다.
+    """entrytype CHARGE(입금 확인) · PAYBACK(잔액 환불). 금액은 공급가(원).
     requestid 가 있으면 고객사가 요청한 금액 그대로 충전하고 요청을 완료로 바꾼다."""
     companyid, entrytype, qty = data["companyid"], data["entrytype"], int(data["qty"])
     memo, depositor, day = _text(data.get("memo"), 200), _text(data.get("depositor"), 50), data.get("ledgerdate") or _today()
@@ -185,16 +186,8 @@ def add_entry(actor: str, data: dict) -> dict:
                 raise ValueError("요청한 충전 금액과 다릅니다. 화면을 새로 고친 뒤 다시 확인해 주세요.")
             depositor = depositor or asked_name
         _lock(cursor, companyid)
-        if entrytype == "PAYBACK":
-            if qty > balance_of(cursor, companyid):
-                raise ValueError("남은 잔액보다 많이 환불할 수 없습니다.")
-        else:
-            cursor.execute(
-                """INSERT INTO billing_rate01t (companyid, prepaid, created_by) VALUES (%s, TRUE, %s)
-                   ON CONFLICT (companyid) DO UPDATE SET prepaid = TRUE, updatedat = now(), updated_by = EXCLUDED.created_by
-                   WHERE NOT billing_rate01t.prepaid""",
-                (companyid, actor),
-            )
+        if entrytype == "PAYBACK" and qty > balance_of(cursor, companyid):
+            raise ValueError("남은 잔액보다 많이 환불할 수 없습니다.")
         sign = -1 if entrytype == "PAYBACK" else 1
         balance = _add(cursor, companyid, "TAX", entrytype, sign * qty, actor, supplyamt=sign * qty,
                        ledgerdate=day, requestid=requestid, depositor=depositor, memo=memo)
@@ -251,8 +244,7 @@ def get_rates(companyid: str = DEFAULT) -> dict:
     history_rows = []
     for log in logs:
         old, new = log["old_data"] or {}, log["new_data"] or {}
-        changes = [{"key": k, "old": old.get(k), "new": new.get(k)} for k in RATE_KEYS if (old.get(k) or None if k == "prepaid" else old.get(k))
-                   != (new.get(k) or None if k == "prepaid" else new.get(k))]
+        changes = [{"key": k, "old": old.get(k), "new": new.get(k)} for k in RATE_KEYS if old.get(k) != new.get(k)]   # 12/11 전 '결제 방식' 변경은 뺀다
         if 0 <= (old.get("ai_markup_pct") or 100) < 100:   # 0055 가 예전 AI 횟수 값을 배수 · 환율로 바꾼 기록 (사람이 바꾼 것이 아니다)
             continue
         if changes and (old or companyid != DEFAULT):   # 처음 설치할 때 들어간 기본값은 변경이 아니다
@@ -272,17 +264,14 @@ def save_default(actor: str, data: dict) -> None:
 
 
 def save_company(actor: str, companyid: str, data: dict) -> None:
-    """고객사 예외 단가 · 충전식 여부. 충전해 둔 잔액이 있으면 후불로 되돌릴 수 없다."""
+    """고객사 예외 단가 (비우면 기본값)."""
     with _db.connect() as connection, connection.cursor() as cursor:
         _customer(cursor, companyid)
-        _lock(cursor, companyid)
-        if not data["prepaid"] and balance_of(cursor, companyid):
-            raise ValueError("충전금 잔액이 남아 있거나 부족분이 있어 후불로 바꿀 수 없습니다. 잔액을 먼저 0으로 정리해 주세요.")
         cursor.execute(
-            """INSERT INTO billing_rate01t (companyid, prepaid, issue_fee, amend_fee, overdraft, created_by) VALUES (%s, %s, %s, %s, %s, %s)
-               ON CONFLICT (companyid) DO UPDATE SET prepaid = EXCLUDED.prepaid, issue_fee = EXCLUDED.issue_fee, amend_fee = EXCLUDED.amend_fee,
+            """INSERT INTO billing_rate01t (companyid, issue_fee, amend_fee, overdraft, created_by) VALUES (%s, %s, %s, %s, %s)
+               ON CONFLICT (companyid) DO UPDATE SET issue_fee = EXCLUDED.issue_fee, amend_fee = EXCLUDED.amend_fee,
                    overdraft = EXCLUDED.overdraft, updatedat = now(), updated_by = EXCLUDED.created_by""",
-            (companyid, bool(data["prepaid"]), *(data.get(k) for k in COMPANY_FIELDS), actor),
+            (companyid, *(data.get(k) for k in COMPANY_FIELDS), actor),
         )
 
 
@@ -292,13 +281,14 @@ def _request(row: dict) -> dict:
             "at": row["createdat"].astimezone(KST).strftime("%Y-%m-%d %H:%M")}
 
 
-# 충전 필요 = 충전식이면서 ① 부족 알림 기준 밑 ② 0원 이하(AI 멈춤) ③ 다음 정발행이 마이너스 허용을 넘음(발행 막힘) 중 하나
-NEED_SQL = "x.prepaid AND (x.balance < x.low_balance OR x.balance <= 0 OR x.balance - x.issue_fee < -x.overdraft)"
-LIST_FILTERS = {"low": NEED_SQL, "prepaid": "x.prepaid", "postpaid": "NOT x.prepaid"}
+# 충전 필요 = ① 부족 알림 기준 밑 ② 0원 이하(AI 멈춤) ③ 다음 정발행이 마이너스 허용을 넘음(발행 막힘) 중 하나
+NEED_SQL = "(x.balance < x.low_balance OR x.balance <= 0 OR x.balance - x.issue_fee < -x.overdraft)"
+LIST_FILTERS = {"low": NEED_SQL}
 
 
 def need_level(prepaid: bool, balance: int, issue_fee: int, overdraft: int, low_balance: int) -> str | None:
-    """충전 알림 단계 (심한 것부터): limit = 정발행이 막힘 · empty = 0원 이하(AI 멈춤) · low = 부족 알림 기준 밑. 아니면 None."""
+    """충전 알림 단계 (심한 것부터): limit = 정발행이 막힘 · empty = 0원 이하(AI 멈춤) · low = 부족 알림 기준 밑. 아니면 None.
+    prepaid = 충전금을 쓰는 회사(고객사)인지 — 모스코 쪽은 알림이 없다."""
     if not prepaid:
         return None
     if balance - int(issue_fee or 0) < -int(overdraft or 0):
@@ -313,7 +303,7 @@ def admin_list(q: str = "", status: str = "", page: int = 1, size: int = 15) -> 
     잔액은 회사마다 마지막 장부 줄 하나, 이번 달 사용 · 마지막 충전은 이 쪽의 고객사만 계산한다."""
     month = _today().replace(day=1)
     base = """WITH x AS (
-                SELECT c.companyid, c.companyname, COALESCE(r.prepaid, FALSE) AS prepaid,
+                SELECT c.companyid, c.companyname,
                        COALESCE(r.issue_fee, d.issue_fee) AS issue_fee, COALESCE(r.amend_fee, d.amend_fee) AS amend_fee,
                        COALESCE(r.overdraft, d.overdraft) AS overdraft, COALESCE(b.balance, 0)::bigint AS balance, d.low_balance
                   FROM company01t c
@@ -329,8 +319,8 @@ def admin_list(q: str = "", status: str = "", page: int = 1, size: int = 15) -> 
         where.append(LIST_FILTERS[status])
     with _db.connect() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
         # 합계와 검색 건수를 한 번에 (고객사마다 잔액 한 줄씩 읽는 x 를 두 번 만들지 않는다)
-        cursor.execute(base + """SELECT COUNT(*) AS customers, COUNT(*) FILTER (WHERE prepaid) AS prepaid,
-                                        COALESCE(SUM(balance) FILTER (WHERE prepaid), 0)::bigint AS balance,
+        cursor.execute(base + """SELECT COUNT(*) AS customers,
+                                        COALESCE(SUM(balance), 0)::bigint AS balance,
                                         COUNT(*) FILTER (WHERE """ + NEED_SQL + """) AS low, MAX(x.low_balance) AS low_balance,
                                         COUNT(*) FILTER (WHERE """ + " AND ".join(where) + """) AS n FROM x""", params)
         summary = dict(cursor.fetchone())
@@ -362,10 +352,10 @@ def admin_list(q: str = "", status: str = "", page: int = 1, size: int = 15) -> 
         paid = cursor.fetchone()
     for item in items:
         item["last_charge"] = item["last_charge"].isoformat() if item["last_charge"] else None
-        item["low"] = bool(need_level(item["prepaid"], item["balance"], item["issue_fee"], item.pop("overdraft"), item.pop("low_balance")))   # 충전 필요
+        item["low"] = bool(need_level(True, item["balance"], item["issue_fee"], item.pop("overdraft"), item.pop("low_balance")))   # 충전 필요
         item["requests"] = [r for r in requests if r["companyid"] == item["companyid"]]
     return {"items": items, "total": total, "requests": requests, "summary": {
-        "month": month.strftime("%Y-%m"), "requests": len(requests), "customers": summary["customers"], "prepaid": summary["prepaid"],
+        "month": month.strftime("%Y-%m"), "requests": len(requests), "customers": summary["customers"],
         "balance": summary["balance"], "paid": paid["paid"], "used": paid["used"], "low": summary["low"], "low_balance": summary["low_balance"]}}
 
 
@@ -373,12 +363,12 @@ def alerts_admin() -> dict:
     """모스코 헤더 알림: 충전 필요 고객사 · 처리할 충전 요청 (단계가 심한 순, 최대 20곳)."""
     with _db.connect() as connection, connection.cursor(cursor_factory=RealDictCursor) as cursor:
         cursor.execute("""WITH x AS (
-                SELECT c.companyid, c.companyname, COALESCE(r.prepaid, FALSE) AS prepaid, COALESCE(r.issue_fee, d.issue_fee) AS issue_fee,
+                SELECT c.companyid, c.companyname, COALESCE(r.issue_fee, d.issue_fee) AS issue_fee,
                        COALESCE(r.overdraft, d.overdraft) AS overdraft, COALESCE(b.balance, 0)::bigint AS balance, d.low_balance,
                        b.createdat AS at
                   FROM company01t c
                   JOIN billing_rate01t d ON d.companyid = '*'
-                  JOIN billing_rate01t r ON r.companyid = c.companyid AND r.prepaid
+                  LEFT JOIN billing_rate01t r ON r.companyid = c.companyid
                   LEFT JOIN LATERAL (SELECT balance, createdat FROM prepaid_ledger01t p WHERE p.companyid = c.companyid ORDER BY p.ledgerid DESC LIMIT 1) b ON TRUE
                  WHERE """ + CUSTOMER_SIDE_SQL + """)
             SELECT * FROM x WHERE """ + NEED_SQL + " ORDER BY x.balance, x.companyname")
@@ -456,7 +446,7 @@ def _next_month(month: str) -> str:
 
 
 def my(companyid: str, date_from: date, date_to: date) -> dict:
-    """고객사 충전금내역: 요금제 · 잔액 · 월별 요약 · 충전 요청."""
+    """고객사 충전금현황: 요금제 · 잔액 · 월별 요약 · 충전 요청."""
     months = _months(date_from, date_to)
     this = _today().strftime("%Y-%m")
     with _db.connect() as connection, connection.cursor() as cursor:
@@ -474,25 +464,21 @@ def my(companyid: str, date_from: date, date_to: date) -> dict:
         license_of = {m: int(a) for m, a in cursor.fetchall()}
         if active:
             license_of.setdefault(this, int(seats * price))
-        # 조회한 달만 읽는다 (장부: companyid, createdat / 계산서: companyid, writedate 인덱스)
+        # 조회한 달만 읽는다 (장부 인덱스 companyid, ledgerdate). 달 = 차감일(ledgerdate) — 충전금관리 · 세금계산서 이용 탭 · 이용현황과 같은 기준 (12/12)
         span = {"c": companyid, "d1": f"{months[0]}-01", "d2": _next_month(months[-1])}
-        # 계산서 이용료: 충전식 = 차감한 달, 후불 = 작성일자의 달. 한 장은 한쪽에만 들어간다
+        # 계산서 이용료: 충전금에서 뺀 달 (실패로 되돌린 건은 되돌린 달에서 빠짐)
         cursor.execute(
-            """SELECT m, SUM(amount), SUM(cnt) FROM (
-                   SELECT to_char(createdat AT TIME ZONE 'Asia/Seoul', 'YYYY-MM') AS m, -qty AS amount, CASE entrytype WHEN 'USE' THEN 1 ELSE -1 END AS cnt
-                     FROM prepaid_ledger01t WHERE companyid = %(c)s AND kind = 'TAX' AND entrytype IN ('USE', 'RETURN')
-                      AND createdat >= (%(d1)s::date::timestamp AT TIME ZONE 'Asia/Seoul') AND createdat < (%(d2)s::date::timestamp AT TIME ZONE 'Asia/Seoul')
-                   UNION ALL
-                   SELECT to_char(t.writedate, 'YYYY-MM'), t.fee, 1 FROM taxinvoice01t t
-                    WHERE t.companyid = %(c)s AND t.status = 'ISSUED' AND t.writedate >= %(d1)s::date AND t.writedate < %(d2)s::date
-                      AND NOT EXISTS (SELECT 1 FROM prepaid_ledger01t p WHERE p.companyid = t.companyid AND p.refkey = t.clientref)) x GROUP BY m""",
+            """SELECT to_char(ledgerdate, 'YYYY-MM') AS m, SUM(-qty), SUM(CASE entrytype WHEN 'USE' THEN 1 ELSE -1 END)
+                 FROM prepaid_ledger01t WHERE companyid = %(c)s AND kind = 'TAX' AND entrytype IN ('USE', 'RETURN')
+                  AND ledgerdate >= %(d1)s::date AND ledgerdate < %(d2)s::date
+                GROUP BY 1""",
             span,
         )
         tax_of = {m: (int(a), int(n)) for m, a, n in cursor.fetchall()}
         cursor.execute(
-            """SELECT to_char(createdat AT TIME ZONE 'Asia/Seoul', 'YYYY-MM'), -SUM(qty), COUNT(*) FROM prepaid_ledger01t
+            """SELECT to_char(ledgerdate, 'YYYY-MM'), -SUM(qty), COUNT(*) FROM prepaid_ledger01t
                 WHERE companyid = %(c)s AND kind = 'AI' AND entrytype = 'USE'
-                  AND createdat >= (%(d1)s::date::timestamp AT TIME ZONE 'Asia/Seoul') AND createdat < (%(d2)s::date::timestamp AT TIME ZONE 'Asia/Seoul')
+                  AND ledgerdate >= %(d1)s::date AND ledgerdate < %(d2)s::date
                 GROUP BY 1""",
             span,
         )
@@ -505,9 +491,9 @@ def my(companyid: str, date_from: date, date_to: date) -> dict:
                         if row["status"] == "PENDING" or (row["status"] == "REJECTED" and (row["updatedat"] or row["createdat"]) >= datetime.now(KST) - timedelta(days=7))]
     none = (0, 0)
     return {
-        "prepaid": rate["prepaid"],
         "plan": {"code": plan, "seats": seats, "unit_price": int(price), "amount": int(seats * price) if active else 0,
                  "start": start.isoformat() if start else None, "end": end.isoformat() if end else None},
+        "prepaid": rate["prepaid"],   # 충전금을 쓰는 회사(고객사)인지 — 모스코 · 모스코 사업장은 False
         "balance": balance, **{k: rate[k] for k in ("issue_fee", "amend_fee", "overdraft", "low_balance", "charge_amounts", "bank_info")},
         "months": [{"month": m, "current": m == this, "license": license_of.get(m, 0), "tax": tax_of.get(m, none)[0], "tax_count": tax_of.get(m, none)[1],
                     "ai": ai_of.get(m, none)[0], "ai_count": ai_of.get(m, none)[1]} for m in months],
@@ -516,7 +502,7 @@ def my(companyid: str, date_from: date, date_to: date) -> dict:
 
 
 def create_request(user: dict, qty: int, depositor: str) -> dict:
-    """고객사 충전 요청 (충전식 고객사만). 금액은 모스코가 정한 충전 금액 중에서."""
+    """고객사 충전 요청. 금액은 모스코가 정한 충전 금액 중에서."""
     companyid, depositor = user["companyid"], _text(depositor, 50)
     if not depositor:
         raise ValueError("입금자명을 입력해 주세요.")
@@ -524,7 +510,7 @@ def create_request(user: dict, qty: int, depositor: str) -> dict:
         with _db.connect() as connection, connection.cursor() as cursor:
             rate = rates(cursor, companyid)
             if not rate["prepaid"]:
-                raise ValueError("충전식으로 이용 중인 고객사만 충전을 요청할 수 있습니다. 관리자에게 문의해 주세요.")
+                raise ValueError("고객사만 충전을 요청할 수 있습니다.")
             if qty not in (rate["charge_amounts"] or []):
                 raise ValueError("충전 금액을 다시 선택해 주세요.")
             cursor.execute(

@@ -1,6 +1,6 @@
-// 나의 휴가 (메뉴: 메인 › 나의정보 › 나의 휴가, 보이는 권한은 전자결재와 같음)
+// 나의휴가 (메뉴: 메인 › 나의정보 › 나의휴가, 보이는 권한은 전자결재와 같음)
 // 왼쪽: 연도 목록(연도별 잔여 · 막대) / 오른쪽: 선택한 해의 요약 + 승인된 휴가 내역.
-// 잔여 = 발생 − 사용 − 결재중 (휴가신청서 · 휴가설정 · 연차관리와 같은 계산). 내역은 승인된 휴가만.
+// 잔여 = 발생 − 사용 − 결재중 (휴가신청서 · 휴가설정 · 휴가현황과 같은 계산). 내역은 승인된 휴가만.
 // 화면 높이는 고정, 목록만 안에서 스크롤.
 // 서버: backend/services/eapproval/EApproval.py (my_leave)
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
@@ -82,7 +82,7 @@ export default function LeaveStatus() {
       if (mySeq !== seq.current) return;
       setData(result);
     } catch (error) {
-      if (mySeq === seq.current) notifications.show({ title: '나의 휴가 조회 실패', message: errorText(error), color: 'red' });
+      if (mySeq === seq.current) notifications.show({ title: '나의휴가 조회 실패', message: errorText(error), color: 'red' });
     } finally { if (mySeq === seq.current) setLoading(false); }
   }, []);
   const runLoad = useEffectEvent(() => { void load(null); });
@@ -104,7 +104,7 @@ export default function LeaveStatus() {
       <Group className={classes.breadcrumbTrail} gap={7}>
         <Text component="span" className={classes.breadcrumbParent}>메인</Text>
         <Text component="span" className={classes.breadcrumbChevron}>›</Text>
-        <Text component="span" className={classes.breadcrumbCurrent}>나의 휴가</Text>
+        <Text component="span" className={classes.breadcrumbCurrent}>나의휴가</Text>
         <HomeSiteNote home={data?.home} kind="leave" />
       </Group>
     </Box>

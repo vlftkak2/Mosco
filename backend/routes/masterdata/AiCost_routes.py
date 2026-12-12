@@ -13,7 +13,7 @@ def _platform_only(user: dict = Depends(security_module.get_current_user)) -> di
     return user
 
 
-# 연동비용현황 (어드민 · 모스코 전용 메뉴)
+# 사용량현황 (어드민 · 모스코 전용 메뉴)
 router = APIRouter(
     prefix="/api/ai-cost",
     tags=["ai-cost"],
@@ -35,7 +35,7 @@ def get_ai_cost(date_from: date = Query(...), date_to: date = Query(...),
 @router.get("/questions")
 def get_user_questions(companyid: str = Query(..., min_length=1, max_length=20), email: str = Query(..., min_length=3, max_length=100),
                        date_from: date = Query(...), date_to: date = Query(...), page: int = Query(default=1, ge=1, le=10000)):
-    """사용자별 AI 업무비서 질문 기록 (모스코 전용 · 연동비용현황 권한)."""
+    """사용자별 AI 업무비서 질문 기록 (모스코 전용 · 사용량현황 권한)."""
     if date_from > date_to:
         raise HTTPException(status_code=422, detail="시작일은 종료일보다 늦을 수 없습니다.")
     try:

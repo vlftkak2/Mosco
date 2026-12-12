@@ -1,4 +1,4 @@
-"""상담게시판 API — 메뉴 권한(CUSTOMER_SUPPORT)을 받은 계정만. 탭 · 글 권한은 그대로 Board.py 에서 회사 기준으로 판단."""
+"""문의게시판 API — 메뉴 권한(CUSTOMER_SUPPORT)을 받은 계정만. 탭 · 글 권한은 그대로 Board.py 에서 회사 기준으로 판단."""
 from datetime import date
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query

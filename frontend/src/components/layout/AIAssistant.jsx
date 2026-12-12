@@ -2,7 +2,7 @@
 //  - 화면 오른쪽 가장자리 탭을 누르면 오른쪽 아래에 대화 창이 열리고 탭은 숨는다. X 를 누르면 닫히고 탭이 다시 보인다.
 //  - Enter 로 보낸다 (한글 조합 중 Enter 는 보내지 않음). 대화는 로그인해 있는 동안 유지된다 (탭을 옮겨도 그대로).
 //  - 답은 서버가 메뉴권한 안의 자료로만 만든다 (권한 없는 메뉴 자료는 서버가 막는다).
-//  - 질문 원문은 서버에 기록된다 (연동비용현황 · 모스코 전용에서 열람). 답변은 저장하지 않는다.
+//  - 질문 원문은 서버에 기록된다 (사용량현황 · 모스코 전용에서 열람). 답변은 저장하지 않는다.
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import AIBotIcon from './AIBotIcon';
 import { askAssistant } from './aiChatApi';

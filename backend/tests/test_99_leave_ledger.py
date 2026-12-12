@@ -94,7 +94,7 @@ def test_site_accounts_left_out(call):
 
 
 def test_my_leave_remain_matches_ledger(call):
-    """나의 휴가 잔여 = 발생 − 사용 − 결재중 (휴가현황 · 휴가설정 · 휴가신청서와 같은 계산, 12/06)."""
+    """나의휴가 잔여 = 발생 − 사용 − 결재중 (휴가현황 · 휴가설정 · 휴가신청서와 같은 계산, 12/06)."""
     from services.eapproval import EApproval as eappr
     mine = eappr.my_leave({"companyid": C, "email": EMP, "menuids": ("EAPPROVAL_LEAVE",)}, 2025)["current"]
     ledger = next(r for r in call(VIEWER, 2025).json()["items"] if r["useremail"] == EMP)

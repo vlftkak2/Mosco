@@ -20,7 +20,7 @@ NUMBER = "999-88-77003"
 
 def _purge():
     for code in CODES:
-        for table in ("codemaster01t", "usermenupermission01t", "user01t", "company_ai_quota01t",
+        for table in ("codemaster01t", "usermenupermission01t", "user01t",
                       "company_license_charge01t", "company_license01t", "company01t", "audit_log01t", "access_log01t"):
             execute(f"DELETE FROM {table} WHERE companyid = %s", (code,))
     execute("DELETE FROM usermenupermission01t WHERE companyid = '001' AND useremail = %s", (PLATFORM,))

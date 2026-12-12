@@ -342,7 +342,7 @@ export default function CodeMasterPage() {
     worksheet['!cols'] = headers.map(() => ({ wch: 20 }));
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, '공통코드');
-    XLSX.writeFile(workbook, `공통코드_일괄등록_${group.name}_샘플.xlsx`);
+    XLSX.writeFile(workbook, `공통코드관리_일괄등록_${group.name}_샘플.xlsx`);
   }, [selectedGroup, selectedId]);
 
   // 현재 선택된 그룹의 목록과 같은 헤더로 XLSX를 내보냅니다.
@@ -384,7 +384,7 @@ export default function CodeMasterPage() {
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, worksheet, '공통코드');
       const date = todayKST().replaceAll('-', '');
-      XLSX.writeFile(workbook, `공통코드_${selectedGroup.name}_${date}.xlsx`);
+      XLSX.writeFile(workbook, `공통코드관리_${selectedGroup.name}_${date}.xlsx`);
       const total = exportRows.length;
       notifications.show({ title: '엑셀 다운로드 완료', message: `${selectedGroup.name} ${total.toLocaleString()}건을 다운로드했습니다.`, color: 'teal', position: 'bottom-right' });
     } catch (error) {
@@ -927,7 +927,7 @@ export default function CodeMasterPage() {
 
   return (
     <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${classes.page} ${s.screen}`}>
-      <ErpBreadcrumb parent="설정" current="공통코드" />
+      <ErpBreadcrumb parent="설정" current="공통코드관리" />
 
       <div className={s.workspace}>
         <CodeMasterGroupPanel groups={groups} visibleGroups={visibleGroups} groupQuery={groupQuery} setGroupQuery={setGroupQuery} totalCodes={totalCodes} loading={loading && !showCachedGroups} uploadProgress={uploadProgress} selectedId={selectedId} onSelectGroup={handleSelectGroup} />

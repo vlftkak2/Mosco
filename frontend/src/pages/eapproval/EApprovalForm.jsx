@@ -333,10 +333,10 @@ function PendingTab({ reloadKey, kind = 'doc' }) {
 
 // 한 화면을 두 메뉴로 나눠 쓴다 (탭 → 메뉴 분리). 저장은 보고 있는 탭 부분만 보내므로 두 메뉴가 서로의 설정을 덮어쓰지 않는다.
 //  결재 › 결재설정 (/EApprovalForm): [결재 · 통제] (승인 통제 위 · 전자결재 양식 아래 — 양식은 계속 늘어난다) / [진행 문서]
-//  인사 › 휴가설정 (/LeaveSetting):  휴가 시간 / 연차 관리
+//  인사 › 휴가설정 (/LeaveSetting):  휴가시간 / 휴가부여
 const FORM_SCREENS = {
   approval: { group: '결재', title: '결재설정', tabs: [['lines', '결재 · 통제'], ['pending', '진행 문서']] },
-  leave: { group: '인사', title: '휴가설정', tabs: [['times', '휴가 시간'], ['leave', '연차 관리']] },
+  leave: { group: '인사', title: '휴가설정', tabs: [['times', '휴가시간'], ['leave', '휴가부여']] },
 };
 // 예전 탭 주소(?tab=forms · ?tab=control)는 [결재 · 통제] 탭으로
 const TAB_ALIAS = { forms: 'lines', control: 'lines' };
@@ -533,7 +533,7 @@ const timeSelect = (value, onChange, label) => <Select size="xs" className={ea.t
 const TimesSection = memo(function TimesSection({ leaveTimes, setData }) {
   const setSlots = (kind, slots) => setData((current) => ({ ...current, leave_times: { ...current.leave_times, [kind]: slots } }));
   return <section className={own.block}>
-    <div className={own.blockHead}><h3>휴가 시간</h3><span>반차 · 반반차를 신청할 때 쓰는 시간대입니다. 바꾼 시간대는 이후 신청부터 적용됩니다.</span></div>
+    <div className={own.blockHead}><h3>휴가시간</h3><span>반차 · 반반차를 신청할 때 쓰는 시간대입니다. 바꾼 시간대는 이후 신청부터 적용됩니다.</span></div>
     <div className={ea.timeBoard}>
       {TIME_ROWS.map(([kind, label, deduct]) => {
         const slots = leaveTimes?.[kind] || [];
@@ -568,7 +568,7 @@ const TimesSection = memo(function TimesSection({ leaveTimes, setData }) {
 const YEAR_OPTIONS = [THIS_YEAR - 1, THIS_YEAR, THIS_YEAR + 1].map((y) => ({ value: String(y), label: `${y}년` }));
 const LeaveSection = memo(function LeaveSection({ users, year, setYear, setData }) {
   return <section className={own.block}>
-    <div className={own.blockHead}><h3>연차 관리</h3>
+    <div className={own.blockHead}><h3>휴가부여</h3>
       <Select size="xs" style={{ width: 110 }} value={String(year)} allowDeselect={false}
         data={YEAR_OPTIONS} onChange={(value) => setYear(Number(value))} />
     </div>

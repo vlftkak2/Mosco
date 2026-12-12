@@ -32,22 +32,20 @@ const MAX_FILE_BYTES = 30 * 1024 * 1024;
 const MAX_PDF_PAGES = 10;
 const authConfig = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } });
 
-// 이번 달 AI 분석 횟수 (고객사관리의 AI 월 호출 한도 · 성공한 분석만 셈 · 같은 파일을 다시 올려 저장된 결과를 쓰면 안 셈) — 버튼 옆 작은 글자
+// 이번 달 AI 사용 (12/11 횟수 한도 없앰 → 금액) — 버튼 옆 작은 글자
+//  고객사: 충전금 잔액 · 이번 달 AI 주문서인식으로 뺀 금액 (성공한 분석만 · 같은 파일을 다시 올려 저장된 결과를 쓰면 0원)
+//  모스코 쪽: 차감 없음 → 이번 달 분석 건수만
 function AIQuotaText({ quota }) {
   if (!quota) return null;
-  if (quota.prepaid) {   // 충전식 고객사: 충전금 잔액(원, 계산서와 공용) · 성공한 분석만 사용한 만큼 차감
-    const { balance } = quota.prepaid;
+  const month = Number(String(quota.month).slice(5, 7));
+  if (quota.prepaid) {
+    const { balance, used_amount: spent } = quota.prepaid;
     return <span className={`${classes.aiqText} ${balance <= 0 ? classes.aiqTextFull : ''}`} title="성공한 분석만 사용한 만큼 충전금에서 차감합니다 · 사용 내역은 충전금내역에서 볼 수 있습니다">
-      충전금 잔액 <b>{balance.toLocaleString('ko-KR')}원</b>{balance <= 0 ? ' · 충전 필요' : ''}
+      {month}월 사용 <b>{spent.toLocaleString('ko-KR')}원</b> · 충전금 잔액 <b>{balance.toLocaleString('ko-KR')}원</b>{balance <= 0 ? ' · 충전 필요' : ''}
     </span>;
   }
-  const month = Number(String(quota.month).slice(5, 7));
-  const used = quota.used + quota.running;
-  const unlimited = quota.monthly_limit === null || quota.monthly_limit === undefined;
-  const full = !unlimited && used >= quota.monthly_limit;
-  return <span className={`${classes.aiqText} ${full ? classes.aiqTextFull : ''}`}
-    title="이번 달 AI 분석 한도 · 성공한 분석만 셉니다 · 이미 분석한 같은 파일은 다시 올려도 세지 않습니다">
-    {month}월 AI 분석 <b>{used.toLocaleString('ko-KR')}회</b>{unlimited ? ' · 제한 없음' : ` / ${quota.monthly_limit.toLocaleString('ko-KR')}회`}{full ? ' · 한도 소진' : ''}
+  return <span className={classes.aiqText} title="성공한 분석만 셉니다 · 이미 분석한 같은 파일은 다시 올려도 세지 않습니다">
+    {month}월 AI 분석 <b>{(quota.used + quota.running).toLocaleString('ko-KR')}회</b>
   </span>;
 }
 const HEADER_FIELDS = [
@@ -1286,7 +1284,7 @@ export default function AIOrderPage() {
   });
 
   return <Box className={`${simpleTheme.simple} ${sharedClasses.pageShell} ${classes.page} ${classes.aiLook} ${classes.batchPage} ${documents.length ? classes.batchPageWithDocuments : ''}`}>
-    <ErpBreadcrumb parent="가공" current="주문서인식">
+    <ErpBreadcrumb parent="가공" current="AI 주문서인식">
       {/* 화면 안내: 메뉴 이름 바로 옆 (가공주문관리와 같은 자리 · 모양) */}
       <button type="button" className={`${manageClasses.guideLink} ${manageClasses.guideLinkCrumb}`} onClick={() => setGuideOpen(true)}><IconHelpCircle size={14} stroke={2} />진행 상태 안내</button>
     </ErpBreadcrumb>

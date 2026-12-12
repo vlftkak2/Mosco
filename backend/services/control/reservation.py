@@ -55,10 +55,27 @@ def reserved_by_others(cursor, companyid: str, keys) -> dict:
 def ensure_not_reserved(cursor, companyid: str, demands: dict, own: dict | None = None):
     """매출 저장: 다른 승인요청에 예약된 재고(LOT)는 새로 쓸 수 없다.
     demands / own = {(sourcetype, sourceno, sourceline): (qty, weight)} — 수정 전표가 원래 쓰던 양(own)까지는 그대로 둘 수 있다."""
-    own = own or {}
+    demands = {_key(k): v for k, v in demands.items()}
+    own = {_key(k): v for k, v in (own or {}).items()}
     taken = reserved_by_others(cursor, companyid, demands.keys())
     for key, requests in taken.items():
         qty, weight = demands.get(key, (0, 0))
         own_qty, own_weight = own.get(key, (0, 0))
         if float(qty) > float(own_qty) + 0.0005 or float(weight) > float(own_weight) + 0.0005:
             raise ValueError(f"재고 {key[1]} / 순번 {josa(key[2], '은는')} 승인 대기 중인 요청({requests})에 예약되어 있어 선택할 수 없습니다.")
+
+
+def ensure_keys_not_reserved(cursor, companyid: str, keys, action: str = "선택") -> None:
+    """가공 · 재고이동 · 주문 재고 연결 · 가공계획 확정 · 기초재고 삭제: 승인 대기 요청에 예약된 재고(LOT)는 조금도 쓸 수 없다.
+    재고 선택창(not_reserved_sql)이 로트 전체를 빼는 것과 같은 규칙을 서버에서 한 번 더 지킨다.
+    cursor 는 튜플 커서여야 한다 (RealDictCursor 는 안 됨)."""
+    taken = reserved_by_others(cursor, companyid, keys)
+    if taken:
+        key, requests = sorted(taken.items())[0]
+        more = f" 외 {len(taken) - 1}건" if len(taken) > 1 else ""
+        raise ValueError(f"재고 {key[1]} / 순번 {josa(key[2], '은는')}{more} 승인 대기 중인 요청({requests})에 예약되어 있어 {action}할 수 없습니다.")
+
+
+def _key(key) -> tuple:
+    t, n, l = key
+    return str(t or "").strip().upper(), str(n or "").strip(), int(l or 0)

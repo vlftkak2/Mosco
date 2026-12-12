@@ -601,6 +601,9 @@ def save_stock_matches(companyid, orderid, lineno, sources, actor=None):
             available = {(row["sourcetype"], row["sourceno"], int(row["sourceline"])) for row in stock_rows}
             if set(normalized) - available:
                 raise ValueError("현재고가 변경되었거나 사용할 수 없는 재고가 있습니다. 현재고를 다시 조회해 주세요.")
+            # 승인 통제: 매출 승인요청에 예약된 재고는 주문에 연결할 수 없다 (재고 선택창과 같은 규칙)
+            with conn.cursor() as plain:
+                reservation_module.ensure_keys_not_reserved(plain, companyid, normalized, "연결")
             # 한 품목의 연결 재고는 한 창고에서만 (가공 최적화는 계획 하나 = 창고 하나)
             warehouses = {(row["warehousecode"] or "", row["warehousecodename"] or "") for row in stock_rows}
             if len(warehouses) > 1:

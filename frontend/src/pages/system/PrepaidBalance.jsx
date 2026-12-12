@@ -24,8 +24,8 @@ import { authConfig, digits, done, fail, issuable, kstToday, monthStart, num, pe
 
 const API = '/api/prepaid-admin';
 const BOLTA_COST = 90;   // 볼타 건당 원가 (부가세 별도) — 이보다 낮게 저장하면 한 번 더 묻는다
-const FILTERS = [['', '전체'], ['low', '충전 필요'], ['prepaid', '충전식'], ['postpaid', '후불']];
-const COMPANY_COLUMNS = [{ key: 'name', label: '고객사', width: 170 }, { key: 'pay', label: '결제 방식', width: 90 },
+const FILTERS = [['', '전체'], ['low', '충전 필요']];
+const COMPANY_COLUMNS = [{ key: 'name', label: '고객사', width: 170 },
   { key: 'fee', label: '정발행 / 수정발행', width: 130, num: true }, { key: 'balance', label: '충전금 잔액', width: 150, num: true },
   { key: 'cases', label: '발행 가능(건)', width: 110, num: true }, { key: 'tax', label: '이번 달 계산서', width: 120, num: true },
   { key: 'ai', label: '이번 달 AI', width: 110, num: true }, { key: 'last', label: '마지막 충전', width: 110 }, { key: 'act', label: '관리', width: 104, fixed: true }];
@@ -34,11 +34,10 @@ const REQUEST_COLUMNS = [{ key: 'at', label: '요청 일시', width: 136 }, { ke
 const ENTRY_TABS = [['CHARGE', '입금 충전'], ['PAYBACK', '환불']];
 const MARKUPS = [100, 150, 200, 250, 300, 400, 500];   // AI 원가 배수 % (고객사에는 보이지 않음)
 const RATE_LABELS = {
-  prepaid: '결제 방식', issue_fee: '정발행 단가', amend_fee: '수정발행 단가', overdraft: '부족 허용', low_balance: '부족 알림 기준',
+  issue_fee: '정발행 단가', amend_fee: '수정발행 단가', overdraft: '부족 허용', low_balance: '부족 알림 기준',
   ai_markup_pct: 'AI 원가 배수', usd_krw: '환율', charge_amounts: '충전 금액', bank_info: '입금 계좌',
 };
 const rateText = (key, value) => {
-  if (key === 'prepaid') return value ? '충전식' : '후불';
   if (value === null || value === undefined) return '기본값';
   if (key === 'charge_amounts') return value.map(num).join(' · ');
   if (key === 'ai_markup_pct') return `${value / 100}배`;
@@ -143,8 +142,7 @@ function EntryModal({ company, onClose, onSaved }) {
     } catch (error) { fail('처리 실패', error, '요청을 처리하지 못했습니다.'); } finally { setBusy(false); }
   };
   const note = tooMuch ? '남은 잔액보다 많이 환불할 수 없습니다.'
-    : charge && !company.prepaid ? '지금은 후불 고객사입니다. 충전하면 충전식으로 바뀝니다.'
-      : charge && company.requests.length ? '이 고객사의 충전 요청은 위 [충전 요청]에서 [입금 확인]으로 처리해 주세요.' : '';
+    : charge && company.requests.length ? '이 고객사의 충전 요청은 위 [충전 요청]에서 [입금 확인]으로 처리해 주세요.' : '';
   return <FormModal opened onClose={onClose} busy={busy} icon={<IconWallet size={24} stroke={1.8} />} tone="navy" title={charge ? '입금 충전' : '환불'}
     target={company.companyname} submit={charge ? '충전' : '환불'} onSubmit={save} disabled={!value || !day || tooMuch || (!charge && !memo.trim())}>
     <Segment tabs={ENTRY_TABS} value={type} label="처리 종류" onChange={(next) => { setType(next); setAmount(''); setMemo(''); }} />
@@ -159,7 +157,7 @@ function EntryModal({ company, onClose, onSaved }) {
       <div><dt>{charge ? '통장에 들어온 금액' : '돌려줄 금액'} <small className={px.muted}>부가세 포함</small></dt><dd className={px.big}>{num(withVat(value))}원</dd></div>
       <div><dt>충전금 잔액</dt><dd>{num(company.balance)}원 <span className={px.muted}>→</span> {num(after)}원</dd></div>
     </dl>
-    <p className={note ? `${px.hint} ${px.hintBad}` : px.hint}>{note || (charge ? '충전하면 고객사 충전금내역에 바로 보입니다.' : '환불 금액은 통장으로 직접 보내 주세요.')}</p>
+    <p className={note ? `${px.hint} ${px.hintBad}` : px.hint}>{note || (charge ? '충전하면 고객사 충전금현황에 바로 보입니다.' : '환불 금액은 통장으로 직접 보내 주세요.')}</p>
   </FormModal>;
 }
 
@@ -196,7 +194,7 @@ function RateModal({ company, onClose, onSaved }) {
       if (!alive) return;
       const source = companyid ? response.data.value : response.data.default;
       setData(response.data);
-      setForm(Object.fromEntries(Object.entries(source).map(([key, value]) => [key, value ?? (key === 'prepaid' ? false : '')])));
+      setForm(Object.fromEntries(Object.entries(source).map(([key, value]) => [key, value ?? ''])));
     }).catch((error) => { if (alive) { fail('요금 조회 실패', error, '요금 설정을 불러오지 못했습니다.'); onClose(); } });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -215,7 +213,7 @@ function RateModal({ company, onClose, onSaved }) {
     setBusy(true);
     const body = Object.fromEntries(keys.map((key) => [key, form[key] === '' ? null : Number(form[key])]));
     try {
-      if (companyid) await axios.put(`${API}/rates/${encodeURIComponent(companyid)}`, { ...body, prepaid: form.prepaid }, authConfig());
+      if (companyid) await axios.put(`${API}/rates/${encodeURIComponent(companyid)}`, body, authConfig());
       else await axios.put(`${API}/rates`, { ...body, bank_info: form.bank_info, charge_amounts: form.charge_amounts.map(Number) }, authConfig());
       done('요금 저장', '저장한 요금은 지금부터 적용됩니다.');
       onSaved();
@@ -226,9 +224,6 @@ function RateModal({ company, onClose, onSaved }) {
   return <>
     <FormModal opened onClose={onClose} busy={busy} icon={<IconSettings size={24} stroke={1.8} />} tone="navy" title={company ? '고객사 요금' : '기본 요금 설정'}
       target={company?.companyname} width={company ? 460 : 560} submit="저장" disabled={blank} onSubmit={() => (under.length ? setConfirm(true) : save())}>
-      {company && <label className={`${px.card} ${px.switchRow}`}>
-        <span><b>충전식</b><small>충전금에서 차감 · 끄면 후불(월말 청구)</small></span>
-        <input type="checkbox" className={px.switch} checked={form.prepaid} onChange={(e) => set('prepaid', e.currentTarget.checked)} /></label>}
       <Card title="세금계산서 이용료" sub={`1건당 · 부가세 별도${company ? ' · 비우면 기본값' : ''}`}>
         <div className={px.grid}>{box('issue_fee', '정발행')}{box('amend_fee', '수정발행')}</div>
       </Card>
@@ -336,11 +331,9 @@ export default function PrepaidBalance() {
           <GridTable columns={COMPANY_COLUMNS} className={px.companies}>
             <tbody>{items.map((i) => <tr key={i.companyid} className={i.companyid === company?.companyid ? px.on : ''} onClick={() => setPicked(i)}>
               <td title={`${i.companyname} (${i.companyid})`}><b>{i.companyname}</b></td>
-              <td className={i.prepaid ? '' : px.muted}>{i.prepaid ? '충전식' : '후불'}</td>
               <td className={classes.num}>{num(i.issue_fee)} / {num(i.amend_fee)}</td>
-              <td className={classes.num}>{!i.prepaid ? <span className={px.muted}>-</span>
-                : <>{i.low && <span className={`${px.chip} ${px.bad} ${px.needTag}`}>충전 필요</span>}<span className={i.low ? classes.down : ''}>{num(i.balance)}</span></>}</td>
-              <td className={classes.num}>{!i.prepaid ? '-' : issuable(i.balance, i.issue_fee) === null ? '제한 없음' : num(issuable(i.balance, i.issue_fee))}</td>
+              <td className={classes.num}>{i.low && <span className={`${px.chip} ${px.bad} ${px.needTag}`}>충전 필요</span>}<span className={i.low ? classes.down : ''}>{num(i.balance)}</span></td>
+              <td className={classes.num}>{issuable(i.balance, i.issue_fee) === null ? '제한 없음' : num(issuable(i.balance, i.issue_fee))}</td>
               <td className={classes.num}>{i.tax_month ? num(i.tax_month) : '-'}</td>
               <td className={classes.num}>{i.ai_month ? num(i.ai_month) : '-'}</td>
               <td>{i.last_charge || '-'}</td>

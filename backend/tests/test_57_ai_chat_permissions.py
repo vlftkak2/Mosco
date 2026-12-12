@@ -2,7 +2,7 @@
 
   - 고객사 계정은 API 자체가 403 (메뉴권한을 어떻게 넣든)
   - 조회 도구는 사용자의 메뉴권한에 맞는 것만 모델에 보이고, 실행 직전에 다시 검사한다
-  - 급여 · 휴가는 본인 것만 (12/09): 나의 급여 · 나의 휴가 도구는 사람을 고르는 칸이 없고 로그인 계정 것만 준다
+  - 급여 · 휴가는 본인 것만 (12/09): 나의급여 · 나의휴가 도구는 사람을 고르는 칸이 없고 로그인 계정 것만 준다
   - 다른 사람의 급여 · 휴가 · 인사 화면은 권한과 관계없이(모스코 MASTER 포함) 도구도 업무 안내도 없다
   - 다른 회사 자료는 어떤 도구로도 나오지 않는다 (회사는 늘 로그인한 회사)
 """
@@ -84,7 +84,7 @@ def test_instructions_own_only_and_other_company():
     # 본인 급여 권한이 없으면 권한 문구로
     user = {**_user({"STOCK_CURRENT"}), "companyname": "모스코", "username": "t"}
     text = chat._instructions(user, tools.tools_for(user))
-    assert "나의 급여 메뉴 권한이 없어 답할 수 없습니다" in text and "my_payroll 로만" not in text
+    assert "나의급여 메뉴 권한이 없어 답할 수 없습니다" in text and "my_payroll 로만" not in text
     assert "현재고현황" in text.split("자료까지 조회해 답하는 메뉴:")[1].split("\n")[0]
     assert "매출현황" in text.split("메뉴 묶음 (이 사용자 기준)")[1].split("- 권한 없는 메뉴:")[1]
 
@@ -100,11 +100,11 @@ def test_bad_tool_arguments_return_message_not_exception():
 
 
 def test_leave_guides_only_for_own_screens():
-    """휴가 안내는 나의 휴가(본인 화면)에만 — 휴가설정 · 연차관리 권한만으로는 휴가 안내가 없다."""
+    """휴가 안내는 나의휴가(본인 화면)에만 — 휴가설정 · 휴가현황 권한만으로는 휴가 안내가 없다."""
     names = [name for name, _ in tools.guides_for(_user({"EAPPROVAL_LEAVE_SETTING", "EAPPROVAL_LEAVE_LEDGER", "PAYROLL"}))]
     assert names == []
-    assert [name for name, _ in tools.guides_for(_user({"EAPPROVAL_LEAVE"}))] == ["나의 휴가"]
-    assert [name for name, _ in tools.guides_for(_user({"PAYROLL_MY"}))] == ["나의 급여"]
+    assert [name for name, _ in tools.guides_for(_user({"EAPPROVAL_LEAVE"}))] == ["나의휴가"]
+    assert [name for name, _ in tools.guides_for(_user({"PAYROLL_MY"}))] == ["나의급여"]
 
 
 def test_new_tools_follow_menu_permissions():
@@ -148,7 +148,7 @@ def test_menu_guide_follows_menu_permissions():
 
 
 def test_guides_have_no_sensitive_topics():
-    """급여 · 휴가 이야기는 본인 화면 안내(나의 급여 · 나의 휴가)와 AI 업무비서 안내에만."""
+    """급여 · 휴가 이야기는 본인 화면 안내(나의급여 · 나의휴가)와 AI 업무비서 안내에만."""
     from services.ai.AIChatGuides import GUIDES
     for menuid, guide in GUIDES.items():
         if menuid in {"PAYROLL_MY", "EAPPROVAL_LEAVE", "AI_ASSISTANT"}:
@@ -181,7 +181,7 @@ def test_guides_cover_current_menus_with_current_names(api):
     assert cover["no_permission"] == []
     assert sum(len(v) for v in cover.values()) == len(catalog) - 1   # AI 업무비서 자신만 빠진다
     assert "대시보드" in cover["guide_only"] and "급여등록" in cover["other_people"] and "타사재고현황" in cover["other_company"]
-    assert {"나의 급여", "나의 휴가", "전자세금계산서", "거래처관리", "결재대기함"} <= set(cover["data"])
+    assert {"나의급여", "나의휴가", "전자세금계산서", "거래처관리", "결재대기함"} <= set(cover["data"])
 
 
 def test_return_documents_and_stock_direction(api):

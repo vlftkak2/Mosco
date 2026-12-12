@@ -39,6 +39,8 @@
 .groupTop em { margin-left: auto; color: var(--dk-tx-222222, #222); font-size: 13px; font-style: normal; font-weight: 700; font-variant-numeric: tabular-nums; }
 
 /* 안내 · 경고 */
+/* 이용료 탭 아래 기준 안내 (12/12) */
+.usageNote { margin: 0; padding: 10px 14px; color: var(--dk-tx-888888, #888); font-size: 12px; line-height: 1.6; }
 .notice { margin: 10px 0 0; padding: 9px 12px; border-radius: 6px; background: var(--dk-bg-f7f8fa, #f7f8fa); color: var(--dk-tx-666666, #666); font-size: 12.5px; line-height: 1.6; }
 .alert { margin: 0 0 10px; padding: 9px 12px; border: 1px solid var(--dk-ln-f3d6d8, #f3d6d8); border-radius: 6px; background: var(--dk-bg-fdf3f4, #fdf3f4); color: var(--dk-tx-aa3333, #a33); font-size: 12.5px; line-height: 1.6; }
 .empty { display: flex; height: 100%; min-height: 220px; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--dk-tx-999999, #999); font-size: 13px; text-align: center; }

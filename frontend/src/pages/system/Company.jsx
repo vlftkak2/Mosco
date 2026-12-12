@@ -51,7 +51,6 @@ const COMPANY_COLUMNS = [
   { key: 'company_status', label: '이용상태', width: 90 },
   { key: 'licensed_seats', label: '라이선스', width: 80 },
   { key: 'license_fee', label: '월 청구액', width: 100 },
-  { key: 'ai_quota', label: 'AI 이번 달', width: 110 },
   { key: 'createdat', label: '등록일자', width: 150 },
   { key: 'created_by', label: '등록자', width: 80 },
   { key: 'updatedat', label: '수정일자', width: 150 },
@@ -117,8 +116,6 @@ const emptyCompany = () => ({
   group_head_yn: 'N',  // 그룹 본사 (0035): 그룹마다 하나, 목록에 '본사' 표시
   company_group: '',   // 법인 그룹: 같은 회사의 사업장(고객사)들을 묶는다 → 계정이 사업장을 전환해 쓴다 (모스코도 가능 · 단 모스코는 본사로만)
   license_unit_price: 0,
-  ai_monthly_limit: null,   // AI 월 호출 한도 (비우면 제한 없음)
-  ai_used_month: 0,
   active_users: 0,
   total_users: 0,
 });
@@ -138,8 +135,6 @@ const normalizeCompany = (row = {}) => ({
   licensed_seats: Number(row.licensed_seats || 0),
   license_fee: Number(row.license_fee || 0),
   license_unit_price: Number(row.license_unit_price || 0),
-  ai_monthly_limit: row.ai_monthly_limit === null || row.ai_monthly_limit === undefined || row.ai_monthly_limit === '' ? null : Number(row.ai_monthly_limit),
-  ai_used_month: Number(row.ai_used_month || 0),
   license_start: String(row.license_start ?? '').slice(0, 10),
   license_end: String(row.license_end ?? '').slice(0, 10),
   stock_open_yn: row.stock_open_yn === 'Y' ? 'Y' : 'N',
@@ -384,7 +379,6 @@ export default function Company() {
         company_group: String(draft.company_group ?? '').trim().toUpperCase(),
         group_head_yn: String(draft.company_group ?? '').trim() && draft.group_head_yn === 'Y' ? 'Y' : 'N',
         license_unit_price: Number(draft.license_unit_price || 0),
-        ai_monthly_limit: draft.ai_monthly_limit === null || draft.ai_monthly_limit === '' ? null : Number(draft.ai_monthly_limit),
       };
       const request = creating
         ? axios.post('/api/companies', payload, authConfig())
@@ -537,9 +531,6 @@ export default function Company() {
                     <Table.Td style={{ textAlign: 'center' }}><Badge size="sm" variant="light" color={company.company_status === 'ACTIVE' ? 'teal' : company.company_status === 'SUSPENDED' ? 'orange' : 'gray'}>{STATUS_LABEL[company.company_status] || company.company_status}</Badge></Table.Td>
                     <Table.Td>{Number(company.licensed_seats || 0).toLocaleString('ko-KR')}</Table.Td>
                     <Table.Td className={classes.numCell}>{company.license_fee ? Number(company.license_fee).toLocaleString('ko-KR') : '-'}</Table.Td>
-                    <Table.Td className={classes.numCell} title="이번 달 AI 호출 / 월 한도">
-                      {Number(company.ai_used_month || 0).toLocaleString('ko-KR')}{company.ai_monthly_limit === null || company.ai_monthly_limit === undefined ? '회' : ` / ${Number(company.ai_monthly_limit).toLocaleString('ko-KR')}회`}
-                    </Table.Td>
                     <Table.Td className={classes.mutedCell} title={formatDateTime(company.createdat)}>{formatListDateTime(company.createdat)}</Table.Td>
                     <Table.Td title={company.created_by_name || company.created_by || ''}>{company.created_by_name || company.created_by || ''}</Table.Td>
                     <Table.Td className={classes.mutedCell} title={formatDateTime(company.updatedat)}>{formatListDateTime(company.updatedat)}</Table.Td>
@@ -628,12 +619,6 @@ export default function Company() {
                   <TextInput label="현재 활성 계정" value={usageText} readOnly disabled />
                   <TextInput label="월 청구액" readOnly disabled
                     value={`${(Number(draft.licensed_seats || 0) * Number(draft.license_unit_price || 0)).toLocaleString('ko-KR')}원`} />
-                  {/* AI 주문서인식 월 호출 한도: 이번 달 성공한 분석 건수 기준 (실패는 비용 0이라 빠짐). 비우면 제한 없음, 0 이면 사용 안 함 */}
-                  <NumberInput label="AI 월 호출 한도" min={0} max={1000000} allowDecimal={false} allowNegative={false} thousandSeparator="," suffix="회"
-                    placeholder="제한 없음" value={draft.ai_monthly_limit ?? ''}
-                    onChange={(value) => updateDraft('ai_monthly_limit', value === '' || value === null ? null : Number(value))} />
-                  <TextInput label="AI 이번 달 사용" readOnly disabled
-                    value={`${Number(draft.ai_used_month || 0).toLocaleString('ko-KR')}회${draft.ai_monthly_limit !== null && draft.ai_monthly_limit !== undefined ? ` / ${Number(draft.ai_monthly_limit).toLocaleString('ko-KR')}회` : ' · 제한 없음'}`} />
                   {/* 재고 공개 (서면 계약으로 동의받은 고객사만 '공개'): 모스코(001)가 타사 재고현황에서 본다. 001 자신은 대상 아님 */}
                   {draft.companyid !== '001' && <>
                   <Select label="재고 공개" data={STOCK_OPEN_OPTIONS} value={draft.stock_open_yn} onChange={changeStockOpen}

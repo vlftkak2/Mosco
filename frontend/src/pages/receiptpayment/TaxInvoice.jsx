@@ -60,7 +60,7 @@ const INVOICE_COLUMNS = [
   { key: 'total', label: '합계', width: 112, align: 'right' },
   { key: 'email', label: '받는 이메일', width: 190 }, { key: 'receipts', label: '매출전표', width: 170 },
 ];
-// 이용료: 우리 회사의 그달 한 줄 (12/06 발행 내역 기준: 작성일자 달 · 테스트/운영 구분 없음 · 부가세 별도)
+// 이용료: 우리 회사의 그달 한 줄 (12/12: 충전금에서 돈이 빠진 날의 달 — 충전금내역과 같은 금액 · 부가세 별도)
 const USAGE_COLUMNS = [
   { key: 'ym', label: '월', width: 140, align: 'center' },
   { key: 'issued', label: '발행', width: 120, align: 'right' }, { key: 'canceled', label: '수정발행', width: 120, align: 'right' },
@@ -334,7 +334,7 @@ export default function TaxInvoice() {
   const short = Boolean(billing?.prepaid && issueFee && billing.balance - issueFee < -billing.overdraft);
   const balanceRow = (fee) => (billing?.prepaid ? [['충전금 잔액', `${won(billing.balance)}원 → ${won(billing.balance - fee)}원`]] : []);
   const problems = [
-    short && `충전금이 부족합니다 (잔액 ${won(billing.balance)}원). 충전금내역에서 충전해 주세요.`,
+    short && `충전금이 부족합니다 (잔액 ${won(billing.balance)}원). 충전금현황에서 충전해 주세요.`,
     !setup?.configured && '세금계산서 서비스를 준비하고 있습니다. 관리자에게 문의해 주세요.',
     setup?.missing?.length > 0 && `회사정보에서 ${withJosa(setup.missing.join(' · '), '을/를')} 입력해 주세요.`,
     setup?.configured && !setup?.missing?.length && !setup?.issuer?.cert_ok && '위의 [인증서 등록]으로 공동인증서를 먼저 등록해 주세요.',
@@ -566,13 +566,14 @@ export default function TaxInvoice() {
             {colGroup(usageColumns, usageCols)}
             <thead>{headRow(usageColumns, usageCols, (c) => c.label)}</thead>
             <tbody>
-              {usage?.count > 0 && <tr>
+              {usage && (usage.count || usage.fee || usage.failed) ? <tr>
                 {usageColumns.map((c, i) => bodyCell(usageColumns, usageCols, i, c.key === 'ym' ? ymLabel(usage.ym)
                   : c.key === 'fee' ? <b>{won(usage.fee)}</b> : won(usage[c.key])))}
-              </tr>}
+              </tr> : null}
               {/* 12/06: 이용료가 없는 달은 안내 문구 없이 머리 칸만 */}
             </tbody>
           </table>}
+          {tab === 'usage' && billing?.prepaid && <p className={ti.usageNote}>충전금에서 빠진 날 기준으로 집계하므로 충전금내역과 금액이 같습니다.{usage?.pending > 0 && ` 결과를 기다리는 ${won(usage.pending)}건이 포함되어 있습니다.`}</p>}
         </div>
       </section>
 

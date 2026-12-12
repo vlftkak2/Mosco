@@ -36,7 +36,7 @@ export default function StampGrid({ writer = {}, steps = [], currentStep, status
     tone: status === 'DRAFT' ? 'draft' : 'done', label: status === 'DRAFT' ? '작성 중' : writerLabel, time: status === 'DRAFT' ? '' : shortTime(submittedAt),
   }, ...steps.map((s) => {
     const tone = s.status === 'APPROVED' ? 'ok' : s.status === 'REJECTED' ? 'no' : status === 'PENDING' && s.step === currentStep ? 'now' : 'wait';
-    const canceled = s.comment?.startsWith('[승인 취소');   // 승인된 휴가를 연차관리에서 취소한 기록
+    const canceled = s.comment?.startsWith('[승인 취소');   // 승인된 휴가를 휴가현황에서 취소한 기록
     return {
       key: s.step, role: canceled ? '취소' : `${s.step}차`, name: s.name, sub: [s.team, s.position].filter(Boolean).join(' · '), tone,
       // problem: 대기 단계 결재자가 사용중지 (결재 멈춤)

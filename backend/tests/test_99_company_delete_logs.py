@@ -22,7 +22,7 @@ BLOCKED = "업무 자료가 있는 고객사는 삭제할 수 없습니다. 이�
 
 def _purge():
     for code in CODES:
-        for table in ("aiorderusage01t", "customer01t", "codemaster01t", "usermenupermission01t", "user01t", "company_ai_quota01t",
+        for table in ("aiorderusage01t", "customer01t", "codemaster01t", "usermenupermission01t", "user01t",
                       "company_license_charge01t", "company_license01t", "company01t", "audit_log01t", "access_log01t"):
             execute(f"DELETE FROM {table} WHERE companyid = %s", (code,))
     execute("DELETE FROM usermenupermission01t WHERE companyid = '001' AND useremail = %s", (PLATFORM,))
@@ -78,7 +78,7 @@ def test_1_new_company_deletes_and_keeps_audit_log(pa):
     before = scalar("SELECT COUNT(*) FROM audit_log01t WHERE companyid = 'M2A'")
     ok(pa.delete(f"{URL}/M2A", PLATFORM))
     assert not _exists("M2A")
-    for table in ("company_ai_quota01t", "company_license01t", "user01t", "usermenupermission01t"):
+    for table in ("company_license01t", "user01t", "usermenupermission01t"):
         assert scalar(f"SELECT COUNT(*) FROM {table} WHERE companyid = 'M2A'") == 0, table
     # 기록은 남고, 삭제한 사실도 변경 기록에 남는다
     assert scalar("SELECT COUNT(*) FROM audit_log01t WHERE companyid = 'M2A'") > before

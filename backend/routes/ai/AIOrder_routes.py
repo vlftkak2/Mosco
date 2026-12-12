@@ -19,7 +19,7 @@ _IDEMPOTENCY_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{16,120}$")
 
 @router.get("/quota")
 async def get_month_quota(user: dict = Depends(security_module.get_current_user)):
-    """이번 달 AI 분석 횟수 (화면 표시용): 사용 · 분석 중 · 월 한도 · 남은 횟수."""
+    """이번 달 AI 사용 (화면 표시용): 고객사는 사용 금액 · 충전금 잔액, 모스코 쪽은 분석 횟수."""
     companyid = str(user.get("companyid") or "").strip()
     try:
         return await asyncio.to_thread(ai_order_module.month_quota, companyid)

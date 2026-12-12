@@ -394,17 +394,17 @@ export default function PayrollEntry() {
   const toggleClose = () => {
     const close = !closed;
     if (close) {
-      const message = [dirty ? '저장하지 않은 내용은 버려집니다.' : '', todoCount ? `지급액이 없는 직원이 ${todoCount}명 있습니다.` : '', '마감하면 직원이 나의 급여에서 명세서를 봅니다.'].filter(Boolean).join(' ');
+      const message = [dirty ? '저장하지 않은 내용은 버려집니다.' : '', todoCount ? `지급액이 없는 직원이 ${todoCount}명 있습니다.` : '', '마감하면 직원이 나의급여에서 명세서를 봅니다.'].filter(Boolean).join(' ');
       setAsk({ title: `${ymLabel(payym)} 급여를 마감할까요?`, target: `${items.length}명 · 실지급액 ${won(totals.net)}원`, message, confirmLabel: '마감', action: () => { void runToggleClose(true); } });
       return;
     }
-    setAsk({ title: '급여 마감을 취소할까요?', target: ymLabel(payym), message: '마감을 취소하면 직원 화면의 [나의 급여]에서 이 달 급여가 보이지 않습니다.', confirmLabel: '마감 취소', action: () => { void runToggleClose(false); } });
+    setAsk({ title: '급여 마감을 취소할까요?', target: ymLabel(payym), message: '마감을 취소하면 직원 화면의 [나의급여]에서 이 달 급여가 보이지 않습니다.', confirmLabel: '마감 취소', action: () => { void runToggleClose(false); } });
   };
   const runToggleClose = async (close) => {
     setBusy(true);
     try {
       await axios.post('/api/payroll/close', { payym, close }, authConfig());
-      notifications.show({ title: close ? '마감 완료' : '마감 취소', message: close ? `${ymLabel(payym)} 급여를 마감했습니다. 직원이 나의 급여에서 볼 수 있습니다.` : `${ymLabel(payym)} 급여를 다시 고칠 수 있습니다.`, color: 'teal' });
+      notifications.show({ title: close ? '마감 완료' : '마감 취소', message: close ? `${ymLabel(payym)} 급여를 마감했습니다. 직원이 나의급여에서 볼 수 있습니다.` : `${ymLabel(payym)} 급여를 다시 고칠 수 있습니다.`, color: 'teal' });
       setDirty(false);
       await load(payym, selected);
     } catch (error) {

@@ -1636,6 +1636,9 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
                 if need > float(lot_now["weight"] or 0) + 0.0005:
                     raise ValueError(f"선택한 원자재 재고가 부족합니다 (현재 {_kg_text(lot_now['weight'])}kg · 필요 {_kg_text(need)}kg). "
                                      "다시 계산한 후 저장해 주세요.")
+            # 승인 통제: 매출 승인요청에 예약된 재고로는 계획을 확정할 수 없다 (재고 선택창과 같은 규칙)
+            with conn.cursor() as plain:
+                reservation_module.ensure_keys_not_reserved(plain, companyid, ordered, "확정")
         first = None   # 임시저장 수정: 처음 작성자 · 작성 시각은 그대로 둔다
         if planno:
             cur.execute("SELECT status, created_at, created_by FROM aiplan01t WHERE companyid = %s AND planno = %s FOR UPDATE", (companyid, planno))
