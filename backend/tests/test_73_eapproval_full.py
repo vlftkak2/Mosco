@@ -462,14 +462,25 @@ def test_11_isolation_and_concurrency(api):
 
 # ── 12) 결재선에 전자결재 권한이 없는 직원 (확인용) ─────────────────────────
 def test_12_line_member_without_eapproval_menu(api):
-    """결재선 저장 · 신청은 '사용 중 계정'만 보고 전자결재 권한은 보지 않는다 → 권한 없는 결재자가 들어가면 문서가 바로 멈춘다."""
-    response = lines(api, REPORT=[FM])
-    no = submit(api, W1)["docno"]
-    act(api, FM, no, "approve", expect=403)
-    item = next(d for d in ok(api.get(f"{BASE}/admin/pending", ADMIN))["docs"] if d["docno"] == no)
-    assert item["blocked"], "진행 문서에서 '결재 멈춤'으로 보임"
-    ok(api.post(f"{BASE}/admin/docs/{no}/reject", ADMIN, json={"comment": "정리"}))
-    assert response
+    """결재대기함 권한이 없는 직원은 결재선에 넣을 수 없다 (12/12). 넣은 뒤 권한을 잃으면 신청이 막힌다 (문서가 멈추기 전에)."""
+    assert "결재대기함 권한" in lines(api, REPORT=[FM], expect=400)["detail"]
+    assert "결재대기함 권한" in lines(api, REPORT=[A1, NOE], expect=400)["detail"]
+    lines(api, REPORT=[A1])
+    set_menu(A1, "EAPPROVAL_INBOX", False)
+    try:
+        assert "결재대기함 권한" in submit(api, W1, expect=400)["detail"]
+        # 그대로 둔 결재선은 다른 양식 설정 저장을 막지 않는다
+        lines(api, REPORT=[A1], TRIP=None)
+        # 본인 단계는 신청 때 빠지므로 본인 권한은 보지 않는다
+        set_menu(A1, "EAPPROVAL_INBOX", True)
+        lines(api, REPORT=[W1, A1])
+        set_menu(W1, "EAPPROVAL_INBOX", False)
+        no = submit(api, W1)["docno"]
+        assert steps(no) == [(1, A1, "WAIT")]
+        ok(api.post(f"{BASE}/admin/docs/{no}/reject", ADMIN, json={"comment": "정리"}))
+    finally:
+        set_menu(A1, "EAPPROVAL_INBOX", True)
+        set_menu(W1, "EAPPROVAL_INBOX", True)
 
 
 # ── 13) 본인이 신청한 문서의 결재자는 본인이 못 바꿈 (양식 관리자라도) ───────────

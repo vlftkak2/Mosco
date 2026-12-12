@@ -13,7 +13,8 @@ router = APIRouter(
 ITEM_PICKER_MENUS = ("DATA_ITEM", "INBOUND_REGISTER", "OUTBOUND_REGISTER", "STOCK_INITIAL",
                      "AI_ORDER_RECOGNITION", "AI_ORDER_MANAGEMENT")
 ITEM_SUGGEST_MENUS = ("DATA_ITEM", "INBOUND_REGISTER", "STOCK_INITIAL",
-                      "AI_ORDER_RECOGNITION", "AI_ORDER_MANAGEMENT")
+                      "AI_ORDER_RECOGNITION", "AI_ORDER_MANAGEMENT",
+                      "AI_OPTIMIZATION")   # 가공최적화 › 이력 탭 품명 자동완성 (12/12)
 ITEM_LOOKUP_MENUS = ("DATA_ITEM", "INBOUND_REGISTER", "OUTBOUND_REGISTER")
 require_item_master = security_module.require_menu_access("DATA_ITEM")
 

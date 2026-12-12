@@ -19,6 +19,7 @@ MINE = "split.mine@mosco-test.local"        # 보낸문서함만
 LEDGER = "split.ledger@mosco-test.local"    # 급여대장만
 LEAVE = "split.leave@mosco-test.local"      # 휴가설정만
 FORMS = "split.forms@mosco-test.local"      # 양식관리만
+OPTIM = "split.optim@mosco-test.local"      # 가공최적화만
 MENUS = {
     INBOX: ["EAPPROVAL_INBOX"],
     DONE: ["EAPPROVAL_DONE"],
@@ -26,6 +27,7 @@ MENUS = {
     LEDGER: ["PAYROLL_LEDGER"],
     LEAVE: ["EAPPROVAL_LEAVE_SETTING"],
     FORMS: ["EAPPROVAL_FORM_MANAGE"],
+    OPTIM: ["AI_OPTIMIZATION"],
 }
 
 
@@ -108,3 +110,10 @@ def test_approver_needs_inbox(call):
     assert state[INBOX]["problem"] == ""
     assert state[MINE]["problem"] == "결재대기함 권한 없음"
     assert state[DONE]["problem"] == "결재대기함 권한 없음"   # 완료결재함만으로는 결재자가 될 수 없다
+
+
+def test_optimization_only_gets_item_name_suggest(call):
+    """가공최적화 › 이력 탭 품명 자동완성 (12/12): 가공최적화 권한만으로 품명 추천은 되고, 품목 검색창 · 코드 조회는 여전히 안 된다."""
+    assert call("GET", OPTIM, "/api/item-master/items/suggest", params={"q": "S"}).status_code == 200
+    assert call("GET", OPTIM, "/api/item-master/items/picker", params={"q": "S"}).status_code == 403
+    assert call("GET", INBOX, "/api/item-master/items/suggest", params={"q": "S"}).status_code == 403

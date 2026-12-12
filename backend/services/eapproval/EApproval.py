@@ -660,6 +660,12 @@ def submit(user: dict, formcode: str, content: dict, docno: str | None = None) -
         inactive = [names.get(a, {}).get("name", a) for a in line if not names.get(a, {}).get("active")]
         if inactive:
             raise ValueError(f"결재선의 {josa(', '.join(inactive), '이가')} 사용할 수 없는 계정입니다. 결재설정에서 결재선을 수정해 주세요.")
+        state = _approver_state(cursor, companyid)   # 결재대기함 권한이 없는 결재자에게 가면 문서가 멈춘다 (신청자 본인 단계는 아래에서 빠진다)
+        no_menu = [names.get(a, {}).get("name", a) for a in line
+                   if a != user.get("email") and state.get(a, {}).get("problem") == "결재대기함 권한 없음"]
+        if no_menu:
+            raise ValueError(f"결재선의 {josa(', '.join(no_menu), '은는')} 결재대기함 권한이 없어 결재할 수 없습니다. "
+                             "결재설정 담당자에게 결재선 수정을 요청해 주세요.")
         if formcode == "LEAVE":
             kind = normalized["kind"]
             if kind in PART_DAYS:
@@ -1111,13 +1117,20 @@ def save_admin(user: dict, forms: list[dict] | None = None, year: int | None = N
                 raise ValueError(f"{form_names[code]} 결재선에 사용할 수 없는 계정({', '.join(bad)})이 있습니다. 결재선에서 제외해 주세요.")
             if form.get("useyn") and not approvers:
                 raise ValueError(f"{josa(form_names[code], '을를')} 사용하려면 결재자를 1명 이상 지정해 주세요.")
+            cursor.execute("SELECT step, approver FROM eappr_line01t WHERE companyid = %s AND formcode = %s ORDER BY step", (companyid, code))
+            changed = [a for _s, a in cursor.fetchall()] != approvers
+            if changed:   # 결재선을 바꿀 때만: 결재대기함 권한이 없으면 결재를 못 해 문서가 멈춘다 (그대로 둔 결재선은 다른 설정 저장을 막지 않는다)
+                state = _approver_state(cursor, companyid)
+                no_menu = [names.get(a, {}).get("name", a) for a in approvers if state.get(a, {}).get("problem") == "결재대기함 권한 없음"]
+                if no_menu:
+                    raise ValueError(f"{form_names[code]} 결재선의 {josa(', '.join(no_menu), '은는')} 결재대기함 권한이 없어 결재할 수 없습니다. "
+                                     "메뉴권한관리에서 권한을 주거나 결재선에서 제외해 주세요.")
             cursor.execute(
                 """UPDATE eappr_form01t SET useyn = %s, updatedat = CURRENT_TIMESTAMP, updated_by = %s
                    WHERE companyid = %s AND formcode = %s AND useyn IS DISTINCT FROM %s""",
                 ("Y" if form.get("useyn") else "N", actor, companyid, code, "Y" if form.get("useyn") else "N"),
             )
-            cursor.execute("SELECT step, approver FROM eappr_line01t WHERE companyid = %s AND formcode = %s ORDER BY step", (companyid, code))
-            if [a for _s, a in cursor.fetchall()] != approvers:   # 바뀐 양식만 결재선을 다시 쓴다
+            if changed:   # 바뀐 양식만 결재선을 다시 쓴다
                 cursor.execute("DELETE FROM eappr_line01t WHERE companyid = %s AND formcode = %s", (companyid, code))
                 for step, approver in enumerate(approvers, start=1):
                     cursor.execute(
