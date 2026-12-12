@@ -50,13 +50,14 @@ export function GridTable({ columns, className = '', children }) {
 }
 
 // 쪽 번호: 한 쪽뿐이어도 보인다 (다른 목록 화면과 같이). 줄이 없을 때만 숨긴다. onSize 가 있으면 왼쪽에 건수 · 쪽당 줄 수
-export const Pager = ({ page, total, size, onChange, onSize }) => (total > 0
+// keep = 줄이 없어도 자리를 남긴다 (0건 · 누를 수 없음) — 내용이 바뀌어도 화면 높이가 변하지 않게
+export const Pager = ({ page, total, size, onChange, onSize, keep = false }) => (total > 0 || keep
   ? <div className={`${px.pager} ${onSize ? px.pagerSplit : ''}`}>
     {onSize && <span className={px.pagerLeft}>총 <b>{num(total)}</b>건
       <select className={`${pc.input} ${px.sizeSelect}`} aria-label="쪽당 줄 수" value={size} onChange={(e) => onSize(Number(e.currentTarget.value))}>
         {PAGE_SIZES.map((n) => <option key={n} value={n}>{n}개씩</option>)}
       </select></span>}
-    <Pagination size="sm" color="red" withEdges value={page} total={Math.max(1, Math.ceil(total / size))} onChange={onChange} />
+    <Pagination size="sm" color="red" withEdges value={page} total={Math.max(1, Math.ceil(total / size))} onChange={onChange} disabled={!total} />
     {onSize && <span className={px.pagerLeft} aria-hidden />}
   </div> : null);
 
@@ -138,8 +139,11 @@ export function LedgerSection({ title, url, params, range, version, admin = fals
   const stale = Boolean(data) && data.sig !== sig;
   const total = data?.total;
   const cols = admin ? 8 : 7;
+  // 고객사를 바꿔도 화면이 흔들리지 않게 표 자리를 한 쪽(최대 15줄)만큼 늘 잡아 둔다 (12/12):
+  // 내역 줄 수가 다른 고객사로 바꾸면 표 높이가 줄어 아래로 내려가 있던 화면이 위로 튀었다. 머리줄 36 + 줄 38 × N + 합계 38 (px)
+  const reserve = 36 + Math.min(size, 15) * 38 + 38;
   return <Section title={title} tools={tools}>
-    <div className={`${px.scroll} ${stale ? px.stale : ''}`} aria-busy={stale}>
+    <div className={`${px.scroll} ${stale ? px.stale : ''}`} aria-busy={stale} style={{ minHeight: reserve }}>
       <GridTable columns={admin ? ADMIN_COLUMNS : COLUMNS}>
         <tbody>
           {(data?.items || []).map((row) => {
@@ -164,6 +168,6 @@ export function LedgerSection({ title, url, params, range, version, admin = fals
           <td className={classes.num}>{num(total.charged)}</td><td className={classes.num}>{num(total.used)}</td><td />{admin && <td />}</tr></tfoot>}
       </GridTable>
     </div>
-    <Pager page={page} total={total?.count || 0} size={size} onChange={setPage} onSize={(n) => { setSize(n); setPage(1); }} />
+    <Pager page={page} total={total?.count || 0} size={size} onChange={setPage} onSize={(n) => { setSize(n); setPage(1); }} keep />
   </Section>;
 }
