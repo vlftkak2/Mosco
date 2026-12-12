@@ -53,6 +53,33 @@ def link_label(refs) -> str | None:
     return None
 
 
+def other_order_links_sql(alias: str, own_orders: str, own_lines: str) -> str:
+    """`alias` 현재고에 걸린 '다른 주문' 연결 (주문번호-행, ', ' 로 묶음 · 없으면 NULL). 가공 최적화 후보 · 계획 확정에서 쓴다.
+
+    own_orders / own_lines = 이번 계획에 담은 품목 (SQL 배열 식). 빼고 세는 연결:
+    · 담은 품목 자신의 연결 · 가공완료(DONE) 품목 · 확정/완료 계획에 들어간 품목 (재고가공등록 _ensure_lot_free 와 같은 규칙)
+    · 담은 품목도 같은 재고에 연결돼 있으면(공유 재고) 다른 주문 연결은 배분 몫으로 보고 세지 않는다.
+    남는 연결이 있으면 그 재고로 계획을 확정해도 재고가공등록이 막히므로 후보 · 확정에서 뺀다."""
+    return f"""(SELECT string_agg(DISTINCT link.orderid || '-' || link.lineno, ', ')
+                  FROM aiorder03t AS link
+                  JOIN aiorder02t AS line
+                    ON line.companyid = link.companyid AND line.orderid = link.orderid AND line.lineno = link.lineno
+                 WHERE link.companyid = {alias}.companyid
+                   AND link.stocksourcetype = {alias}.sourcetype AND link.stocksourceno = {alias}.sourceno
+                   AND link.stocksourceline = {alias}.sourceline
+                   AND line.optimize_status <> 'DONE'
+                   AND NOT EXISTS (SELECT 1 FROM unnest({own_orders}::varchar[], {own_lines}::integer[]) AS own(o, l)
+                                    WHERE own.o = link.orderid AND own.l = link.lineno)
+                   AND NOT EXISTS (SELECT 1 FROM aiplan02t d JOIN aiplan01t p ON p.companyid = d.companyid AND p.planno = d.planno
+                                    WHERE d.companyid = link.companyid AND d.orderid = link.orderid AND d.orderlineno = link.lineno
+                                      AND p.status IN ('CONFIRMED', 'DONE'))
+                   AND NOT EXISTS (SELECT 1 FROM aiorder03t AS mine
+                                     JOIN unnest({own_orders}::varchar[], {own_lines}::integer[]) AS own(o, l)
+                                       ON own.o = mine.orderid AND own.l = mine.lineno
+                                    WHERE mine.companyid = link.companyid AND mine.stocksourcetype = link.stocksourcetype
+                                      AND mine.stocksourceno = link.stocksourceno AND mine.stocksourceline = link.stocksourceline))"""
+
+
 def plan_outstanding_sql(alias: str, exclude_sql: str = "''") -> str:
     """코일 확정 계획이 `alias` 현재고(코일)에 아직 잡아 둔 중량 (kg).
 
@@ -74,10 +101,11 @@ def plan_outstanding_sql(alias: str, exclude_sql: str = "''") -> str:
                    AND pl.stocksourceline = {alias}.sourceline)"""
 
 
-def ensure_not_linked(cursor, companyid: str, keys, allowed=frozenset(), action: str = "사용") -> None:
+def ensure_not_linked(cursor, companyid: str, keys, allowed=frozenset(), action: str = "사용", orders: bool = True) -> None:
     """keys = {(sourcetype, sourceno, sourceline)}. 주문에 연결된 재고가 있으면 ValueError.
 
     allowed = 수정 중인 전표에 이미 들어 있던 재고 (기존 전표는 그대로 수정할 수 있게).
+    orders=False = 확정 가공계획이 잡은 재고만 본다 (주문서 관리 재고 연결: 다른 주문과 함께 연결은 허용).
     """
     targets = sorted({(str(t).strip().upper(), str(n).strip(), int(l)) for t, n, l in keys} - set(allowed))
     if not targets:
@@ -89,7 +117,7 @@ def ensure_not_linked(cursor, companyid: str, keys, allowed=frozenset(), action:
                     FROM aiorder03t AS link
                     JOIN aiorder02t AS line
                       ON line.companyid = link.companyid AND line.orderid = link.orderid AND line.lineno = link.lineno
-                   WHERE link.companyid = %s AND line.optimize_status <> 'DONE'
+                   WHERE link.companyid = %s AND line.optimize_status <> 'DONE' AND %s
                   UNION
                   SELECT plan.stocksourcetype, plan.stocksourceno, plan.stocksourceline, plan.planno
                     FROM aiplan01t AS plan
@@ -104,7 +132,7 @@ def ensure_not_linked(cursor, companyid: str, keys, allowed=frozenset(), action:
              FROM refs r JOIN target USING (t, n, l)
             GROUP BY 1, 2, 3
             ORDER BY 1, 2, 3""",
-        ([k[0] for k in targets], [k[1] for k in targets], [k[2] for k in targets], companyid, companyid, companyid),
+        ([k[0] for k in targets], [k[1] for k in targets], [k[2] for k in targets], companyid, bool(orders), companyid, companyid),
     )
     rows = cursor.fetchall()
     if rows:

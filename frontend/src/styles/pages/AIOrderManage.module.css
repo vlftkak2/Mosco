@@ -211,7 +211,6 @@
 .matchAddChip:disabled { opacity: .5; cursor: not-allowed; }
 .matchChangeButton { display: block; width: 100%; height: 30px; margin-top: 8px; border: 1px solid var(--dk-ln-e2e8f0, #e2e8f0); border-radius: 6px; background: var(--dk-bg-f8fafc, #f8fafc); color: var(--dk-tx-334155, #334155); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
 .matchChangeButton:hover { background: var(--dk-bg-eef2f6, #eef2f6); color: var(--dk-tx-0f172a, #0f172a); }
-.manualTag { display: inline-block; margin-left: 6px; padding: 0 6px; height: 18px; border: 1px solid var(--dk-ln-e2e8f0, #e2e8f0); border-radius: 9px; background: var(--dk-bg-f1f5f9, #f1f5f9); color: var(--dk-tx-475569, #475569); font-size: 11px; font-weight: 700; line-height: 16px; vertical-align: 1px; }
 
 /* 저장 전 경고 목록 */
 .warnList { margin: 0; padding: 10px 14px 10px 28px; border: 1px solid var(--dk-ln-fde68a, #fde68a); border-radius: 10px; background: var(--dk-bg-fffbeb, #fffbeb); color: var(--dk-tx-92400e, #92400e); font-size: 12.5px; line-height: 1.7; }

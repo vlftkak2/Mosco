@@ -738,6 +738,7 @@ export default function AIOrderManage() {
     setModal({
       type: 'stock-match', lineno: item.lineno, loading: true, saving: false, candidates: [],
       selectedKeys: Object.keys(selectedSources), selectedSources,
+      savedKeys: Object.keys(selectedSources),   // 저장돼 있던 연결 (확정 계획이 잡은 공유 재고도 그대로 둘 수 있음)
       filters: initialFilters, appliedFilters: initialFilters,
       page: 1, pageSize: STOCK_MATCH_PAGE_SIZE, total: 0,
     });
@@ -776,6 +777,11 @@ export default function AIOrderManage() {
     const fitProblem = stockFitProblem(itemDrafts.find((item) => item.lineno === modal?.lineno), candidate);
     if (fitProblem && !modal?.selectedKeys?.includes(key)) {
       notify(`${fitProblem}.`, '가공할 수 없습니다', 'red');
+      return;
+    }
+    // 확정 가공계획이 잡은 재고는 새로 연결하지 않는다 (연결하면 그 계획의 재고가공등록이 막힘)
+    if (candidate.planned_by && !modal?.selectedKeys?.includes(key) && !modal?.savedKeys?.includes(key)) {
+      notify(`가공계획 ${candidate.planned_by}에 확정된 재고라 연결할 수 없습니다. 계획을 재고가공등록하거나 취소한 후 연결해 주세요.`, '연결할 수 없는 재고', 'red');
       return;
     }
     setModal((current) => {
@@ -1380,17 +1386,20 @@ export default function AIOrderManage() {
             // 다른 주문 품목에 연결된 재고도 함께 연결 가능 (재고량은 연결 품목들의 주문 중량 비율로 배분)
             const sharedWith = Boolean(candidate.matched_elsewhere);
             const otherWarehouse = !checked && selectedWarehouse != null && isOtherWarehouse(candidate);
-            const unavailable = otherWarehouse;
+            // 확정 가공계획이 잡은 재고 = 회색 '계획확정' (이미 연결돼 있던 공유 재고는 해제만 가능)
+            const plannedBlock = Boolean(candidate.planned_by) && !checked && !modal.savedKeys?.includes(key);
+            const unavailable = otherWarehouse || plannedBlock;
             // 제품이 들어가지 않는 재고 = 회색 + '가공 불가' (누르면 이유 안내, 연결 안 됨)
             const fitProblem = stockFitProblem(targetItem, candidate);
             const rowClass = unavailable || fitProblem ? pickerClasses.disabledRow : checked ? pickerClasses.selectedRow : undefined;
             const toggleCandidate = () => { if (!unavailable) toggleStockCandidate(candidate); };
-            const unavailableReason = fitProblem ? `${fitProblem}.`
+            const unavailableReason = plannedBlock ? `가공계획 ${candidate.planned_by}에 확정된 재고입니다. 계획을 재고가공등록하거나 취소한 후 연결할 수 있습니다.`
+              : fitProblem ? `${fitProblem}.`
               : otherWarehouse ? `다른 창고의 재고입니다. 이 품목은 ${selectedWarehouseName} 재고만 연결할 수 있습니다.`
               : sharedWith ? '다른 주문 품목에도 연결된 재고입니다. 함께 연결하면 재고량을 주문 중량 비율로 나눠 씁니다.' : undefined;
             return <tr key={key} className={rowClass} title={unavailableReason} onClick={toggleCandidate}>
               <td className={pickerClasses.center}><input className={pickerClasses.checkbox} type="checkbox" checked={checked} disabled={unavailable} onChange={toggleCandidate} onClick={(event) => event.stopPropagation()} aria-label={`${candidate.master_itemname || candidate.itemname || key} 선택`} /></td>
-              <td title={candidate.master_itemname || candidate.itemname || ''}>{fitProblem && <span className={`${manageClasses.status} ${manageClasses.status_gray}`} style={{ height: 18, marginRight: 4, padding: '0 5px', fontSize: 11 }}>가공 불가</span>}{sharedWith &&<span className={`${manageClasses.status} ${manageClasses.status_blue}`} style={{ height: 18, marginRight: 4, padding: '0 5px', fontSize: 11 }}>공유</span>}{candidate.master_itemname || candidate.itemname || ''}</td>
+              <td title={candidate.master_itemname || candidate.itemname || ''}>{plannedBlock && <span className={`${manageClasses.status} ${manageClasses.status_gray}`} style={{ height: 18, marginRight: 4, padding: '0 5px', fontSize: 11 }}>계획확정</span>}{fitProblem && <span className={`${manageClasses.status} ${manageClasses.status_gray}`} style={{ height: 18, marginRight: 4, padding: '0 5px', fontSize: 11 }}>가공 불가</span>}{sharedWith && !plannedBlock && <span className={`${manageClasses.status} ${manageClasses.status_blue}`} style={{ height: 18, marginRight: 4, padding: '0 5px', fontSize: 11 }}>공유</span>}{candidate.master_itemname || candidate.itemname || ''}</td>
               <td title={candidate.productname || ''}>{candidate.productname || ''}</td>
               <td title={candidate.materialname || candidate.materialcode || ''}>{candidate.materialname || candidate.materialcode || ''}</td>
               <td title={candidate.surfacename || candidate.surfacecode || ''}>{candidate.surfacename || candidate.surfacecode || ''}</td>
@@ -1526,7 +1535,7 @@ export default function AIOrderManage() {
             onClick={() => navigate(`/AIOrderOptimization?orderid=${encodeURIComponent(selectedOrder.orderid)}`)}>가공 최적화 이동</button></header>
         <div ref={ordersScrollRef} className={`${classes.tableScroll} ${classes.ordersScroll}`} onScroll={syncScrollbarFromOrders}><table className={`${classes.ordersTable} ${manageClasses.omGrid} ${manageClasses.orders}`} style={{ width: `max(100%, ${orderTableWidth}px)`, minWidth: `${orderTableWidth}px` }}><colgroup>{ORDER_COLUMNS.map((column) => <col key={column.key} data-column-key={column.key} style={{ width: `${orderColumnWidths[column.key] ?? column.width}px` }} />)}</colgroup><thead><tr>{ORDER_COLUMNS.map((column) => <th key={column.key} className={`${classes.resizableHeader} ${column.key === 'progress' ? classes.center : ''}`} style={{ width: orderColumnWidths[column.key] ?? column.width }}><span>{column.label}</span><span className={classes.columnResizeHandle} onPointerDown={(event) => resizeTableColumn(event, 'orders', column)} role="separator" aria-label={`Resize ${column.label} column`} /></th>)}</tr></thead>
           <tbody>{displayOrders.length ? displayOrders.map((order) => <tr key={order.orderid} data-orderid={order.orderid} onMouseEnter={() => prefetchOrderDetail(order.orderid)} className={order.orderid === selectedId ? `${classes.selectedRow} ${manageClasses.selRow}` : ''} onClick={() => selectOrder(order.orderid)}>
-            <td>{dateText(order.orderdate)}</td><td>{order.isDraft ? <Badge value={orderDraft?.manual ? '저장 전 · 수기' : '저장 전'} tone="amber" /> : <><span className={manageClasses.orderNo}>{order.orderid}</span>{order.manual && <span className={manageClasses.manualTag} title="AI 주문서 인식 없이 수기로 입력한 주문">수기</span>}</>}</td><td>{order.buyer || ''}</td><td>{order.recipient || ''}</td><td>{dateText(order.duedate)}</td><td title={order.deliverylocation || ''}>{order.deliverylocation || ''}</td><td className={classes.center}>{number(order.item_count)}</td><td className={classes.numeric}>{number(order.total_weight)}</td><td className={classes.center}><Badge value={(ORDER_PROGRESS[order.progress] || ORDER_PROGRESS.NONE).label} tone={(ORDER_PROGRESS[order.progress] || ORDER_PROGRESS.NONE).tone} /></td><td>{order.notes || ''}</td><td>{order.created_by || ''}</td><td>{order.updated_by || ''}</td></tr>
+            <td>{dateText(order.orderdate)}</td><td>{order.isDraft ? <Badge value={orderDraft?.manual ? '저장 전 · 수기' : '저장 전'} tone="amber" /> : <><span className={manageClasses.orderNo}>{order.orderid}</span></>}</td><td>{order.buyer || ''}</td><td>{order.recipient || ''}</td><td>{dateText(order.duedate)}</td><td title={order.deliverylocation || ''}>{order.deliverylocation || ''}</td><td className={classes.center}>{number(order.item_count)}</td><td className={classes.numeric}>{number(order.total_weight)}</td><td className={classes.center}><Badge value={(ORDER_PROGRESS[order.progress] || ORDER_PROGRESS.NONE).label} tone={(ORDER_PROGRESS[order.progress] || ORDER_PROGRESS.NONE).tone} /></td><td>{order.notes || ''}</td><td>{order.created_by || ''}</td><td>{order.updated_by || ''}</td></tr>
           ) : <tr><td colSpan={ORDER_COLUMNS.length} className={classes.empty}>{loading ? '주문을 불러오는 중입니다.' : '조회된 확정 주문이 없습니다.'}</td></tr>}</tbody></table></div>
         <div ref={ordersHorizontalScrollRef} className={classes.ordersHorizontalScroll} onScroll={syncOrdersFromScrollbar} aria-label="주문 기본 가로 스크롤">
           <div className={classes.ordersHorizontalContent} style={{ width: `max(100%, ${orderTableWidth}px)` }} />

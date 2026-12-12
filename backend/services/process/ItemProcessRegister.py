@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 from decimal import Decimal, ROUND_HALF_UP
 
 import json
+import re
 
 from services.ai.stock_links import allocate_coil_run, ensure_not_linked, linked_orders_sql, plan_outstanding_sql
 import idempotency
@@ -181,6 +182,22 @@ def _next_productno(cursor, companyid: str, productdate: date, source_productnam
          companyid, len(prefix), prefix),
     )
     return f"{prefix}{cursor.fetchone()[0] + 1:05d}"
+
+
+def _productnos_taken(cursor, companyid: str, numbers) -> bool:
+    """제품번호가 이 회사의 가공품 · 현재고(매입 · 기초 · 이동 포함)에 이미 있으면 True (대소문자 · 앞뒤 공백 무시).
+    재고이동은 같은 제품을 새 줄로 옮기므로 현재고에 같은 번호가 여러 줄일 수 있다 → 새로 붙이는 번호만 검사한다."""
+    keys = sorted({str(n).strip().upper() for n in numbers if str(n or "").strip()})
+    if not keys:
+        return False
+    cursor.execute(
+        """SELECT 1 FROM Process02t WHERE companyid=%s AND linetype='PRODUCT' AND UPPER(BTRIM(productname)) = ANY(%s)
+           UNION ALL
+           SELECT 1 FROM CurrentStock01t WHERE companyid=%s AND UPPER(BTRIM(productname)) = ANY(%s)
+           LIMIT 1""",
+        (companyid, keys, companyid, keys),
+    )
+    return cursor.fetchone() is not None
 
 
 def _stock_dimensions(product: dict) -> tuple:
@@ -675,6 +692,34 @@ def _ensure_plan_structure(plan: dict, source: dict) -> None:
                          "다르게 가공하려면 가공최적화에서 계획을 다시 확정해 주세요.")
 
 
+def _ensure_plan_weights(cursor, companyid: str, plan: dict, sources: list[dict]) -> None:
+    """계획 전표의 투입중량은 계획 그대로: 원소재(로트)마다 투입중량 · 등분 차수 중량이 계획 불러오기 초안과 같아야 한다.
+    제품별 중량은 실측으로 고칠 수 있다 (로스 배부 · 투입 = 제품 + 로스 합계는 _validate_weight_tree 가 본다)."""
+    draft = _plan_draft(cursor, companyid, plan)
+    q3 = lambda v: Decimal(str(v or 0)).quantize(Decimal("0.001"))
+    key_of = lambda stock: (str(stock["sourcetype"]), str(stock["sourceno"]), int(stock["sourceline"]))
+    expected = {key_of(part["stock"]): part for part in (draft.get("sources") or [draft])}
+    for source in sources:
+        key = (str(source["stocksourcetype"]), str(source["stocksourceno"]), int(source["stocksourceline"]))
+        part = expected.get(key)
+        if part is None:
+            raise ValueError(f"{plan['planno']} 계획에 없는 원소재({key[1]}-{key[2]})는 쓸 수 없습니다.")
+        want, got = q3(part["source"]["weight"]), q3(source["weight"])
+        if want != got:
+            raise ValueError(f"{plan['planno']} 계획의 투입중량은 {want:,.3f}kg입니다 (입력 {got:,.3f}kg"
+                             + (f" · 로트 {key[1]}-{key[2]}" if len(expected) > 1 else "")
+                             + "). 다르게 투입하려면 가공최적화에서 계획을 다시 확정해 주세요.")
+        # 등분 차수(원소재 바로 아래 · 하위가 있는 줄) 중량 = 계획 차수 중량
+        parent_ids = {p.get("parent_clientid") for p in source["products"] if p.get("parent_clientid")}
+        got_runs = sorted(q3(p["weight"]) for p in source["products"] if not p.get("parent_clientid") and p["clientid"] in parent_ids)
+        draft_parents = {p["parent"] for p in part["products"] if p.get("parent")}
+        want_runs = sorted(q3(p["weight"]) for p in part["products"] if not p.get("parent") and p["key"] in draft_parents)
+        if got_runs != want_runs:
+            raise ValueError(f"{plan['planno']} 계획의 등분 차수 중량({' · '.join(f'{w:,.3f}' for w in want_runs)}kg)과 "
+                             f"입력({' · '.join(f'{w:,.3f}' for w in got_runs) or '-'}kg)이 다릅니다. "
+                             "다르게 가공하려면 가공최적화에서 계획을 다시 확정해 주세요.")
+
+
 def _ensure_plan_stock_free(cursor, companyid: str, plan: dict) -> None:
     """계획 원자재에 걸린 다른 연결 확인. 이 계획 · 다른 확정 계획(중량으로 따로 검사) · 확정 계획에 들어간 주문 연결은 통과."""
     for key in plan.get("lots") or [plan["stock_key"]]:
@@ -966,28 +1011,34 @@ def plan_draft(companyid: str, planno: str):
     (수량 1 유지 · 중량과 그 비율의 원가만 차감)."""
     with _connect() as connection, connection.cursor() as cursor:
         plan = _load_plan(cursor, companyid, planno)
-        if plan["materialtype"] == "SHEET":
-            return _sheet_plan_draft(cursor, companyid, plan)
-        cursor.execute(
-            f"""SELECT sourcetype, sourceno, sourceline, receiptdate, customcode, customname,
-                       itemcode, itemname, productname, materialcode, materialname, surfacecode,
-                       surfacename, myrtle, manager, thickness, width, length, qty, qtyunit,
-                       weight, unit, unitprice, warehousecode, warehousecodename, stockkind,
-                       CASE WHEN weight > 0 THEN ROUND(costamt / weight, 2) END AS costprice,
-                       costamt, feeamt,
-                       {plan_outstanding_sql("stock", "%s")} AS other_reserved
-                  FROM CurrentStock01t AS stock
-                 WHERE companyid=%s AND sourcetype=%s AND sourceno=%s AND sourceline=%s""",
-            (planno, companyid, *plan["stock_key"]),
-        )
-        row = cursor.fetchone()
-        if not row:
-            raise ValueError("계획 원자재 재고를 찾을 수 없습니다.")
-        stock = _row_dict(cursor, row)
-        slit = _process_code(cursor, companyid, "슬리팅")
-        split = _process_code(cursor, companyid, "등분")
-        slit_name = _rule_name(cursor, companyid, stock["itemcode"], slit[0]) or stock.get("itemname") or ""
-        split_name = _rule_name(cursor, companyid, stock["itemcode"], split[0]) or stock.get("itemname") or ""
+        return _plan_draft(cursor, companyid, plan)
+
+
+def _plan_draft(cursor, companyid: str, plan: dict) -> dict:
+    """계획 → 가공전표 초안 (계획 불러오기 · 저장 때 계획과 같은지 비교에 같은 계산을 쓴다)."""
+    planno = plan["planno"]
+    if plan["materialtype"] == "SHEET":
+        return _sheet_plan_draft(cursor, companyid, plan)
+    cursor.execute(
+        f"""SELECT sourcetype, sourceno, sourceline, receiptdate, customcode, customname,
+                   itemcode, itemname, productname, materialcode, materialname, surfacecode,
+                   surfacename, myrtle, manager, thickness, width, length, qty, qtyunit,
+                   weight, unit, unitprice, warehousecode, warehousecodename, stockkind,
+                   CASE WHEN weight > 0 THEN ROUND(costamt / weight, 2) END AS costprice,
+                   costamt, feeamt,
+                   {plan_outstanding_sql("stock", "%s")} AS other_reserved
+              FROM CurrentStock01t AS stock
+             WHERE companyid=%s AND sourcetype=%s AND sourceno=%s AND sourceline=%s""",
+        (planno, companyid, *plan["stock_key"]),
+    )
+    row = cursor.fetchone()
+    if not row:
+        raise ValueError("계획 원자재 재고를 찾을 수 없습니다.")
+    stock = _row_dict(cursor, row)
+    slit = _process_code(cursor, companyid, "슬리팅")
+    split = _process_code(cursor, companyid, "등분")
+    slit_name = _rule_name(cursor, companyid, stock["itemcode"], slit[0]) or stock.get("itemname") or ""
+    split_name = _rule_name(cursor, companyid, stock["itemcode"], split[0]) or stock.get("itemname") or ""
     stock_weight = Decimal(str(stock["weight"]))
     other = Decimal(str(stock.pop("other_reserved") or 0))
     raw_width = Decimal(str(plan["width"] or stock["width"] or 0))
@@ -1080,6 +1131,7 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
                 if not sheet_lots:
                     _ensure_plan_structure(plan, source)
                 _validate_weight_tree(source)
+            _ensure_plan_weights(cursor, companyid, plan, payload["sources"])
         # 주문서 관리에서 주문에 연결된 재고는 가공 원소재로 쓸 수 없다 (이 계획의 원자재는 허용)
         ensure_not_linked(cursor, companyid, {
             (source["stocksourcetype"], source["stocksourceno"], source["stocksourceline"]) for source in payload["sources"]
@@ -1124,6 +1176,7 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
         iniop_in = []
         product_stock = []
         next_product_numbers = {}
+        used_product_numbers = set()   # 이 전표에서 붙인 제품번호 (대소문자 · 앞뒤 공백 무시)
         for source in payload["sources"]:
             key = (source["stocksourcetype"], source["stocksourceno"], source["stocksourceline"])
             cursor.execute(
@@ -1171,18 +1224,29 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
                 raise ValueError("사용 중인 일반코드의 공정구분을 확인해 주세요.")
             parent_ids = {product.get("parent_clientid") for product in source["products"] if product.get("parent_clientid")}
             source_productname = str(stock.get("productname") or stock.get("itemname") or stock["itemcode"]).strip()
+            product_prefix = f"{source_productname}-{payload['processdate']:%Y%m%d}"
+            auto_number = re.compile(re.escape(product_prefix) + r"[0-9]{5}")
             for product in source["products"]:
                 product["processcodename"] = active_processes[product["processid"]]
                 if product["clientid"] in parent_ids:
                     product["productno"] = None
-                elif not product.get("productno"):
-                    product_prefix = f"{source_productname}-{payload['processdate']:%Y%m%d}"
+                    continue
+                given = str(product.get("productno") or "").strip()
+                if given and (given.upper() in used_product_numbers or _productnos_taken(cursor, companyid, [given])):
+                    if not auto_number.fullmatch(given):
+                        raise ValueError(f"제품번호 {josa(given, '은는')} 이미 사용 중입니다. 다른 번호를 입력하거나, 칸을 비우고 저장하면 새 번호를 붙입니다.")
+                    given = ""   # 화면이 미리 받아 둔 번호를 그 사이 다른 전표가 썼다 → 다음 번호로
+                if not given:
                     next_number = next_product_numbers.get(product_prefix)
                     if next_number is None:
-                        first_productno = _next_productno(cursor, companyid, payload["processdate"], source_productname)
-                        next_number = int(first_productno[-5:])
-                    product["productno"] = f"{product_prefix}{next_number:05d}"
+                        next_number = int(_next_productno(cursor, companyid, payload["processdate"], source_productname)[-5:])
+                    given = f"{product_prefix}{next_number:05d}"
+                    while given.upper() in used_product_numbers or _productnos_taken(cursor, companyid, [given]):
+                        next_number += 1
+                        given = f"{product_prefix}{next_number:05d}"
                     next_product_numbers[product_prefix] = next_number + 1
+                product["productno"] = given
+                used_product_numbers.add(given.upper())
 
             line_no += 1
             source_line = line_no

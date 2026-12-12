@@ -17,7 +17,7 @@ from psycopg2.extras import RealDictCursor
 
 import db as _shared_db
 from services.ai.numbering import next_number, reserve_numbers
-from services.ai.stock_links import stock_shares
+from services.ai.stock_links import ensure_not_linked, linked_orders_sql, split_refs, stock_shares
 
 OPTIMIZE_STATUSES = ("NONE", "WAITING", "PLANNED", "DONE")
 LOCKED_MESSAGE = "가공 최적화로 보낸 품목은 수정할 수 없습니다. 가공 최적화에서 돌려받은 뒤 수정해 주세요."
@@ -593,6 +593,8 @@ def save_stock_matches(companyid, orderid, lineno, sources, actor=None):
         raise ValueError("같은 현재고를 중복 선택할 수 없습니다.")
 
     with connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        # 가공 최적화 계획 확정(save_plan)과 같은 회사 잠금 → 연결하는 사이에 같은 재고로 계획이 확정되는 경합을 막는다 (잠금 순서: 회사 → 행)
+        cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"ai-plan:{companyid}",))
         cur.execute("""
             SELECT companyname, optimize_status, width, length FROM aiorder02t
             WHERE companyid=%s AND orderid=%s AND lineno=%s FOR UPDATE
@@ -602,6 +604,9 @@ def save_stock_matches(companyid, orderid, lineno, sources, actor=None):
             return False
         if line["optimize_status"] != "NONE":
             raise ValueError(LOCKED_MESSAGE)
+        cur.execute("""SELECT stocksourcetype, stocksourceno, stocksourceline FROM aiorder03t
+                        WHERE companyid=%s AND orderid=%s AND lineno=%s""", (companyid, orderid, lineno))
+        already = {(r["stocksourcetype"], r["stocksourceno"], int(r["stocksourceline"])) for r in cur.fetchall()}
 
         if normalized:
             tuples_sql = ",".join(["(%s,%s,%s)"] * len(normalized))
@@ -623,6 +628,9 @@ def save_stock_matches(companyid, orderid, lineno, sources, actor=None):
             # 승인 통제: 매출 승인요청에 예약된 재고는 주문에 연결할 수 없다 (재고 선택창과 같은 규칙)
             with conn.cursor() as plain:
                 reservation_module.ensure_keys_not_reserved(plain, companyid, normalized, "연결")
+                # 확정 가공계획이 잡은 재고는 새로 연결할 수 없다 (연결하면 그 계획의 재고가공등록이 막힘).
+                # 이미 이 품목에 연결돼 있던 재고(공유 재고)는 그대로 둘 수 있다
+                ensure_not_linked(plain, companyid, normalized, already, "연결", orders=False)
             # 한 품목의 연결 재고는 한 창고에서만 (가공 최적화는 계획 하나 = 창고 하나)
             warehouses = {(row["warehousecode"] or "", row["warehousecodename"] or "") for row in stock_rows}
             if len(warehouses) > 1:
@@ -806,6 +814,7 @@ def stock_candidates(companyid, orderid, lineno, thickness_from=None, thickness_
                        AND linked.stocksourceline=s.sourceline
                        AND NOT (linked.orderid=%(orderid)s AND linked.lineno=%(lineno)s)
                    ) AS matched_elsewhere,
+                   {linked_orders_sql('s')} AS linked_refs,
                    COUNT(*) OVER () AS total_count
             FROM currentstock01t s LEFT JOIN itemcode01t m
               ON m.companyid=s.companyid AND m.itemcode=s.itemcode
@@ -842,6 +851,8 @@ def stock_candidates(companyid, orderid, lineno, thickness_from=None, thickness_
     candidates = []
     for row in rows:
         row.pop("total_count", None)
+        # 확정 가공계획이 잡은 재고 → 선택 창에서 회색 '계획확정' (연결 불가, 이 품목에 이미 연결된 공유 재고는 그대로 둘 수 있음)
+        row["planned_by"] = ", ".join(split_refs(row.pop("linked_refs", None))[0]) or None
         thick, width, length = row["thickness"], row["width"], row["length"]
         row["size"] = " × ".join(format(value.normalize(), "f") for value in (thick, width, length) if value is not None)
         same_size = order_thick is not None and thick == order_thick and all(

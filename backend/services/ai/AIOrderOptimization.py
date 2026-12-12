@@ -33,7 +33,8 @@ from psycopg2.extras import RealDictCursor
 
 import db as _shared_db
 from services.ai.numbering import next_number
-from services.ai.stock_links import allocate_coil_run, kg_step, link_label, linked_orders_sql, plan_outstanding_sql, stock_shares
+from services.ai.stock_links import (allocate_coil_run, kg_step, link_label, linked_orders_sql, other_order_links_sql,
+                                     plan_outstanding_sql, stock_shares)
 from services.ai import sheet_engine as SE
 from services.ai import sheet_alloc as SA
 from validation_messages import josa
@@ -1636,6 +1637,23 @@ def save_plan(companyid: str, companyname: str, payload: dict, actor=None) -> di
             # 승인 통제: 매출 승인요청에 예약된 재고로는 계획을 확정할 수 없다 (재고 선택창과 같은 규칙)
             with conn.cursor() as plain:
                 reservation_module.ensure_keys_not_reserved(plain, companyid, ordered, "확정")
+            # 아직 계획되지 않은 다른 주문에 연결된 재고로는 확정하지 않는다 (확정해도 재고가공등록이 막힘).
+            # 후보 계산(_reserved_sql)은 잠금 밖이라, 계산과 확정 사이에 연결된 경우를 여기서 다시 본다
+            # (주문서 관리의 재고 연결도 같은 회사 잠금을 잡으므로 이 확인과 연결이 엇갈리지 않는다)
+            own_orders, own_lines = [k[0] for k in keys], [k[1] for k in keys]
+            cur.execute(f"""SELECT s.sourceno, s.sourceline, {other_order_links_sql('s', '%s', '%s')} AS other_orders
+                              FROM currentstock01t s
+                             WHERE s.companyid = %s
+                               AND (s.sourcetype, s.sourceno, s.sourceline) IN (SELECT * FROM unnest(%s::varchar[], %s::varchar[], %s::integer[]))
+                             ORDER BY s.sourcetype, s.sourceno, s.sourceline""",
+                        (own_orders, own_lines, own_orders, own_lines, companyid,
+                         [k[0] for k in ordered], [k[1] for k in ordered], [k[2] for k in ordered]))
+            linked_elsewhere = [r for r in cur.fetchall() if r["other_orders"]]
+            if linked_elsewhere:
+                first_row = linked_elsewhere[0]
+                raise ValueError(f"선택한 원자재({first_row['sourceno']}-{first_row['sourceline']})가 아직 계획되지 않은 다른 주문"
+                                 f"({first_row['other_orders']})에 연결되어 있어 확정할 수 없습니다. "
+                                 "주문서 관리에서 그 주문의 재고 연결을 해제하거나, 그 주문 품목도 함께 담아 계획해 주세요.")
         first = None   # 임시저장 수정: 처음 작성자 · 작성 시각은 그대로 둔다
         if planno:
             cur.execute("SELECT status, created_at, created_by FROM aiplan01t WHERE companyid = %s AND planno = %s FOR UPDATE", (companyid, planno))
