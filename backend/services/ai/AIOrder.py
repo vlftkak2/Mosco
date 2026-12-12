@@ -20,7 +20,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from config import JWT_SECRET_KEY  # Loads backend/.env before the AI settings are read.
 import db as _shared_db
 from services.masterdata import Prepaid
-from security import PLATFORM_SIDE_SQL
 
 logger = logging.getLogger(__name__)
 SEOUL = timezone(timedelta(hours=9), name="KST")
@@ -40,8 +39,7 @@ REASONING_EFFORT = _configured_reasoning_effort
 EXTRACTION_SCHEMA_VERSION = 21  # 21: 품목 표면(surface) 추가
 DAILY_LIMIT = max(1, int(os.getenv("AI_ORDER_DAILY_LIMIT", "100")))
 COMPANY_DAILY_LIMIT = max(1, int(os.getenv("AI_ORDER_COMPANY_DAILY_LIMIT", "100")))
-# 월 예산(달러): 모스코 · 모스코 사업장이 쓰는 AI 만 (12/11). 고객사는 충전금에서 원가 × 배수를 빼므로 잔액으로만 막는다.
-MONTHLY_BUDGET_USD = max(0.01, float(os.getenv("AI_ORDER_MONTHLY_BUDGET_USD", "20")))
+# 월 예산 없음 (12/12): 모스코 · 모스코 사업장은 제한 없이, 고객사는 충전금 잔액으로만 막는다.
 COMPANY_MONTHLY_BUDGET_USD = max(0.0, float(os.getenv("AI_ORDER_COMPANY_MONTHLY_BUDGET_USD", "0")))
 INPUT_PRICE_PER_MILLION = max(0.0, float(os.getenv("AI_ORDER_INPUT_PRICE_PER_MILLION", "0.75")))
 CACHED_INPUT_PRICE_PER_MILLION = max(0.0, float(os.getenv("AI_ORDER_CACHED_INPUT_PRICE_PER_MILLION", "0.075")))
@@ -311,12 +309,14 @@ def _reserve_request(
                     if cursor.fetchone():
                         raise AIOrderError(status.HTTP_409_CONFLICT, IN_PROGRESS_MESSAGE)
 
+                # 모스코 · 모스코 사업장(prepaid=False)은 횟수 · 예산 제한 없이 쓴다 (12/12 결정). 고객사만 하루 횟수 · 충전금 잔액으로 막는다.
+                prepaid = Prepaid.rates(cursor, companyid)["prepaid"]
                 cursor.execute(
                     "SELECT COUNT(*) FROM aiorderusage01t WHERE companyid = %s AND user_hash = %s AND usage_day = %s",
                     (companyid, user_hash, day),
                 )
                 daily = cursor.fetchone()[0]
-                if daily >= DAILY_LIMIT:
+                if prepaid and daily >= DAILY_LIMIT:
                     raise AIOrderError(
                         status.HTTP_429_TOO_MANY_REQUESTS,
                         f"오늘 분석 한도({DAILY_LIMIT}회)에 도달했습니다.",
@@ -327,32 +327,19 @@ def _reserve_request(
                     (companyid, day),
                 )
                 company_daily = cursor.fetchone()[0]
-                if company_daily >= COMPANY_DAILY_LIMIT:
+                if prepaid and company_daily >= COMPANY_DAILY_LIMIT:
                     raise AIOrderError(
                         status.HTTP_429_TOO_MANY_REQUESTS,
                         f"회사 일일 분석 한도({COMPANY_DAILY_LIMIT}회)에 도달했습니다.",
                     )
 
-                # 고객사: 충전금 잔액이 있어야 한다 (쓴 만큼 원가 × 배수로 뺀다 · 횟수 한도는 12/11 없앰)
-                prepaid = Prepaid.rates(cursor, companyid)["prepaid"]
+                # 고객사: 충전금 잔액이 있어야 한다 (쓴 만큼 원가 × 배수로 뺀다)
                 shortage = Prepaid.ai_check(cursor, companyid, "ORDER")
                 if shortage:
                     raise AIOrderError(status.HTTP_429_TOO_MANY_REQUESTS, shortage)
                 spent = 0.0
-                if not prepaid:   # 모스코 쪽: 모스코 쪽 회사들이 이번 달 쓴 금액으로 월 예산 검사
-                    cursor.execute(
-                        "SELECT COALESCE(SUM(CASE WHEN u.status = 'complete' THEN u.estimated_cost_usd ELSE u.reserved_usd END), 0) "
-                        "FROM aiorderusage01t u JOIN company01t c ON c.companyid = u.companyid WHERE u.usage_month = %s AND " + PLATFORM_SIDE_SQL,
-                        (month,),
-                    )
-                    spent = float(cursor.fetchone()[0] or 0)
-                    if spent + REQUEST_RESERVE_USD > MONTHLY_BUDGET_USD:
-                        raise AIOrderError(
-                            status.HTTP_429_TOO_MANY_REQUESTS,
-                            "이번 달 AI 분석 예산 한도에 도달했습니다.",
-                        )
 
-                if COMPANY_MONTHLY_BUDGET_USD > 0:
+                if prepaid and COMPANY_MONTHLY_BUDGET_USD > 0:   # 회사별 월 예산 (기본 꺼짐 · 고객사에만)
                     cursor.execute(
                         "SELECT COALESCE(SUM(CASE WHEN status = 'complete' THEN estimated_cost_usd ELSE reserved_usd END), 0) "
                         "FROM aiorderusage01t WHERE companyid = %s AND usage_month = %s",
@@ -594,7 +581,6 @@ def _record_usage(request_hash: str, usage: Any | None, success: bool) -> dict[s
         "reasoning_tokens": reasoning_tokens,
         "cached_input_tokens": cached_tokens,
         "estimated_cost_usd": round(cost, 8),
-        "monthly_budget_usd": MONTHLY_BUDGET_USD,
         "month_to_date_usd": round(month_total, 8),
         "daily_limit": DAILY_LIMIT,
         "company_daily_limit": COMPANY_DAILY_LIMIT,
