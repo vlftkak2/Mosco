@@ -800,6 +800,27 @@ def _insert_outbound_expenses(cursor, companyid: str, companyname: str, receiptn
 
 
 
+def _kept_sources(items: list[dict], existing_usage: dict) -> set:
+    """매출 수정: 주문 · 계획 연결 검사에서 빼 줄 재고 = 원래 전표가 쓰던 재고 중 원래 쓰던 양(수량 · 중량) 안에서만 쓰는 것.
+    원래 1매 쓰던 재고를 10매로 늘리면 늘어난 만큼은 새로 쓰는 것이라 연결 검사를 받는다 (승인 예약 검사와 같은 기준)."""
+    tolerance = Decimal("0.0005")
+    demand = {}
+    for item in items:
+        try:
+            key = (str(item["stocksourcetype"]).strip().upper(), str(item["stocksourceno"]).strip(), int(item["stocksourceline"]))
+            qty, weight = Decimal(str(item.get("qty") or 0)), Decimal(str(item.get("weight") or 0))
+        except (KeyError, TypeError, ValueError, ArithmeticError):
+            continue
+        used = demand.get(key, (Decimal(0), Decimal(0)))
+        demand[key] = (used[0] + qty, used[1] + weight)
+    kept = set()
+    for key, (old_qty, old_weight) in existing_usage.items():
+        new_qty, new_weight = demand.get(key, (Decimal(0), Decimal(0)))
+        if new_qty <= Decimal(str(old_qty or 0)) + tolerance and new_weight <= Decimal(str(old_weight or 0)) + tolerance:
+            kept.add(key)
+    return kept
+
+
 def _prefetch_source_rows(cursor, companyid: str, items: list[dict], allowed_keys=frozenset()) -> dict:
     """Lock and load every referenced stock source row with one query (sorted lock order).
 
@@ -1227,7 +1248,7 @@ def save_receipt(companyid: str, companyname: str, payload: dict, actor: str | N
             quantity_unit_codes, quantity_unit_names = _load_quantity_unit_maps(cursor, companyid)
             source_cache = {}
             demands = {}
-            prefetched_sources = _prefetch_source_rows(cursor, companyid, items, existing_sources)
+            prefetched_sources = _prefetch_source_rows(cursor, companyid, items, _kept_sources(items, existing_usage))
             for index, item in enumerate(items, start=1):
                 source_key = (
                     item["stocksourcetype"].strip().upper(),
