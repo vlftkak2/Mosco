@@ -2,6 +2,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import functools
 import json
 import logging
 import os
@@ -63,6 +64,10 @@ MAX_CONCURRENT_PER_COMPANY = max(MAX_CONCURRENT_PER_USER, int(os.getenv("AI_ORDE
 MAX_CONCURRENT_GLOBAL = max(MAX_CONCURRENT_PER_COMPANY, int(os.getenv("AI_ORDER_MAX_CONCURRENT_GLOBAL", "20")))
 # 대기 최대 시간: 대기 + 분석(최대 90초) + 전후 처리가 nginx 제한(900초) 안에 끝나도록 780초
 MAX_QUEUE_WAIT_SECONDS = max(30, int(os.getenv("AI_ORDER_MAX_QUEUE_WAIT_SECONDS", "780")))
+# 같은 파일 분석 중복 막기: 이 시간 안에 시작해 아직 끝나지 않은 같은 파일 분석이 있으면 새로 분석하지 않는다
+# (대기 + 분석 + 전후 처리 최대 시간보다 길게 · 서버가 멈춰 끝을 못 적은 기록은 이 시간이 지나면 풀린다)
+IN_PROGRESS_GUARD_SECONDS = MAX_QUEUE_WAIT_SECONDS + int(REQUEST_TIMEOUT_SECONDS) + 180
+IN_PROGRESS_MESSAGE = "이 파일은 지금 분석하고 있습니다. 끝나면 [결과 확인]으로 추가 비용 없이 결과를 볼 수 있습니다."
 
 
 def check_user_access(companyid: str, email: str, menuid: str = "AI_ORDER_RECOGNITION") -> bool:
@@ -273,7 +278,11 @@ def _hash_secret(value: str) -> str:
 
 def _reserve_request(
     companyid: str, companyname: str, user_email: str, idempotency_key: str, request_id: str,
+    *, audit: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """분석 1건 예약. audit(username · filename · file_sha256)을 주면 같은 잠금 안에서
+    같은 사람 · 같은 파일의 끝나지 않은 분석이 있는지 보고, 없으면 분석 기록을 함께 만든다
+    (화면이 먼저 끝나 다시 눌러도 유료 분석이 두 번 돌지 않게)."""
     now = datetime.now(SEOUL)
     day = now.date()
     month = date(day.year, day.month, 1)
@@ -293,6 +302,14 @@ def _reserve_request(
                         status.HTTP_409_CONFLICT,
                         "이미 처리했거나 처리 중인 분석입니다. 다시 분석하려면 분석 버튼을 눌러 주세요.",
                     )
+                if audit is not None:   # 같은 사람 · 같은 파일 분석이 아직 진행 중 (잔액 · 한도 안내보다 먼저 알린다)
+                    cursor.execute(
+                        "SELECT 1 FROM aiorderanalysis01t WHERE companyid = %s AND useremail = %s AND file_sha256 = %s "
+                        "AND status IN ('processing', 'response_received') AND created_at > %s LIMIT 1",
+                        (companyid, user_email[:255], audit["file_sha256"], now - timedelta(seconds=IN_PROGRESS_GUARD_SECONDS)),
+                    )
+                    if cursor.fetchone():
+                        raise AIOrderError(status.HTTP_409_CONFLICT, IN_PROGRESS_MESSAGE)
 
                 cursor.execute(
                     "SELECT COUNT(*) FROM aiorderusage01t WHERE companyid = %s AND user_hash = %s AND usage_day = %s",
@@ -347,6 +364,13 @@ def _reserve_request(
                             status.HTTP_429_TOO_MANY_REQUESTS,
                             "회사 월간 AI 분석 예산 한도에 도달했습니다.",
                         )
+
+                if audit is not None:
+                    _insert_analysis_audit(
+                        cursor, request_id=request_id, companyid=companyid, companyname=companyname,
+                        username=audit.get("username") or "", user_email=user_email,
+                        filename=audit.get("filename") or "", file_sha256=audit["file_sha256"],
+                    )
 
                 cursor.execute(
                     """INSERT INTO aiorderusage01t
@@ -816,16 +840,34 @@ def _create_analysis_audit(
     try:
         with connection:
             with connection.cursor() as cursor:
-                cursor.execute(
-                    """INSERT INTO aiorderanalysis01t
-                    (request_id, companyid, companyname, username, useremail, sourcefilename,
-                     file_sha256, model, status, reserved_cost_usd)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'processing', %s)""",
-                    (request_id, companyid, companyname[:100], username[:100], user_email[:255],
-                     filename[:255], file_sha256, MODEL, REQUEST_RESERVE_USD),
+                _insert_analysis_audit(
+                    cursor, request_id=request_id, companyid=companyid, companyname=companyname,
+                    username=username, user_email=user_email, filename=filename, file_sha256=file_sha256,
                 )
     finally:
         connection.close()
+
+
+def _insert_analysis_audit(
+    cursor, *, request_id: str, companyid: str, companyname: str, username: str, user_email: str,
+    filename: str, file_sha256: str,
+) -> None:
+    cursor.execute(
+        """INSERT INTO aiorderanalysis01t
+        (request_id, companyid, companyname, username, useremail, sourcefilename,
+         file_sha256, model, status, reserved_cost_usd)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'processing', %s)""",
+        (request_id, companyid, (companyname or "")[:100], (username or "")[:100], user_email[:255],
+         (filename or "")[:255], file_sha256, MODEL, REQUEST_RESERVE_USD),
+    )
+
+
+def _fail_before_provider(request_hash: str, companyid: str, request_id: str, error_type: str) -> None:
+    """AI에 보내기 전에 멈춘 분석: 예약 · 분석 기록을 모두 실패로 닫는다 (같은 파일을 곧바로 다시 분석할 수 있게)."""
+    try:
+        _record_usage(request_hash, None, False)
+    finally:
+        _update_analysis_audit(companyid, request_id, "failed_unknown", error_type=error_type)
 
 
 def _update_analysis_audit(
@@ -1250,6 +1292,56 @@ async def find_cached_order_analysis(*, companyid: str, user_email: str, data: b
     return result
 
 
+async def _prepare_provider_input(
+    request_hash: str, slot: _LocalSlot, extension: str, data: bytes, mime_type: str,
+) -> tuple[list[dict[str, Any]], bytes, list[dict[str, Any]]]:
+    """분석 칸을 기다린 뒤 AI에 보낼 내용을 만든다. 여기서 멈추면 호출한 쪽이 예약 · 기록을 실패로 닫는다."""
+    await _wait_for_analysis_slot(request_hash, slot)
+    ai_data = data
+    preprocessing: list[dict[str, Any]] = []
+    if extension == ".pdf":
+        ai_data, preprocessing = await asyncio.to_thread(_prepare_scanned_pdf_for_ai, data)
+
+    content: list[dict[str, Any]] = [{"type": "input_text", "text": "첨부한 주문 문서에서 헤더와 모든 주문 품목을 추출하세요. 응답은 지정된 JSON Schema에 맞추고, 근거 위치는 원문에서 확인한 것만 적으세요."}]
+    if extension in {".tif", ".tiff", ".heic", ".heif"}:
+        _, png_pages = await asyncio.to_thread(_convert_to_png_pages, data)
+        if len(png_pages) > 1:
+            content.append({"type": "input_text", "text": f"다음 이미지들은 업로드된 다중 페이지 이미지의 1~{len(png_pages)}페이지 순서입니다. 페이지 번호를 유지하며 전 페이지를 확인하세요."})
+        for page in png_pages:
+            encoded = __import__("base64").b64encode(page).decode("ascii")
+            content.append({"type": "input_image", "image_url": f"data:image/png;base64,{encoded}", "detail": "high"})
+    elif extension == ".pdf":
+        encoded = __import__("base64").b64encode(ai_data).decode("ascii")
+        content.append({"type": "input_file", "filename": "steel-order.pdf", "file_data": f"data:{PDF_MIME};base64,{encoded}", "detail": "high"})
+    else:
+        encoded = __import__("base64").b64encode(ai_data).decode("ascii")
+        content.append({"type": "input_image", "image_url": f"data:{mime_type};base64,{encoded}", "detail": "high"})
+
+    # Supply the original document for context and a full-width, higher-detail
+    # view of each page's order table in the same provider request. For PDFs,
+    # use the orientation-corrected rendering when preprocessing changed it.
+    crop_source = ai_data if extension == ".pdf" else data
+    detail_crops = await asyncio.to_thread(_create_order_detail_crops, extension, crop_source)
+    for page_number, region_name, crop in detail_crops:
+        encoded = __import__("base64").b64encode(crop).decode("ascii")
+        if region_name == "수신처·업체명 확대":
+            crop_instruction = "'업체명' 또는 '수신' 라벨 바로 뒤의 전체 수신처를 읽으세요. '(주)', '㈜' 같은 법인 표기를 생략하지 마세요."
+        elif region_name == "발행 회사·주소 확대":
+            crop_instruction = "발행 회사명과 인쇄된 주소를 원문 그대로 읽으세요. 주소가 여러 줄이면 도로명 주소와 상세 주소를 구분하세요."
+        else:
+            crop_instruction = "주소 확대 이미지라면 회사명과 주소 표기를 확인하고, 품목 표 확대 이미지라면 원본과 대조해 열 제목·행·숫자를 다시 확인하세요."
+        content.append({
+            "type": "input_text",
+            "text": f"{page_number}페이지 {region_name} 확대 이미지입니다. {crop_instruction}",
+        })
+        content.append({
+            "type": "input_image",
+            "image_url": f"data:image/jpeg;base64,{encoded}",
+            "detail": "high",
+        })
+    return content, ai_data, preprocessing
+
+
 async def _analyze_order_document(
     *, companyid: str, companyname: str, username: str, user_email: str, idempotency_key: str,
     filename: str, extension: str, data: bytes, mime_type: str, slot: _LocalSlot,
@@ -1286,84 +1378,26 @@ async def _analyze_order_document(
         logger.error("AI order unavailable: OPENAI_API_KEY is empty (backend/.env)")
         raise AIOrderError(status.HTTP_503_SERVICE_UNAVAILABLE, AI_UNAVAILABLE_MESSAGE)
     source_data = data
-    ai_data = data
-    preprocessing: list[dict[str, Any]] = []
     request_id = str(uuid.uuid4())
     request = await asyncio.to_thread(
-        _reserve_request, companyid, companyname, user_email, idempotency_key, request_id
+        functools.partial(
+            _reserve_request, companyid, companyname, user_email, idempotency_key, request_id,
+            audit={"username": username, "filename": filename, "file_sha256": file_sha256},
+        )
     )
     request_hash = request["request_hash"]
-
     try:
-        await _wait_for_analysis_slot(request_hash, slot)
-    except AIOrderError:
-        await asyncio.to_thread(_record_usage, request_hash, None, False)
-        raise
-
-    if extension == ".pdf":
+        content, ai_data, preprocessing = await _prepare_provider_input(request_hash, slot, extension, data, mime_type)
+    except BaseException as exc:
+        # 대기 초과 · 파일 변환 실패 · 요청 취소 등: 예약과 분석 기록을 닫아 같은 파일을 다시 분석할 수 있게 한다
         try:
-            ai_data, preprocessing = await asyncio.to_thread(_prepare_scanned_pdf_for_ai, data)
-        except AIOrderError:
-            await asyncio.to_thread(_record_usage, request_hash, None, False)
+            await asyncio.shield(asyncio.to_thread(_fail_before_provider, request_hash, companyid, request_id, type(exc).__name__[:100]))
+        except Exception as close_exc:
+            logger.error("AI order reservation close failed company=%s request_id=%s error_type=%s", companyid, request_id, type(close_exc).__name__)
+        if isinstance(exc, (AIOrderError, asyncio.CancelledError)) or not isinstance(exc, Exception):
             raise
-
-    content: list[dict[str, Any]] = [{"type": "input_text", "text": "첨부한 주문 문서에서 헤더와 모든 주문 품목을 추출하세요. 응답은 지정된 JSON Schema에 맞추고, 근거 위치는 원문에서 확인한 것만 적으세요."}]
-    if extension in {".tif", ".tiff", ".heic", ".heif"}:
-        try:
-            _, png_pages = await asyncio.to_thread(_convert_to_png_pages, data)
-        except AIOrderError:
-            await asyncio.to_thread(_record_usage, request_hash, None, False)
-            raise
-        if len(png_pages) > 1:
-            content.append({"type": "input_text", "text": f"다음 이미지들은 업로드된 다중 페이지 이미지의 1~{len(png_pages)}페이지 순서입니다. 페이지 번호를 유지하며 전 페이지를 확인하세요."})
-        for page in png_pages:
-            encoded = __import__("base64").b64encode(page).decode("ascii")
-            content.append({"type": "input_image", "image_url": f"data:image/png;base64,{encoded}", "detail": "high"})
-    elif extension == ".pdf":
-        encoded = __import__("base64").b64encode(ai_data).decode("ascii")
-        content.append({"type": "input_file", "filename": "steel-order.pdf", "file_data": f"data:{PDF_MIME};base64,{encoded}", "detail": "high"})
-    else:
-        encoded = __import__("base64").b64encode(ai_data).decode("ascii")
-        content.append({"type": "input_image", "image_url": f"data:{mime_type};base64,{encoded}", "detail": "high"})
-
-    # Supply the original document for context and a full-width, higher-detail
-    # view of each page's order table in the same provider request. For PDFs,
-    # use the orientation-corrected rendering when preprocessing changed it.
-    crop_source = ai_data if extension == ".pdf" else data
-    detail_crops = await asyncio.to_thread(_create_order_detail_crops, extension, crop_source)
-    for page_number, region_name, crop in detail_crops:
-        encoded = __import__("base64").b64encode(crop).decode("ascii")
-        if region_name == "수신처·업체명 확대":
-            crop_instruction = "'업체명' 또는 '수신' 라벨 바로 뒤의 전체 수신처를 읽으세요. '(주)', '㈜' 같은 법인 표기를 생략하지 마세요."
-        elif region_name == "발행 회사·주소 확대":
-            crop_instruction = "발행 회사명과 인쇄된 주소를 원문 그대로 읽으세요. 주소가 여러 줄이면 도로명 주소와 상세 주소를 구분하세요."
-        else:
-            crop_instruction = "주소 확대 이미지라면 회사명과 주소 표기를 확인하고, 품목 표 확대 이미지라면 원본과 대조해 열 제목·행·숫자를 다시 확인하세요."
-        content.append({
-            "type": "input_text",
-            "text": f"{page_number}페이지 {region_name} 확대 이미지입니다. {crop_instruction}",
-        })
-        content.append({
-            "type": "input_image",
-            "image_url": f"data:image/jpeg;base64,{encoded}",
-            "detail": "high",
-        })
-
-    try:
-        await asyncio.to_thread(
-            _create_analysis_audit,
-            request_id=request_id,
-            companyid=companyid,
-            companyname=companyname,
-            username=username,
-            user_email=user_email,
-            filename=filename,
-            file_sha256=file_sha256,
-        )
-    except Exception as exc:
-        await asyncio.to_thread(_record_usage, request_hash, None, False)
-        logger.error("AI order audit reservation failed company=%s request_id=%s error_type=%s", companyid, request_id, type(exc).__name__)
-        raise AIOrderError(status.HTTP_503_SERVICE_UNAVAILABLE, AI_UNAVAILABLE_MESSAGE) from exc
+        logger.error("AI order input preparation failed company=%s request_id=%s error_type=%s", companyid, request_id, type(exc).__name__)
+        raise AIOrderError(status.HTTP_502_BAD_GATEWAY, "주문서를 분석하지 못했습니다. 파일을 확인한 뒤 다시 분석해 주세요.") from exc
 
     # One reservation corresponds to one provider request; automatic retries could
     # spend twice while returning usage for only the final attempt.

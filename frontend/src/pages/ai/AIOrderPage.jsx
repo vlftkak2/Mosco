@@ -1121,7 +1121,8 @@ export default function AIOrderPage() {
       const form = new FormData(); form.append('file', doc.file);
       const controller = new AbortController(); abortControllers.current.set(doc.id, controller);
       const response = await axios.post('/api/ai-order/analyze', form, {
-        ...authConfig(), timeout: 120000, signal: controller.signal,
+        // 서버는 대기 + 분석을 최대 900초(nginx 제한)까지 이어 가므로, 화면이 먼저 실패로 끝나지 않게 같은 시간을 기다린다
+        ...authConfig(), timeout: 900000, signal: controller.signal,
         headers: {
           ...authConfig().headers,
           'Idempotency-Key': globalThis.crypto?.randomUUID?.() || `ai-order-${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -1140,7 +1141,9 @@ export default function AIOrderPage() {
     } catch (error) {
       const message = error.message === 'AI_ORDER_EMPTY_EXTRACTION'
         ? '주문서에서 읽어 낸 내용이 없습니다. 파일을 확인한 뒤 다시 분석해 주세요.'
-        : apiErrorMessage(error, '분석하지 못했습니다. 파일을 확인한 뒤 다시 분석해 주세요.');
+        : (error.code === 'ECONNABORTED' || !error.response) && !axios.isCancel(error)
+          ? '응답을 받지 못했습니다. 분석이 끝났을 수 있으니 먼저 [결과 확인]을 눌러 주세요 (추가 비용 없음).'
+          : apiErrorMessage(error, '분석하지 못했습니다. 파일을 확인한 뒤 다시 분석해 주세요.');
       updateDocument(doc.id, { status: 'failed', cacheHit: false, error: message });
     } finally {
       abortControllers.current.delete(doc.id);
