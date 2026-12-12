@@ -67,6 +67,8 @@ UNIT
 unit backup       "DB backup"       "$OWNER" "*-*-* 02:30:00"  "/bin/bash $REPO/ops/db_backup.sh"
 unit integrity    "data check"      "$OWNER" "*-*-* 03:30:00"  "/usr/bin/docker compose run --rm --no-deps -T backend python scripts/integrity_check.py"
 unit restore-test "DB restore test" root     "*-*-01 04:30:00" "/bin/bash $REPO/ops/db_restore_test.sh"
+# 기록 표 보관 기간 정리 (중복 저장 방지 키 30일 · 접속 기록 2년 · 변경 이력 5년, backend/.env 의 CLEANUP_*_DAYS 로 바꿈) — 안 하면 표가 끝없이 커진다
+unit cleanup      "log cleanup"     "$OWNER" "Sun *-*-* 04:00:00" "/usr/bin/docker compose run --rm --no-deps -T backend python scripts/cleanup_logs.py"
 
 echo "지금 한 번 백업해 봅니다..."
 systemctl daemon-reload
@@ -75,5 +77,5 @@ if ! systemctl start mosco-backup.service; then
   fail "백업에 실패해 자동 실행을 등록하지 않았습니다. 위 내용을 확인하세요."
 fi
 tail -1 "$DIR/backup.log"
-systemctl enable --now mosco-backup.timer mosco-integrity.timer mosco-restore-test.timer
-echo "등록 완료 (한국 시간): 매일 02:30 백업, 매일 03:30 데이터 점검, 매월 1일 04:30 복원 시험. 상태 보기: bash deploy.sh --status"
+systemctl enable --now mosco-backup.timer mosco-integrity.timer mosco-restore-test.timer mosco-cleanup.timer
+echo "등록 완료 (한국 시간): 매일 02:30 백업, 매일 03:30 데이터 점검, 매주 일요일 04:00 기록 정리, 매월 1일 04:30 복원 시험. 상태 보기: bash deploy.sh --status"

@@ -27,7 +27,11 @@ sudo -u postgres createuser --login --pwprompt mosco_app
 # 컨테이너에서 오는 접속만 허용 (클라우드 방화벽에서 5432 포트는 열지 않습니다)
 sudo -u postgres psql -c "ALTER SYSTEM SET listen_addresses = '*'"
 echo 'host all mosco_app 172.16.0.0/12 scram-sha-256' | sudo tee -a /etc/postgresql/18/main/pg_hba.conf
+# 메모리 설정: Lightsail 8GB 기준 (DB와 앱이 한 서버). 서버 크기를 바꾸면 ops/postgres_settings.sql 의 표와 함께 고칩니다
+sudo -u postgres psql -c "ALTER SYSTEM SET shared_buffers = '2GB'" -c "ALTER SYSTEM SET effective_cache_size = '5GB'" \
+     -c "ALTER SYSTEM SET maintenance_work_mem = '256MB'" -c "ALTER SYSTEM SET random_page_cost = 1.1"
 sudo systemctl restart postgresql
+sudo -u postgres psql -Atc "SHOW shared_buffers"      # 2GB 가 나오면 적용된 것
 
 # 5) 설정 파일: DB_USER=mosco_app, DB_PASSWORD, JWT_SECRET_KEY(32자 이상 새 값) 등
 cp backend/.env.example backend/.env && chmod 600 backend/.env && nano backend/.env

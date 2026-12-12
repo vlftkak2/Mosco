@@ -19,8 +19,12 @@ SELECT d.datname, s.setconfig
 FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase
 WHERE d.datname = current_database() AND s.setrole = 0;
 
--- 3) (권장, 서버 전체 · 재시작 필요) 메모리 설정. 서버 메모리에 맞춰 값을 정한 뒤 주석을 풀고 실행 → PostgreSQL 서비스 재시작.
+-- 3) 메모리 설정 (서버 전체 · 재시작 필요). 운영 서버(Lightsail 8GB, DB와 앱이 한 서버)에서는 ops/SERVER.md 설치 4) 단계가 적용한다.
+--    이 파일은 개발 PC 에서도 실행하므로 여기서는 주석으로만 둔다 (개발 PC PostgreSQL 전체 설정이 바뀌지 않게).
 --    기본 shared_buffers 128MB 는 대량 데이터에서 디스크 읽기가 많아 매출이익 · 원장 집계가 느려진다.
--- ALTER SYSTEM SET shared_buffers = '2GB';          -- 서버 메모리의 약 25% (예: 8GB 서버 → 2GB)
--- ALTER SYSTEM SET effective_cache_size = '6GB';    -- 서버 메모리의 약 75%
+--    운영 8GB 기준 (2026-12-12 결정): 앱 · 도커 · nginx 몫 약 1.5GB 를 빼고 잡았다. 서버 크기를 바꾸면 SERVER.md 와 함께 고친다.
+-- ALTER SYSTEM SET shared_buffers = '2GB';          -- 메모리의 약 25%
+-- ALTER SYSTEM SET effective_cache_size = '5GB';    -- PostgreSQL 이 쓸 수 있는 OS 캐시 추정 (앱 몫을 뺀 값)
 -- ALTER SYSTEM SET maintenance_work_mem = '256MB';  -- 인덱스 생성 · VACUUM 속도
+-- ALTER SYSTEM SET random_page_cost = 1.1;          -- SSD 디스크
+-- (4GB 서버로 바꾸면: shared_buffers 1GB · effective_cache_size 2.5GB · maintenance_work_mem 128MB)
