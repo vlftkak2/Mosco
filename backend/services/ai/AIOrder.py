@@ -37,10 +37,7 @@ if _configured_reasoning_effort not in _SUPPORTED_REASONING_EFFORTS:
     _configured_reasoning_effort = "low"
 REASONING_EFFORT = _configured_reasoning_effort
 EXTRACTION_SCHEMA_VERSION = 21  # 21: 품목 표면(surface) 추가
-DAILY_LIMIT = max(1, int(os.getenv("AI_ORDER_DAILY_LIMIT", "100")))
-COMPANY_DAILY_LIMIT = max(1, int(os.getenv("AI_ORDER_COMPANY_DAILY_LIMIT", "100")))
-# 월 예산 없음 (12/12): 모스코 · 모스코 사업장은 제한 없이, 고객사는 충전금 잔액으로만 막는다.
-COMPANY_MONTHLY_BUDGET_USD = max(0.0, float(os.getenv("AI_ORDER_COMPANY_MONTHLY_BUDGET_USD", "0")))
+# 횟수 · 월 예산 한도 없음 (12/12): 모스코 · 모스코 사업장은 제한 없이, 고객사는 충전금 잔액으로만 막는다.
 INPUT_PRICE_PER_MILLION = max(0.0, float(os.getenv("AI_ORDER_INPUT_PRICE_PER_MILLION", "0.75")))
 CACHED_INPUT_PRICE_PER_MILLION = max(0.0, float(os.getenv("AI_ORDER_CACHED_INPUT_PRICE_PER_MILLION", "0.075")))
 OUTPUT_PRICE_PER_MILLION = max(0.0, float(os.getenv("AI_ORDER_OUTPUT_PRICE_PER_MILLION", "4.50")))
@@ -309,48 +306,17 @@ def _reserve_request(
                     if cursor.fetchone():
                         raise AIOrderError(status.HTTP_409_CONFLICT, IN_PROGRESS_MESSAGE)
 
-                # 모스코 · 모스코 사업장(prepaid=False)은 횟수 · 예산 제한 없이 쓴다 (12/12 결정). 고객사만 하루 횟수 · 충전금 잔액으로 막는다.
-                prepaid = Prepaid.rates(cursor, companyid)["prepaid"]
+                # 횟수 · 예산 한도 없음 (12/12 결정): 모스코 · 모스코 사업장은 제한 없이, 고객사는 충전금 잔액이 있는 만큼 쓴다.
+                # 오늘 몇 번째인지는 기록 · 응답용으로만 센다.
                 cursor.execute(
-                    "SELECT COUNT(*) FROM aiorderusage01t WHERE companyid = %s AND user_hash = %s AND usage_day = %s",
-                    (companyid, user_hash, day),
+                    "SELECT COUNT(*) FILTER (WHERE user_hash = %s), COUNT(*) FROM aiorderusage01t WHERE companyid = %s AND usage_day = %s",
+                    (user_hash, companyid, day),
                 )
-                daily = cursor.fetchone()[0]
-                if prepaid and daily >= DAILY_LIMIT:
-                    raise AIOrderError(
-                        status.HTTP_429_TOO_MANY_REQUESTS,
-                        f"오늘 분석 한도({DAILY_LIMIT}회)에 도달했습니다.",
-                    )
-
-                cursor.execute(
-                    "SELECT COUNT(*) FROM aiorderusage01t WHERE companyid = %s AND usage_day = %s",
-                    (companyid, day),
-                )
-                company_daily = cursor.fetchone()[0]
-                if prepaid and company_daily >= COMPANY_DAILY_LIMIT:
-                    raise AIOrderError(
-                        status.HTTP_429_TOO_MANY_REQUESTS,
-                        f"회사 일일 분석 한도({COMPANY_DAILY_LIMIT}회)에 도달했습니다.",
-                    )
-
-                # 고객사: 충전금 잔액이 있어야 한다 (쓴 만큼 원가 × 배수로 뺀다)
-                shortage = Prepaid.ai_check(cursor, companyid, "ORDER")
+                daily, company_daily = cursor.fetchone()
+                shortage = Prepaid.ai_check(cursor, companyid, "ORDER")   # 고객사: 충전금 잔액 (쓴 만큼 원가 × 배수로 뺀다)
                 if shortage:
                     raise AIOrderError(status.HTTP_429_TOO_MANY_REQUESTS, shortage)
                 spent = 0.0
-
-                if prepaid and COMPANY_MONTHLY_BUDGET_USD > 0:   # 회사별 월 예산 (기본 꺼짐 · 고객사에만)
-                    cursor.execute(
-                        "SELECT COALESCE(SUM(CASE WHEN status = 'complete' THEN estimated_cost_usd ELSE reserved_usd END), 0) "
-                        "FROM aiorderusage01t WHERE companyid = %s AND usage_month = %s",
-                        (companyid, month),
-                    )
-                    company_spent = float(cursor.fetchone()[0] or 0)
-                    if company_spent + REQUEST_RESERVE_USD > COMPANY_MONTHLY_BUDGET_USD:
-                        raise AIOrderError(
-                            status.HTTP_429_TOO_MANY_REQUESTS,
-                            "회사 월간 AI 분석 예산 한도에 도달했습니다.",
-                        )
 
                 if audit is not None:
                     _insert_analysis_audit(
@@ -582,9 +548,6 @@ def _record_usage(request_hash: str, usage: Any | None, success: bool) -> dict[s
         "cached_input_tokens": cached_tokens,
         "estimated_cost_usd": round(cost, 8),
         "month_to_date_usd": round(month_total, 8),
-        "daily_limit": DAILY_LIMIT,
-        "company_daily_limit": COMPANY_DAILY_LIMIT,
-        "company_monthly_budget_usd": COMPANY_MONTHLY_BUDGET_USD,
         "company_month_to_date_usd": round(company_total, 8),
     }
 

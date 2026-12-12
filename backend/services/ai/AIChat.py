@@ -60,8 +60,6 @@ REASONING_EFFORT = _env_choice("AI_CHAT_REASONING_EFFORT", "low", {"none", "low"
 MAX_OUTPUT_TOKENS = _env_number("AI_CHAT_MAX_OUTPUT_TOKENS", 4000, 512, 32000, integer=True)
 REQUEST_TIMEOUT_SECONDS = _env_number("AI_CHAT_REQUEST_TIMEOUT_SECONDS", 60, 10, 300)
 MAX_TOOL_ROUNDS = _env_number("AI_CHAT_MAX_TOOL_ROUNDS", 4, 1, 8, integer=True)
-USER_DAILY_LIMIT = _env_number("AI_CHAT_USER_DAILY_LIMIT", 200, 1, integer=True)
-COMPANY_DAILY_LIMIT = _env_number("AI_CHAT_COMPANY_DAILY_LIMIT", 1000, 1, integer=True)
 MAX_CONCURRENT_PER_USER = _env_number("AI_CHAT_MAX_CONCURRENT_PER_USER", 2, 1, integer=True)
 MAX_CONCURRENT_GLOBAL = _env_number("AI_CHAT_MAX_CONCURRENT_GLOBAL", 10, 1, integer=True)
 INPUT_PRICE_PER_MILLION = _env_number("AI_CHAT_INPUT_PRICE_PER_MILLION", 0.75, 0)
@@ -257,13 +255,8 @@ def _reserve(companyid: str, companyname: str, username: str, user_email: str, r
                      FROM aichatusage01t WHERE companyid = %s AND usage_month = %s""",
                 (user_email, day, day, user_email, companyid, month),
             )
-            user_daily, company_daily, user_active, global_active = cursor.fetchone()
-            # 모스코 · 모스코 사업장(prepaid=False)은 횟수 · 예산 제한 없이 쓴다 (12/12 결정). 고객사만 하루 횟수 · 충전금 잔액으로 막는다.
-            prepaid = Prepaid.rates(cursor, companyid)["prepaid"]
-            if prepaid and user_daily >= USER_DAILY_LIMIT:
-                raise AIChatError(status.HTTP_429_TOO_MANY_REQUESTS, f"오늘 AI 업무비서 질문 한도({USER_DAILY_LIMIT}회)에 도달했습니다.")
-            if prepaid and company_daily >= COMPANY_DAILY_LIMIT:
-                raise AIChatError(status.HTTP_429_TOO_MANY_REQUESTS, f"회사 일일 AI 업무비서 한도({COMPANY_DAILY_LIMIT}회)에 도달했습니다.")
+            _user_daily, _company_daily, user_active, global_active = cursor.fetchone()
+            # 횟수 · 예산 한도 없음 (12/12 결정): 모스코 쪽은 제한 없이, 고객사는 충전금 잔액이 있는 만큼 쓴다 (동시 실행 칸만 막는다)
             if user_active >= MAX_CONCURRENT_PER_USER or (global_active or 0) >= MAX_CONCURRENT_GLOBAL:
                 raise AIChatError(status.HTTP_429_TOO_MANY_REQUESTS, "앞의 질문을 처리하고 있습니다. 답변이 끝난 뒤 다시 질문해 주세요.")
             # 월 예산 없음 (12/12): 모든 회사가 함께 쓰던 월 예산이 차면 모스코 쪽까지 막혔다 → 고객사는 충전금 잔액으로만 막는다
