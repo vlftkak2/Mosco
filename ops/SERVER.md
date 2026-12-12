@@ -33,8 +33,9 @@ sudo -u postgres psql -c "ALTER SYSTEM SET shared_buffers = '2GB'" -c "ALTER SYS
 sudo systemctl restart postgresql
 sudo -u postgres psql -Atc "SHOW shared_buffers"      # 2GB 가 나오면 적용된 것
 
-# 5) 설정 파일: DB_USER=mosco_app, DB_PASSWORD, JWT_SECRET_KEY(32자 이상 새 값) 등
-cp backend/.env.example backend/.env && chmod 600 backend/.env && nano backend/.env
+# 5) 설정 파일: 운영 틀을 복사해 <...> 칸만 채운다 (JWT 키 · DB 비밀번호 · 볼타 live 키 · OpenAI 키).
+#    볼타 웹훅 서명키는 7) HTTPS 뒤에 받아 넣고 bash deploy.sh 로 다시 띄운다
+cp ops/env.production.example backend/.env && chmod 600 backend/.env && nano backend/.env
 
 # 6) 개발 PC 에서 만든 덤프(pg_dump -Fc)를 서버로 복사한 뒤 DB 만들기
 sudo bash ops/db_restore.sh ~/mosco_release.dump --swap

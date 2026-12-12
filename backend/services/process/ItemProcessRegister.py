@@ -1097,6 +1097,46 @@ def _product_fee_amount(product: dict) -> Decimal:
     return (Decimal(str(product["unitprice"])) * (Decimal(str(product["weight"])) if product["unit"].upper() == "KG" else Decimal(str(product["qty"])))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+SOURCE_WEIGHT_TOLERANCE = Decimal("0.0101")   # 화면 계산(소수 둘째 자리 반올림)과 서버 계산의 끝자리 차이
+
+
+def _ensure_manual_source(stock: dict, qty: Decimal, weight: Decimal) -> None:
+    """수기가공 원소재 투입량 (화면 updateSourceQty 와 같은 규칙): 투입 수량은 0보다 크고,
+    투입 중량 = 현재고 중량 × 투입 수량 ÷ 현재고 수량 (소수 둘째 자리), 수량을 다 쓰면 현재고 중량 전부."""
+    stock_qty, stock_weight = Decimal(str(stock["qty"] or 0)), Decimal(str(stock["weight"] or 0))
+    if qty <= 0 or stock_qty <= 0:
+        raise ValueError(f"{stock['itemname']}의 투입 수량을 입력해 주세요.")
+    expected = stock_weight if qty >= stock_qty else (stock_weight * qty / stock_qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if abs(weight - expected) > SOURCE_WEIGHT_TOLERANCE:
+        raise ValueError(f"{stock['itemname']}의 투입 중량은 투입 수량에 맞춰 {expected:,.2f}kg이어야 합니다 (입력 {weight:,.3f}kg). "
+                         "현재고를 다시 조회한 뒤 입력해 주세요.")
+
+
+_DIMENSION_LABELS = (("thickness", "두께"), ("width", "폭"), ("length", "길이"))
+
+
+def _ensure_manual_dimensions(cursor, companyid: str, stock: dict, products: list[dict]) -> None:
+    """수기가공 가공품 규격 (화면과 같은 규칙): 품목 가공규칙(ItemProcessrule01t)이 '바꿈(Y)'으로 둔 칸만 바꿀 수 있고,
+    나머지 칸은 원소재 규격 그대로여야 한다. 규칙이 없는 가공공정이면 두께 · 폭 · 길이 모두 원소재 그대로."""
+    processids = sorted({product["processid"] for product in products})
+    cursor.execute("""SELECT processid, thicknessyn, widthyn, lengthyn FROM ItemProcessrule01t
+                       WHERE companyid = %s AND itemcode = %s AND processid = ANY(%s)""",
+                   (companyid, stock["itemcode"], processids))
+    editable = {}
+    for processid, *flags in cursor.fetchall():
+        editable[processid] = {field for (field, _), flag in zip(_DIMENSION_LABELS, flags)
+                               if str(flag or "").strip().upper() == "Y"}
+    for product in products:
+        for field, label in _DIMENSION_LABELS:
+            if field in editable.get(product["processid"], set()):
+                continue
+            given = Decimal(str(product.get(field) or 0))
+            fixed = Decimal(str(stock.get(field) or 0))
+            if abs(given - fixed) > Decimal("0.0005"):
+                raise ValueError(f"{product.get('productname') or stock['itemname']}의 {josa(label, '은는')} 가공규칙에서 바꿀 수 없는 칸이라 원소재와 같아야 합니다 "
+                                 f"(원소재 {fixed.normalize():f}, 입력 {given.normalize():f}). 품목 가공규칙을 확인해 주세요.")
+
+
 def save_document(companyid: str, companyname: str, payload: dict, actor: str | None = None):
     """새 가공전표 등록. 저장된 가공전표는 수정하지 않는다 (화면과 같은 규칙 · 고치려면 삭제 후 다시 등록).
     수정을 열어 두면 가공품 순번이 다시 매겨져, 그 순번을 가리키는 매출 요청 · 주문 연결이 다른 제품을 가리키게 된다."""
@@ -1194,6 +1234,8 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
                 raise ValueError(f"{stock['itemname']}의 가공 투입량이 현재고를 초과합니다.")
             if stock.get("receiptdate") and payload["processdate"] < stock["receiptdate"]:
                 raise ValueError(f"{stock['itemname']} 원소재의 입고일({stock['receiptdate']:%Y-%m-%d})보다 앞선 날짜로 가공할 수 없습니다.")
+            if not plan:   # 수기가공: 화면과 같은 투입 수량 · 중량 (아래 코일 '수량 0' 안내는 계획 전표에만 해당)
+                _ensure_manual_source(stock, qty, weight)
             # 수량: 코일(길이 없음)은 중량으로 차감하고, 코일을 다 쓸 때만 수량을 뺀다 (일부가공 · 등분 중간 차수 = 수량 0)
             left = Decimal(str(stock["weight"])) - weight
             if not Decimal(str(stock.get("length") or 0)) > 0:
@@ -1203,6 +1245,12 @@ def save_document(companyid: str, companyname: str, payload: dict, actor: str | 
                     raise ValueError(f"{stock['itemname']} 코일이 {left:,.3f}kg 남습니다. 코일 일부만 가공할 때는 투입 수량을 0으로 입력해 주세요.")
             elif qty <= 0:
                 raise ValueError(f"{stock['itemname']}의 투입 수량을 입력해 주세요.")
+            # 입고창고 = 원소재가 있는 창고 (화면은 고른 재고의 창고로 자동 · 다른 창고 재고는 함께 고를 수 없음)
+            if str(stock.get("warehousecode") or "").strip() != payload["warehousecode"]:
+                where = stock.get("warehousecodename") or stock.get("warehousecode") or "창고 없음"
+                raise ValueError(f"{stock['itemname']} 원소재는 {where} 창고에 있습니다. 가공품은 원소재와 같은 창고로 입고해 주세요.")
+            if not plan:
+                _ensure_manual_dimensions(cursor, companyid, stock, source["products"])
             if plan and key == plan["stock_key"]:
                 # 다른 확정 계획이 잡아 둔 중량은 쓸 수 없다
                 cursor.execute(f"""SELECT {plan_outstanding_sql('s', '%s')} FROM CurrentStock01t s

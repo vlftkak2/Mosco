@@ -17,7 +17,7 @@ def _payload(src):
     # 원소재 4개 · 400kg → A(등분 200kg × 50원) → A1 · A2(절단 100kg × 10원) / B(절단 200kg, 가공비 직접 7,000원)
     return {
         "processno": None, "processdate": "2026-11-10", "customcode": "P001", "customname": "가공처A",
-        "warehousecode": "W2", "warehousecodename": "제2창고", "manager": "", "description": "",
+        "warehousecode": "W1", "warehousecodename": "본사창고", "manager": "", "description": "",   # 원소재 창고 그대로
         "sources": [{
             "stocksourcetype": src[0], "stocksourceno": src[1], "stocksourceline": src[2], "qty": "4", "weight": "400",
             "products": [

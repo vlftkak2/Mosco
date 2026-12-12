@@ -255,6 +255,24 @@ def test_8b_email_check_before_adding(ss):
     assert chk(T02_MASTER, "T01", USER).status_code == 403    # 다른 회사는 조회 불가
 
 
+def test_8c_site_account_master_only_from_mosco(ss):
+    """12/12: 사업장 계정은 원래 등급을 복사하지만 MASTER 는 모스코(001) 계정만 유지한다.
+    고객사의 예전 MASTER 를 사업장 계정으로 추가하면 고객사 관리자(SUBMASTER)로 복사된다 (관리 메뉴 포함)."""
+    from services.auth import User as account
+    _account("T01", NEW, authority="MASTER", code="SS07")            # 고객사에 남아 있는 예전 MASTER
+    r = ss.get("/api/company-users/email-check", T02_MASTER, params={"companyid": "T02", "email": NEW}).json()
+    assert r["status"] == "site" and r["authority"] == "SUBMASTER"   # 미리보기도 같은 규칙
+    account.create_user(account.UserCreateInput(companyid="T02", username="x", email=NEW, authority="USER"), created_by="pytest")
+    assert one("SELECT authority FROM user01t WHERE companyid = 'T02' AND email = %s", (NEW,))["authority"] == "SUBMASTER"
+    menus = {x["menuid"] for x in rows("SELECT menuid FROM usermenupermission01t WHERE companyid = 'T02' AND useremail = %s AND useyn = 'Y'", (NEW,))}
+    assert {"COMPANY_USER_MANAGEMENT", "USER_MENU_PERMISSION"} <= menus
+    # 모스코 MASTER 는 사업장에서도 MASTER (기존 설계 그대로)
+    execute("UPDATE company01t SET company_group = 'TGRP' WHERE companyid = '001'")
+    _account("001", BOSS, authority="MASTER", code="SS08")
+    account.create_user(account.UserCreateInput(companyid="T01", username="x", email=BOSS, authority="USER"), created_by="pytest")
+    assert one("SELECT authority, home_companyid FROM user01t WHERE companyid = 'T01' AND email = %s", (BOSS,)) == {"authority": "MASTER", "home_companyid": "001"}
+
+
 def test_9_group_change_guard(ss):
     with db.connect() as connection, connection.cursor() as cursor:
         for companyid, group in (("T02", "OTHER"), ("T02", ""), ("T01", "OTHER")):

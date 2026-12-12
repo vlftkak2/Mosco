@@ -107,9 +107,13 @@ def test_transfer_fractional_weight_split(api):
 # ── 가공 ─────────────────────────────────────────────────────────────────────
 def process_payload(src, processdate="2026-11-10", processno=None, qty="4", weight="400", fee_a="50", manual_b="7000",
                     child_weights=("100", "100")):
+    # 입고창고 = 원소재가 있는 창고 (화면 · 서버 규칙). 재고를 못 찾으면(없는 재고로 거절 확인) 제2창고
+    found = rows("SELECT warehousecode, warehousecodename FROM currentstock01t WHERE sourcetype = %s AND sourceno = %s AND sourceline = %s LIMIT 1",
+                 (src[0], src[1], src[2]))
+    warehouse = (found[0]["warehousecode"], found[0]["warehousecodename"]) if found else ("W2", "제2창고")
     return {
         "processno": processno, "processdate": processdate, "customcode": "P001", "customname": "가공처A",
-        "warehousecode": "W2", "warehousecodename": "제2창고", "manager": "", "description": "",
+        "warehousecode": warehouse[0], "warehousecodename": warehouse[1], "manager": "", "description": "",
         "sources": [{
             "stocksourcetype": src[0], "stocksourceno": src[1], "stocksourceline": src[2], "qty": qty, "weight": weight,
             "products": [
@@ -147,7 +151,7 @@ def test_process_create_sell_edit_delete(api):
     assert (s["qty"], s["weight"], s["costamt"]) == (D(6), D(600), D("600000.00"))
     products = rows("""SELECT sourceline, qty, weight, costamt, feeamt, warehousecode, stockkind FROM currentstock01t
                        WHERE companyid = %s AND sourceno = %s ORDER BY sourceline""", (C, processno))
-    assert len(products) == 3 and all(p["warehousecode"] == "W2" and p["stockkind"] == "PROCESS" for p in products)
+    assert len(products) == 3 and all(p["warehousecode"] == "W1" and p["stockkind"] == "PROCESS" for p in products)   # 원소재 창고(W1)로 입고
     assert sum(p["weight"] for p in products) == D(400)
     fees = scalar("SELECT SUM(supplyamt) FROM process02t WHERE companyid = %s AND processno = %s", (C, processno))
     assert fees == D("200") * D("50") + D("100") * D("10") * 2 + D("7000")
@@ -196,7 +200,7 @@ def test_process_product_moved_blocks_process_delete(api):
     inno, (src,) = create_inbound(api, "2026-11-02", lines=[inbound_line(qty="10", weight="1000")])
     processno = ok(api.post("/api/item-process-register/documents", json=process_payload(src)))["processno"]
     product = ("INBOUND", processno, scalar("SELECT MIN(sourceline) FROM currentstock01t WHERE companyid = %s AND sourceno = %s", (C, processno)))
-    moved = transfer(api, "2026-11-12", "W2", "W1", [(product, 1)])["receiptno"]
+    moved = transfer(api, "2026-11-12", "W1", "W2", [(product, 1)])["receiptno"]   # 가공품은 원소재 창고(W1)에 있다
     before = snapshot(C)
     assert api.post("/api/item-process-register/documents/delete", json={"processnos": [processno]}).status_code == 400
     assert snapshot(C) == before

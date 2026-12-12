@@ -92,6 +92,8 @@ class ConfirmedItemUpdate(BaseModel):
 class ConfirmedItemsUpdate(BaseModel):
     # 0건 저장 금지 (주문 전체 삭제는 DELETE /{orderid})
     items: list[ConfirmedItemUpdate] = Field(min_length=1, max_length=1000)
+    # 화면이 불러온 주문 상세 버전 (GET 의 version). 다르면 409 · 없으면 비교하지 않음 (예전 화면)
+    base_version: str | None = Field(default=None, max_length=64)
 
 
 class StockSource(BaseModel):
@@ -198,8 +200,10 @@ async def update_confirmed(orderid: str, payload: ConfirmedOrderUpdate, user: di
 async def update_confirmed_items(orderid: str, payload: ConfirmedItemsUpdate, user: dict = Depends(authorized_user)):
     try:
         updated = await asyncio.to_thread(
-            service.update_order_items, user["companyid"], orderid, payload.items, user["email"],
+            service.update_order_items, user["companyid"], orderid, payload.items, user["email"], payload.base_version,
         )
+    except service.OrderChangedError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
@@ -207,7 +211,7 @@ async def update_confirmed_items(orderid: str, payload: ConfirmedItemsUpdate, us
         raise HTTPException(500, "주문 상세 저장에 실패했습니다. 다시 시도해 주세요.") from exc
     if not updated:
         raise HTTPException(404, "확정 주문을 찾을 수 없습니다.")
-    return {"orderid": orderid, "updated": True}
+    return {"orderid": orderid, "updated": True, **updated}
 
 
 @router.delete("/{orderid}")
@@ -267,7 +271,7 @@ async def update_stock_matches(orderid: str, lineno: int, payload: StockMatchesU
         raise HTTPException(500, "재고매칭 저장에 실패했습니다. 다시 시도해 주세요.") from exc
     if not updated:
         raise HTTPException(404, "확정 주문 또는 품목을 찾을 수 없습니다.")
-    return {"orderid": orderid, "lineno": lineno, "linked": len(payload.sources), "updated": True}
+    return {"orderid": orderid, "lineno": lineno, "linked": len(payload.sources), "updated": True, **updated}
 
 
 async def _set_optimize_status(orderid: str, payload: OptimizeSendRequest, user: dict, send: bool):

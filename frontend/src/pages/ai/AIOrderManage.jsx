@@ -519,9 +519,12 @@ export default function AIOrderManage() {
 
   // 상세 → 품목 편집 행. 주문을 누를 때(selectOrder)는 같은 렌더에서 바로 만들어 두므로 여기서는 건너뛴다 (렌더 1번으로 표시)
   const draftSourceRef = useRef({ id: undefined, detail: undefined });
+  // 품목 행을 만든 상세의 버전: 저장할 때 보내 그 사이 다른 사람이 바꿨으면 서버가 막는다 (주문 정보만 바꾼 경우는 그대로)
+  const draftVersionRef = useRef(null);
   useEffect(() => {
     if (draftSourceRef.current.id === selectedId && draftSourceRef.current.detail === detail) return;
     draftSourceRef.current = { id: selectedId, detail };
+    draftVersionRef.current = detail?.version ?? null;
     setSelectedItemKeys([]);
     const rows = buildItemDrafts(selectedId, detail);
     setItemDrafts(rows);
@@ -542,6 +545,7 @@ export default function AIOrderManage() {
   const switchOrder = (orderid) => {
     const cached = detailCache().get(orderid) || null;
     draftSourceRef.current = { id: orderid, detail: cached };
+    draftVersionRef.current = cached?.version ?? null;
     setSelectedId(orderid);
     setDetail(cached);
     setDetailLoading(!cached);
@@ -813,12 +817,12 @@ export default function AIOrderManage() {
     const remaining = (item.stock_matches || []).filter((row) => stockKey(row) !== removeKey);
     setUnlinkingKey(removeKey);
     try {
-      await axios.put(`/api/ai-order/confirmed/${encodeURIComponent(selectedId)}/items/${item.lineno}/stock-matches`, {
+      const { data } = await axios.put(`/api/ai-order/confirmed/${encodeURIComponent(selectedId)}/items/${item.lineno}/stock-matches`, {
         sources: remaining.map((row) => ({ sourcetype: row.sourcetype, sourceno: row.sourceno, sourceline: row.sourceline })),
       }, authConfig());
       const stockMatches = remaining.map((row, index) => ({ ...row, matchlineno: index + 1 }));
       setItemDrafts((rows) => rows.map((row) => row.lineno === item.lineno ? { ...row, stock_matches: stockMatches } : row));
-      setDetail((current) => current ? ({ ...current, items: current.items.map((row) => row.lineno === item.lineno ? { ...row, stock_matches: stockMatches } : row) }) : current);
+      setDetail((current) => current ? ({ ...current, version: data?.version ?? current.version, items: current.items.map((row) => row.lineno === item.lineno ? { ...row, stock_matches: stockMatches } : row) }) : current);
       notify(`${match.itemname || match.sourceno}${stockSize(match) ? ` ${stockSize(match)}` : ''} 연결을 해제했습니다.`, '연결 해제 완료', 'teal');
     } catch (error) {
       notify(errorMessage(error, '연결 해제에 실패했습니다.'), '연결 해제 실패', 'red');
@@ -840,7 +844,7 @@ export default function AIOrderManage() {
     }
     setModal((current) => ({ ...current, saving: true }));
     try {
-      await axios.put(`/api/ai-order/confirmed/${encodeURIComponent(selectedId)}/items/${modal.lineno}/stock-matches`, {
+      const { data } = await axios.put(`/api/ai-order/confirmed/${encodeURIComponent(selectedId)}/items/${modal.lineno}/stock-matches`, {
         sources: selected.map((source) => ({
           sourcetype: source.sourcetype,
           sourceno: source.sourceno,
@@ -852,7 +856,7 @@ export default function AIOrderManage() {
         matchlineno: index + 1,
       }));
       setItemDrafts((rows) => rows.map((row) => row.lineno === modal.lineno ? { ...row, stock_matches: stockMatches } : row));
-      setDetail((current) => current ? ({ ...current, items: current.items.map((row) => row.lineno === modal.lineno ? { ...row, stock_matches: stockMatches } : row) }) : current);
+      setDetail((current) => current ? ({ ...current, version: data?.version ?? current.version, items: current.items.map((row) => row.lineno === modal.lineno ? { ...row, stock_matches: stockMatches } : row) }) : current);
       setModal(null);
       notify(reset ? '재고 연결을 초기화했습니다.' : `현재고 ${selected.length}건을 연결했습니다.`, '재고매칭 저장 완료', 'teal');
     } catch (error) {
@@ -1221,9 +1225,12 @@ export default function AIOrderManage() {
     if (!rows.length) return notify('상세 품목을 1건 이상 남겨 주세요. 주문 전체를 지우려면 품목을 선택하지 않은 상태에서 [삭제]를 눌러 주세요.', '상세 확인');
     setSaving(true);
     try {
-      await axios.put(`/api/ai-order/confirmed/${encodeURIComponent(selectedOrder.orderid)}/items`, { items: rows }, authConfig());
+      const { data } = await axios.put(`/api/ai-order/confirmed/${encodeURIComponent(selectedOrder.orderid)}/items`,
+        { items: rows, base_version: draftVersionRef.current }, authConfig());
       setSelectedItemKeys([]);
-      notify('주문 상세가 저장되었습니다.', '주문 상세 저장 완료', 'teal');
+      notify(data?.unlinked
+        ? `주문 상세가 저장되었습니다. 폭이나 길이가 맞지 않게 된 재고 연결 ${number(data.unlinked)}건은 해제했습니다.`
+        : '주문 상세가 저장되었습니다.', '주문 상세 저장 완료', 'teal');
       await loadOrders();
       setDetail(await fetchOrderDetail(selectedOrder.orderid, { fresh: true }));
     } catch (error) {

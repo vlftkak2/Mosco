@@ -266,7 +266,13 @@ def _site_link_home(cursor, companyid: str, email: str) -> dict | None:
         (companyid, email),
     )
     row = cursor.fetchone()
-    return dict(row) if row else None
+    if not row:
+        return None
+    home = dict(row)
+    # MASTER 는 모스코 계정만 (사업장 계정으로 추가해도 유지). 고객사의 예전 MASTER 는 고객사 관리자로 복사한다 (12/12)
+    if home["authority"] == "MASTER" and home["companyid"] != "001":
+        home["authority"] = "SUBMASTER"
+    return home
 
 
 def check_new_email(companyid: str, email: str) -> dict:

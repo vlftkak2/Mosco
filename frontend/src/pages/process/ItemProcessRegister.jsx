@@ -1080,6 +1080,10 @@ export default function ItemProcessRegister() {
         ...row, processid: selectedProcessId, processcodename: process?.processname || rule?.processname || '',
         // 가공규칙의 가공품명 → 입력된 값 → 원소재 품명 순 (비워 두지 않는다)
         productname: rule?.productname || row.productname || source.stock.itemname || '',
+        // 새 공정 규칙에서 바꿀 수 없는 규격 칸은 원소재 규격으로 되돌린다 (서버도 같은 규칙으로 검사)
+        ...Object.fromEntries(['thickness', 'width', 'length']
+          .filter((field) => String(rule?.[`${field}yn`] || '').trim().toUpperCase() !== 'Y')
+          .map((field) => [field, source.stock[field] ?? ''])),
       } : row),
     } : item));
   };

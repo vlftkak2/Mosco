@@ -35,6 +35,24 @@ _PROGRESS_SQL = """COALESCE((SELECT CASE
         WHEN BOOL_OR(d.optimize_status = 'NONE') THEN 'PARTIAL'
         ELSE 'SENT' END
       FROM aiorder02t d WHERE d.companyid=h.companyid AND d.orderid=h.orderid), 'NONE')"""
+CHANGED_MESSAGE = "다른 사용자가 이 주문의 상세 품목을 먼저 바꿨습니다. 다시 조회한 뒤 고쳐서 저장해 주세요."
+# 주문 상세 버전 (12/12): 품목 행 전체(내용 · 진행상태 · 수정일시) + 재고 연결. 화면이 불러온 버전과 저장 때 버전이 다르면
+# 그 사이 다른 사람(또는 가공 최적화 · 재고가공등록)이 바꾼 것 → 덮어쓰지 않고 다시 조회하게 한다. 주문 정보(헤더)는 포함하지 않는다.
+_VERSION_SQL = """SELECT md5(
+        COALESCE((SELECT string_agg(d::text, '|' ORDER BY d.lineno) FROM aiorder02t d WHERE d.companyid = %(c)s AND d.orderid = %(o)s), '')
+        || '#' || COALESCE((SELECT string_agg(concat_ws(':', l.lineno, l.matchlineno, l.stocksourcetype, l.stocksourceno, l.stocksourceline), '|'
+                                              ORDER BY l.lineno, l.matchlineno)
+                              FROM aiorder03t l WHERE l.companyid = %(c)s AND l.orderid = %(o)s), '')) AS version"""
+
+
+class OrderChangedError(ValueError):
+    """화면이 불러온 뒤 주문 상세가 바뀌어 저장하지 않음 (409)."""
+
+
+def order_version(cur, companyid, orderid) -> str:
+    cur.execute(_VERSION_SQL, {"c": companyid, "o": orderid})
+    row = cur.fetchone()
+    return row["version"] if isinstance(row, dict) else row[0]
 
 
 @contextmanager
@@ -225,6 +243,8 @@ def get_order(companyid, orderid):
         if not header:
             return None
         header = dict(header)
+        # 버전은 품목을 읽기 전에: 읽는 사이 바뀌면 화면이 더 새 내용 + 옛 버전 → 저장 때 다시 조회하게 될 뿐 덮어쓰지 않는다
+        version = order_version(cur, companyid, orderid)
         # 같은 이메일 계정이 여러 법인에 있을 수 있어(0030) 이 법인 계정 이름을 먼저
         cur.execute("""SELECT COALESCE((SELECT username FROM user01t WHERE email = %(c)s ORDER BY (companyid = %(cid)s) DESC, companyid LIMIT 1), %(c)s) AS created_by_name,
                               COALESCE((SELECT username FROM user01t WHERE email = %(u)s ORDER BY (companyid = %(cid)s) DESC, companyid LIMIT 1), %(u)s) AS updated_by_name""",
@@ -293,7 +313,7 @@ def get_order(companyid, orderid):
                 m["share_ratio"] = mine["ratio"] if mine else 1
         for item in items:
             item["stock_matches"] = matches.get(item["lineno"], [])
-        return {"header": as_dict(header), "items": items}
+        return {"header": as_dict(header), "items": items, "version": version}
 
 
 def update_order(companyid, orderid, buyer, recipient, order_date, due_date, delivery_location, actor=None):
@@ -426,10 +446,13 @@ def create_manual_order(companyid, companyname, username, email, payload):
     return {"orderid": orderid, "already_confirmed": False}
 
 
-def update_order_items(companyid, orderid, items, actor=None):
+def update_order_items(companyid, orderid, items, actor=None, base_version=None):
     """Save editable order rows, retaining existing line IDs and appending new IDs.
     새 행 번호는 카운터(ainumber01t 'AILINE:<주문번호>')로 받아 지운 행 번호를 다시 쓰지 않는다 (aiplan02t · aiorder03t 가 lineno 를 참조).
-    화면 순서는 sortno(1..n)에 저장한다 (기존 lineno 는 절대 바꾸지 않는다)."""
+    화면 순서는 sortno(1..n)에 저장한다 (기존 lineno 는 절대 바꾸지 않는다).
+    base_version = 화면이 불러온 주문 상세 버전(get_order 의 version). 그 사이 바뀌었으면 OrderChangedError (덮어쓰지 않음).
+    폭 · 길이를 바꾼 품목은 연결 재고를 다시 확인해, 이제 제품이 들어가지 않는 재고 연결은 지운다 (12/12).
+    돌려주는 값: None = 주문 없음, 아니면 {"unlinked": 지운 연결 수, "version": 저장 뒤 버전}."""
     if not items:
         raise ValueError("품목을 1건 이상 입력해 주세요. 주문 전체를 지우려면 [주문 삭제]를 눌러 주세요.")
     with connection() as conn:
@@ -440,13 +463,18 @@ def update_order_items(companyid, orderid, items, actor=None):
             )
             header = cur.fetchone()
             if header is None:
-                return False
+                return None
 
             cur.execute(
-                "SELECT lineno, optimize_status, itemname FROM aiorder02t WHERE companyid=%s AND orderid=%s ORDER BY lineno FOR UPDATE",
+                "SELECT lineno, optimize_status, itemname, width, length FROM aiorder02t WHERE companyid=%s AND orderid=%s ORDER BY lineno FOR UPDATE",
                 (companyid, orderid),
             )
             fetched_lines = cur.fetchall()
+            # 행을 잠근 뒤 버전 비교 (재고 연결 저장 · 보내기 · 계획 확정도 이 행들을 잠그고 바꾼다)
+            if base_version is not None and order_version(cur, companyid, orderid) != base_version:
+                raise OrderChangedError(CHANGED_MESSAGE)
+            original_size = {row["lineno"]: (row["width"], row["length"]) for row in fetched_lines}
+            resized_lines = []
             line_status = {row["lineno"]: row["optimize_status"] for row in fetched_lines}
             original_names = {row["lineno"]: _name_key(row["itemname"]) for row in fetched_lines}
             existing_lines = list(line_status)
@@ -524,12 +552,34 @@ def update_order_items(companyid, orderid, items, actor=None):
                     """, (position, *values, actor or None, companyid, orderid, item.lineno))
                     if cur.rowcount != 1:
                         raise ValueError("주문 상세 행을 찾을 수 없습니다. 다시 조회한 뒤 저장해 주세요.")
+                    if original_size.get(item.lineno) != (item.width, item.length):
+                        resized_lines.append((item.lineno, item.width, item.length))
+            unlinked = _drop_unfit_links(cur, companyid, orderid, resized_lines)
             cur.execute(
                 "UPDATE aiorder01t SET updated_at=CURRENT_TIMESTAMP, updated_by=COALESCE(%s, updated_by) WHERE companyid=%s AND orderid=%s",
                 (actor or None, companyid, orderid),
             )
+            version = order_version(cur, companyid, orderid)
         conn.commit()
-    return True
+    return {"unlinked": unlinked, "version": version}
+
+
+def _drop_unfit_links(cur, companyid, orderid, resized_lines) -> int:
+    """폭 · 길이가 바뀐 품목의 재고 연결 중 이제 제품이 들어가지 않는 것(stock_fit_problem)을 지운다. 지운 수.
+    연결할 때와 같은 검사 · 재고가 이미 없어진 연결(현재고 0)은 손대지 않는다 (가공 최적화가 따로 걸러 냄)."""
+    removed = 0
+    for lineno, width, length in resized_lines:
+        cur.execute("""SELECT l.matchlineno, s.width, s.length
+                         FROM aiorder03t l
+                         JOIN currentstock01t s ON s.companyid = l.companyid AND s.sourcetype = l.stocksourcetype
+                                               AND s.sourceno = l.stocksourceno AND s.sourceline = l.stocksourceline
+                        WHERE l.companyid = %s AND l.orderid = %s AND l.lineno = %s""", (companyid, orderid, lineno))
+        unfit = [row["matchlineno"] for row in cur.fetchall() if stock_fit_problem(width, length, row["width"], row["length"])]
+        if unfit:
+            cur.execute("DELETE FROM aiorder03t WHERE companyid = %s AND orderid = %s AND lineno = %s AND matchlineno = ANY(%s)",
+                        (companyid, orderid, lineno, unfit))
+            removed += cur.rowcount
+    return removed
 
 
 def cancel_order(companyid, orderid):
@@ -657,8 +707,9 @@ def save_stock_matches(companyid, orderid, lineno, sources, actor=None):
             UPDATE aiorder02t SET updated_at=CURRENT_TIMESTAMP, updated_by=COALESCE(%s, updated_by)
             WHERE companyid=%s AND orderid=%s AND lineno=%s
         """, (actor or None, companyid, orderid, lineno))
+        version = order_version(cur, companyid, orderid)   # 화면이 고치던 상세를 이어서 저장할 수 있게 새 버전을 돌려준다
         conn.commit()
-    return True
+    return {"version": version}
 
 
 def set_optimize_status(companyid, orderid, linenos, send, actor=None):

@@ -1393,7 +1393,13 @@ def intercept(user: dict, target: str, action: str, op: str, data: dict, summary
             month_close_module.ensure_open(cursor, companyid, close_dates, ACTION_LABEL[action])
         requestno = _next_requestno(cursor, companyid)
         if target == "OUTBOUND" and op == "save":
+            # 12/12: 시험 실행(연결 검사)이 끝난 뒤 이 요청이 커밋될 때까지, 같은 재고로 계획 확정 · 주문 연결이 끼어들지 못하게
+            #  매출 저장과 같은 회사 재고 잠금(공유)을 잡고 새로 예약할 재고의 주문 · 계획 연결을 다시 본다.
+            #  (시험 실행이 잡은 잠금은 되돌릴 때 풀리므로 여기서 기다려도 서로 멈추지 않는다 · 잠금 순서: 회사 → 재고 행)
+            from services.ai.stock_links import ensure_not_linked   # 순환 참조 방지
+            cursor.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))", (f"stand-stock:{companyid}",))
             reservations = _outbound_reservations(cursor, companyid, data.get("item") or {})
+            ensure_not_linked(cursor, companyid, {(r["sourcetype"], r["sourceno"], int(r["sourceline"])) for r in reservations}, set())
         elif target == "INBOUND" and op in ("save", "delete") and action in ("UPDATE", "DELETE") and ref_no:
             reservations = _inbound_reservations(cursor, companyid, ref_no)   # 매입 수정 · 삭제: 그 매입 재고를 잠근다
         elif target in RETURN_TARGETS:

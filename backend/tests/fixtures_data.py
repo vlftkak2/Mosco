@@ -33,6 +33,7 @@ CUSTOMERS = [
 ]
 
 ITEMS = [("I001", "테스트코일", "1", "COIL"), ("I002", "테스트시트", "3", "SHEET")]
+PROCESS_RULES = [("1", "등분"), ("7", "절단")]   # 품목마다 (공정, 가공품명) · 폭 · 길이 바꿈
 
 CODES = [
     # groupcode, groupname, code, code_name
@@ -109,6 +110,14 @@ def create_all() -> None:
                        VALUES (%s, %s, %s, %s, %s, %s, 'Y')""",
                     (companyid, name, code, iname, typecode, typename),
                 )
+                # 품목 가공규칙: 등분 · 절단은 폭 · 길이를 바꿀 수 있다 (두께는 원소재 그대로) — 수기가공 서버 검사가 이 규칙을 본다
+                for processid, processnm in PROCESS_RULES:
+                    cursor.execute(
+                        """INSERT INTO itemprocessrule01t (companyid, companyname, itemcode, itemname, itemtypecode, itemtypecodenm,
+                                                           processid, processnm, thicknessyn, widthyn, lengthyn, created_by)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'N', 'Y', 'Y', 'pytest')""",
+                        (companyid, name, code, iname, typecode, typename, processid, processnm),
+                    )
         for companyid, email, uname, authority, usercode in USERS:
             sid = secrets.token_hex(16)
             SESSIONS[email] = sid
