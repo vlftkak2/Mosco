@@ -17,6 +17,7 @@ from validation_messages import validation_exception_handler
 
 from routes.auth import login_routes as login_router
 from routes.system import Board_routes
+from routes.system import CompanyNotice_routes
 from routes.system import health_routes
 from routes.system import User_routes as system_user_routes
 from routes.auth import userpassword_routes as user_routes
@@ -140,6 +141,7 @@ app.include_router(health_routes.router)
 app.include_router(login_router.router)
 
 app.include_router(Board_routes.router)
+app.include_router(CompanyNotice_routes.router)
 app.include_router(system_user_routes.router)  # 사용자관리
 
 # User Password API

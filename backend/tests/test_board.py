@@ -149,7 +149,8 @@ class BoardTests(unittest.TestCase):
         scope, args = Board.visibility(self.tenant)
         self.assertEqual(scope, "(category = 'notice' OR (category IN ('stock', 'system') AND companyid = %s))")
         self.assertEqual(args, ['002'])
-        self.assertEqual(Board.visibility(self.site), ('TRUE', []))      # 모스코 사업장은 모든 회사 글
+        # 모스코 사업장은 모든 회사의 문의게시판 글 (사내 공지 'company' 는 회사마다라 빠진다, 12/12)
+        self.assertEqual(Board.visibility(self.site), ("category IN ('notice', 'stock', 'system')", []))
         self.assertEqual(Board.visible_categories(self.tenant), ('notice', 'stock', 'system'))
         self.assertEqual(Board.visible_categories(self.admin), ('notice', 'stock', 'system'))
 

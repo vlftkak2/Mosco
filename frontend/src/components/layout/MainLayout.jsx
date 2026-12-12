@@ -575,15 +575,23 @@ export default function MainLayout({ children }) {
   // 메뉴 권한으로 먼저 그린다. 곧바로 서버 응답으로 다시 맞추며(권한이 빠졌으면 그 화면을 닫음), 데이터 권한은 API 마다 서버가 검사한다.
   const [myPermissions, setMyPermissions] = useState(() => readCachedMenuids() || []);
   const [myPermissionsLoaded, setMyPermissionsLoaded] = useState(() => readCachedMenuids() !== null);
-  // 문의게시판 알림 (헤더 종): 운영사 = 답변 기다리는 문의, 고객사 = 내 문의 답변 · 새 공지. 글을 열면 사라진다.
+  // 게시판 알림 (헤더 종): 문의게시판(운영사 = 답변 기다리는 문의, 고객사 = 내 문의 답변 · 새 공지)
+  //   + 사내게시판 공지사항(12/12, 우리 회사 새 공지). 권한 있는 쪽만 받아 한 탭에 합친다. 글을 열면 사라진다.
   const canBoard = myPermissions.includes('CUSTOMER_SUPPORT');
+  const canNotice = myPermissions.includes('NOTICE');
   const [boardAlerts, setBoardAlerts] = useState(null);
   useEffect(() => {
-    if (!canBoard || !localStorage.getItem('access_token')) { setBoardAlerts(null); return undefined; }
+    if ((!canBoard && !canNotice) || !localStorage.getItem('access_token')) { setBoardAlerts(null); return undefined; }
     let alive = true;
-    const loadBoard = () => axios.get('/api/board/notifications', { headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } })
-      .then(({ data }) => { if (alive) setBoardAlerts(data); })
-      .catch(() => { /* 알림만 못 보여 줌 */ });
+    const get = (on, url) => (on ? axios.get(url, { headers: { Authorization: `Bearer ${localStorage.getItem('access_token') || ''}` } })
+      .then(({ data }) => data).catch(() => null) : Promise.resolve(null));
+    const loadBoard = () => Promise.all([get(canBoard, '/api/board/notifications'), get(canNotice, '/api/company-notice/notifications')])
+      .then(([support, company]) => {
+        if (!alive || (!support && !company)) return;   // 둘 다 실패하면 알림만 못 보여 줌
+        const items = [...(support?.items || []), ...(company?.items || []).map((item) => ({ ...item, area: 'company' }))]
+          .sort((a, b) => new Date(b.event_at || 0).getTime() - new Date(a.event_at || 0).getTime());
+        setBoardAlerts({ items, count: (support?.count || 0) + (company?.count || 0), support: Boolean(support) });
+      });
     void loadBoard();
     const onVisible = () => { if (document.visibilityState === 'visible') void loadBoard(); };
     window.addEventListener('board-changed', loadBoard);
@@ -595,7 +603,7 @@ export default function MainLayout({ children }) {
       document.removeEventListener('visibilitychange', onVisible);
       window.clearInterval(timer);
     };
-  }, [canBoard]);
+  }, [canBoard, canNotice]);
   // 충전금 알림 (헤더 종): 고객사 = 우리 회사 잔액 부족 · 0원 · 발행 불가(충전금현황 권한), 모스코 = 충전 필요 고객사 · 충전 요청(충전금관리 권한)
   // 충전식 고객사가 아니고 처리할 것도 없으면 탭이 생기지 않는다. 계산서 발행 · AI 사용 · 충전 뒤에는 'prepaid-changed' 로 바로 다시 받는다.
   const canPlanUsage = myPermissions.includes('PLAN_USAGE');
@@ -633,12 +641,14 @@ export default function MainLayout({ children }) {
     navigate(admin ? '/PrepaidBalance' : '/PlanUsage');
     if (admin) window.dispatchEvent(new Event('prepaid-filter'));
   }, [navigate]);
-  // 알림 줄을 누르면 문의게시판에서 그 글을 연다 (게시판이 아직 안 열렸으면 열릴 때 읽어 간다)
+  // 알림 줄을 누르면 그 게시판에서 글을 연다 (게시판이 아직 안 열렸으면 열릴 때 읽어 간다)
+  //   사내 공지 → 공지사항(/Notice), 그 밖 → 문의게시판. [모두 보기]는 문의게시판 권한이 없으면 공지사항으로
   const openBoardPost = useCallback((item) => {
-    if (item) try { sessionStorage.setItem('board:open', JSON.stringify({ id: item.id, category: item.category })); } catch { /* 열기만 못 함 */ }
-    navigate('/CustomerSupport');   // 메뉴와 같은 주소 (다르면 문의게시판 탭이 하나 더 열린다)
-    window.dispatchEvent(new Event('board-open'));
-  }, [navigate]);
+    const company = item ? item.area === 'company' : !canBoard;
+    if (item) try { sessionStorage.setItem(company ? 'notice:open' : 'board:open', JSON.stringify({ id: item.id, category: item.category })); } catch { /* 열기만 못 함 */ }
+    navigate(company ? '/Notice' : '/CustomerSupport');   // 메뉴와 같은 주소 (다르면 탭이 하나 더 열린다)
+    window.dispatchEvent(new Event(company ? 'notice-open' : 'board-open'));
+  }, [navigate, canBoard]);
 
   const [currentAuthority, setCurrentAuthority] = useState(() =>
     String(localStorage.getItem('user_authority') || 'USER').toUpperCase()
@@ -1209,6 +1219,7 @@ const BOARD_TAG = {
   inquiry: (item) => `${BOARD_LABEL[item.category] || '문의'} · ${item.status === 'followup' ? '추가문의' : '새 문의'}`,
   answer: (item) => `${BOARD_LABEL[item.category] || '문의'} · 답변`,
   notice: () => '새 공지',
+  company: () => '사내 공지',
 };
 const KST_PARTS = (value) => Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -1364,7 +1375,7 @@ function ApprovalBell({ summary, eappr, board, prepaid, seenKey, onOpen, onOpenE
   const hasPrepaid = prepaidList.length > 0;
   const approvalCount = count - boardCount - prepaidCount;
   const tabs = [hasApproval && ['approval', '결재', approvalCount, classes.bellCountA, '결재 알림'],
-    hasBoard && ['board', '문의게시판', boardCount, classes.bellCountB, '문의게시판 알림'],
+    hasBoard && ['board', '게시판', boardCount, classes.bellCountB, '게시판 알림'],
     hasPrepaid && ['prepaid', '충전금', prepaidCount, classes.bellCountP, '충전금 알림']].filter(Boolean);
   const [tab, setTab] = useState('approval');
   const shownTab = tabs.some((t) => t[0] === tab) ? tab : tabs[0]?.[0];
@@ -1396,7 +1407,7 @@ function ApprovalBell({ summary, eappr, board, prepaid, seenKey, onOpen, onOpenE
       at: item.decided_at || item.requested_at, onClick: () => open(item),
     };
   });
-  // 게시판: 문의(운영사) · 내 문의 답변 · 새 공지 — 글을 열면 사라진다
+  // 게시판: 문의(운영사) · 내 문의 답변 · 새 공지 · 사내 공지 — 글을 열면 사라진다
   const boardRows = (board?.items || []).map((item) => ({
     key: `b:${item.id}`, kind: 'b', pending: true, tag: BOARD_TAG[item.kind]?.(item) || '게시판', title: item.title,
     who: item.kind === 'inquiry' ? item.companyname : null, at: item.event_at,
@@ -1442,7 +1453,9 @@ function ApprovalBell({ summary, eappr, board, prepaid, seenKey, onOpen, onOpenE
           </span>
         </button>)}
       </div> : <div className={classes.bellEmpty}>새 알림이 없습니다.</div>}
-      {shownTab === 'board' && <button type="button" className={classes.bellFoot} onClick={() => { setOpened(false); onOpenBoard(null); }}>문의게시판에서 모두 보기 ›</button>}
+      {shownTab === 'board' && <button type="button" className={classes.bellFoot} onClick={() => { setOpened(false); onOpenBoard(null); }}>
+        {board?.support ? '문의게시판에서 모두 보기 ›' : '공지사항에서 모두 보기 ›'}
+      </button>}
       {shownTab === 'prepaid' && <button type="button" className={classes.bellFoot} onClick={() => { setOpened(false); onOpenPrepaid(Boolean(prepaid?.admin)); }}>
         {prepaid?.admin ? '충전금관리에서 보기 ›' : '충전금현황에서 보기 ›'}
       </button>}

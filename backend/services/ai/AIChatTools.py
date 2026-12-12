@@ -1075,31 +1075,48 @@ def _optimization_status(user: dict, args: dict) -> dict:
     }
 
 
-# ── 공지사항 (운영사가 모든 회사에 올리는 공지 · 문의 글은 다른 회사 글이 섞이므로 조회하지 않는다) ──────
+# ── 공지사항: 문의게시판 공지(운영사 → 모든 고객사, CUSTOMER_SUPPORT) · 사내 공지(지금 회사, NOTICE · 12/12) ──────
+#    문의 글은 다른 회사 글이 섞이므로 조회하지 않는다. 메뉴 권한이 있는 쪽 공지만 본다.
+def _notice_scopes(user: dict) -> list[tuple[str, str, list]]:
+    scopes = []
+    if security_module.has_menu(user, "NOTICE"):
+        scopes.append(("사내 공지", "category = 'company' AND companyid = %s", [user["companyid"]]))
+    if security_module.has_menu(user, "CUSTOMER_SUPPORT"):
+        scopes.append(("운영사 공지", "category = 'notice'", []))
+    return scopes
+
+
 def _notice_list(user: dict, args: dict) -> dict:
     post_id = args.get("post_id")
     keyword = _text(args.get("keyword"), 100)
+    scopes = _notice_scopes(user)
+    if not scopes:
+        return {"error": "공지사항을 볼 권한이 없어 조회할 수 없습니다."}
     with _shared_db.connect() as connection, connection.cursor() as cursor:
         if post_id is not None:
-            cursor.execute("""SELECT id, title, content, created_name, created_at, pinned FROM board01t
-                               WHERE id = %s AND category = 'notice'""", (post_id,))
-            row = cursor.fetchone()
-            if not row:
-                return {"error": "그 공지를 찾을 수 없습니다."}
+            for label, scope, scope_params in scopes:
+                cursor.execute(f"""SELECT id, title, content, created_name, created_at, pinned FROM board01t
+                                    WHERE id = %s AND {scope}""", (post_id, *scope_params))
+                row = cursor.fetchone()
+                if row:
+                    names = [c[0] for c in cursor.description]
+                    item = dict(zip(names, row))
+                    item["content"] = str(item.get("content") or "")[:4000]
+                    return {"board": label, "notice": to_jsonable(item)}
+            return {"error": "그 공지를 찾을 수 없습니다."}
+        boards = []
+        for label, scope, scope_params in scopes:
+            where, params = [scope], list(scope_params)
+            if keyword:
+                where.append("(title ILIKE %s OR content ILIKE %s)")
+                params += [_like(keyword)] * 2
+            cursor.execute(f"""SELECT id, title, created_name, created_at, pinned, COUNT(*) OVER () AS total_count FROM board01t
+                                WHERE {' AND '.join(where)} ORDER BY pinned DESC, id DESC LIMIT 15""", params)
             names = [c[0] for c in cursor.description]
-            item = dict(zip(names, row))
-            item["content"] = str(item.get("content") or "")[:4000]
-            return {"notice": to_jsonable(item)}
-        where, params = ["category = 'notice'"], []
-        if keyword:
-            where.append("(title ILIKE %s OR content ILIKE %s)")
-            params += [_like(keyword)] * 2
-        cursor.execute(f"""SELECT id, title, created_name, created_at, pinned, COUNT(*) OVER () AS total_count FROM board01t
-                            WHERE {' AND '.join(where)} ORDER BY pinned DESC, id DESC LIMIT 15""", params)
-        names = [c[0] for c in cursor.description]
-        rows = [dict(zip(names, r)) for r in cursor.fetchall()]
-    return {"note": "문의게시판 › 공지사항 탭과 같은 공지 (상단 고정 먼저, 최근 순 15건). 내용은 post_id 로 다시 조회",
-            "count": rows[0]["total_count"] if rows else 0, "notices": [_slim(r, {"total_count"}) for r in rows]}
+            rows = [dict(zip(names, r)) for r in cursor.fetchall()]
+            boards.append({"board": label, "count": rows[0]["total_count"] if rows else 0, "notices": [_slim(r, {"total_count"}) for r in rows]})
+    return {"note": "사내 공지 = 사내게시판 › 공지사항(우리 회사), 운영사 공지 = 문의게시판 › 공지사항. 상단 고정 먼저, 최근 순 15건씩. 내용은 post_id 로 다시 조회",
+            "boards": boards}
 
 
 # ── 메뉴별 업무 안내 (AIChatGuides: 요약은 늘 · 상세는 menu_guide 로 · 권한 있는 메뉴만) ─────
@@ -1455,7 +1472,7 @@ TOOLS: list[dict] = [
         "name": "notice_list",
         "menus": ("CUSTOMER_SUPPORT", "NOTICE"),
         "label": "공지사항",
-        "description": "운영사 공지사항 목록(상단 고정 먼저, 최근 15건) 또는 공지 한 건의 내용(post_id).",
+        "description": "공지사항 목록(사내 공지 · 운영사 공지, 권한 있는 쪽만, 상단 고정 먼저, 최근 15건씩) 또는 공지 한 건의 내용(post_id).",
         "parameters": _schema({
             "keyword": _nullable("string", "제목 · 내용 일부"),
             "post_id": {"type": ["integer", "null"], "description": "내용을 볼 공지 번호(id)"},

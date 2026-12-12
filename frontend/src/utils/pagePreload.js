@@ -50,7 +50,6 @@ export const pageLoaders = {
   '/MyPayroll': () => import('../pages/payroll/MyPayroll'),
   '/AiCost': () => import('../pages/system/AiCost'),
   // 준비 중 화면 (메뉴 개편 2단계 · 화면은 기능을 만들 때 채운다)
-  '/Notice': () => import('../pages/system/ComingSoon'),
   '/PlanUsage': () => import('../pages/system/PlanUsage'),
   '/PrepaidBalance': () => import('../pages/system/PrepaidBalance'),
   '/UserInfo': () => import('../pages/system/UserInfo'),
@@ -65,7 +64,7 @@ export const pageLoaders = {
   '/GrossProfitDashboard': () => import('../pages/outbound/GrossProfitDashboard'),
   '/ProcessMap': () => import('../pages/guide/ProcessMap'),
 };
-const aliases = { '/CustomPage': '/CustomerPage', '/CustomerSupport': '/Board' };
+const aliases = { '/CustomPage': '/CustomerPage', '/CustomerSupport': '/Board', '/Notice': '/Board' };   // 사내 공지도 문의게시판 화면
 
 const requested = new Map();
 const loaderFor = (path) => {

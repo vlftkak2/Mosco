@@ -1,6 +1,7 @@
 // 문의게시판 (메뉴: CUSTOMER_SUPPORT, 메뉴 권한 받은 계정) — 왼쪽 목록 · 오른쪽 상세 + 대화형 답글.
 // 탭 순서: 공지사항 › 재고문의 › 시스템문의 › 고객문의. 공지사항(답글 없음) · 고객문의 = 운영사(001)만 보고 관리, 재고 · 시스템문의 = 각 회사가 등록 · 관리(운영사도 시험 등록 가능).
 // 처리상태: 답변대기(답글 없음) · 답변완료(운영사가 마지막) · 추가문의(회사가 마지막). 서버: backend/services/system/Board.py
+// 12/12 사내게시판 › 공지사항(메뉴 NOTICE)도 이 화면: area="company" → 우리 회사 공지 탭 하나, 주소 /api/company-notice (답글 없음)
 import { memo, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import axios from 'axios';
 import { Checkbox, Loader, Modal, Pagination, Select, Textarea, TextInput } from '@mantine/core';
@@ -28,11 +29,15 @@ const TABS = [
   { key: 'stock', label: '재고문의', icon: IconPackage, hint: '재고 · 납기 문의' },
   { key: 'system', label: '시스템문의', icon: IconSettings, hint: '시스템 이용 문의' },
 ];
+// 사내게시판 › 공지사항: 우리 회사 안에서만 (공지사항 메뉴 권한 받은 사람)
+const COMPANY_TABS = [{ key: 'company', label: '공지사항', icon: IconSpeakerphone, noReply: true, company: true, hint: '우리 회사 공지 (공지사항 권한이 있는 사람이 봄)' }];
+const ALL_TABS = [...TABS, ...COMPANY_TABS];
 const STATUS = {
   waiting: { label: '답변대기', tone: 'waiting' },
   followup: { label: '추가문의', tone: 'followup' },
   answered: { label: '답변완료', tone: 'answered' },
   notice: { label: '안내', tone: 'notice' },
+  company: { label: '안내', tone: 'notice' },
 };
 const STATUS_FILTERS = [['', '전체'], ['waiting', '답변대기'], ['followup', '추가문의'], ['answered', '답변완료']];
 const PAGE_SIZE_OPTIONS = [{ value: '15', label: '15개씩' }, { value: '50', label: '50개씩' }, { value: '100', label: '100개씩' }, { value: '200', label: '200개씩' }];   // 매입등록과 같음
@@ -91,11 +96,14 @@ const COL = {
 // 공지사항은 그대로, 재고문의 · 시스템문의는 어느 회사 문의인지 먼저 보이게 회사를 맨 왼쪽에
 const NOTICE_COLUMNS = [COL.status, COL.title, COL.company, COL.author, COL.date, COL.reply];
 const INQUIRY_COLUMNS = [COL.company, COL.status, COL.title, COL.author, COL.date, COL.reply];
+const COMPANY_NOTICE_COLUMNS = [COL.status, COL.title, COL.author, COL.date];   // 사내 공지: 한 회사 글뿐 · 답글 없음
 
-export default function Board() {
+export default function Board({ area = 'support' }) {
   // 탭은 모두 같다 (공지사항은 모든 고객사가 봄). 운영사인지(글쓰기 · 답글 범위)는 서버가 알려 준다 (result.is_operator)
-  const tabs = TABS;
-  const [category, setCategory] = useState('notice');
+  const isCompany = area === 'company';   // 사내게시판 › 공지사항
+  const API = isCompany ? '/api/company-notice' : '/api/board';
+  const tabs = isCompany ? COMPANY_TABS : TABS;
+  const [category, setCategory] = useState(tabs[0].key);
   const [statusFilter, setStatusFilter] = useState('');
   const [search, setSearch] = useState('');
   const [keyword, setKeyword] = useState('');
@@ -125,9 +133,9 @@ export default function Board() {
 
   const tab = tabs.find((item) => item.key === category) || tabs[0];
   const noReply = Boolean(tab?.noReply);
-  const isNotice = tab?.key === 'notice';
+  const isNotice = Boolean(tab?.noReply);   // 공지사항 (운영사 공지 · 사내 공지)
   const operatorName = result.management_company_name || '운영사';
-  const columns = isNotice ? NOTICE_COLUMNS : INQUIRY_COLUMNS;
+  const columns = isCompany ? COMPANY_NOTICE_COLUMNS : isNotice ? NOTICE_COLUMNS : INQUIRY_COLUMNS;
   const listCols = useResizableColumns(columns);
   // 회사 조회: 문의 탭에서 운영사만 (고객사는 자기 회사 글만 보이고, 공지는 운영사 글뿐)
   const companyFilter = !isNotice && Boolean(result.is_operator);
@@ -137,7 +145,7 @@ export default function Board() {
     setListLoading(true);
     try {
       const [{ data }, counts] = await Promise.all([
-        axios.get('/api/board', { ...auth(), params: { category, keyword, status: noReply ? '' : statusFilter, company: companyFilter ? company : '', date_from: dateFrom || undefined, date_to: dateTo || undefined, page, page_size: pageSize } }),
+        axios.get(API, { ...auth(), params: { category, keyword, status: noReply ? '' : statusFilter, company: companyFilter ? company : '', date_from: dateFrom || undefined, date_to: dateTo || undefined, page, page_size: pageSize } }),
         noReply ? null : axios.get('/api/board/summary', auth()).catch(() => null),
       ]);
       if (id !== listRequest.current) return;
@@ -149,13 +157,13 @@ export default function Board() {
     } finally {
       if (id === listRequest.current) setListLoading(false);
     }
-  }, [category, keyword, statusFilter, noReply, page, pageSize, companyFilter, company, dateFrom, dateTo]);
+  }, [API, category, keyword, statusFilter, noReply, page, pageSize, companyFilter, company, dateFrom, dateTo]);
 
   const loadDetail = useCallback(async (postId) => {
     const id = ++detailRequest.current;
     setDetailLoading(true);
     try {
-      const { data } = await axios.get(`/api/board/${postId}`, auth());
+      const { data } = await axios.get(`${API}/${postId}`, auth());
       if (id === detailRequest.current) { setDetail(data.item); setEditing(null); }
       window.dispatchEvent(new Event('board-changed'));   // 글을 열면 헤더 알림에서 사라진다
     } catch (error) {
@@ -163,7 +171,7 @@ export default function Board() {
     } finally {
       if (id === detailRequest.current) setDetailLoading(false);
     }
-  }, []);
+  }, [API]);
 
   useEffect(() => { void loadList(); }, [loadList]);
   const refreshAll = useCallback(() => { void loadList(); if (selectedId) void loadDetail(selectedId); }, [loadList, loadDetail, selectedId]);
@@ -171,7 +179,7 @@ export default function Board() {
 
   // 답글이 늘면 대화 끝으로
   const replyCount = detail?.replies?.length || 0;
-  const detailNoReply = Boolean(TABS.find((item) => item.key === detail?.category)?.noReply);
+  const detailNoReply = Boolean(ALL_TABS.find((item) => item.key === detail?.category)?.noReply);
   // 글을 열면 맨 위(본문)부터, 같은 글에 답글이 늘었을 때만 새 답글까지 내려간다
   const seenReplies = useRef({ id: null, count: 0 });
   useEffect(() => {
@@ -194,11 +202,14 @@ export default function Board() {
   const setDate = (from, to) => { if (from && to && from > to) { toast('기간 확인', '시작일은 종료일보다 늦을 수 없습니다.', 'red'); return; } setDateFrom(from); setDateTo(to); setPage(1); };
   const select = (postId) => { if (postId === selectedId) return; setSelectedId(postId); setReplyText(''); setEditing(null); void loadDetail(postId); };
   // 헤더 알림에서 고른 글 열기 (처음 열릴 때 · 이미 열려 있을 때 모두)
+  //   문의게시판 = 'board:open' / 'board-open', 사내 공지 = 'notice:open' / 'notice-open' (12/12)
+  const openKey = isCompany ? 'notice:open' : 'board:open';
+  const openEvent = isCompany ? 'notice-open' : 'board-open';
   const openRequested = useEffectEvent(() => {
     let target = null;
-    try { target = JSON.parse(sessionStorage.getItem('board:open') || 'null'); sessionStorage.removeItem('board:open'); } catch { target = null; }
+    try { target = JSON.parse(sessionStorage.getItem(openKey) || 'null'); sessionStorage.removeItem(openKey); } catch { target = null; }
     if (!target?.id) return;
-    if (TABS.some((item) => item.key === target.category) && target.category !== category) {
+    if (tabs.some((item) => item.key === target.category) && target.category !== category) {
       setCategory(target.category); setStatusFilter(''); setSearch(''); setKeyword(''); setCompanySearch(''); setCompany(''); setDateFrom(''); setDateTo(''); setPage(1);
       setResult((current) => ({ ...current, items: [], total: 0 }));
     }
@@ -207,9 +218,9 @@ export default function Board() {
   useEffect(() => {
     openRequested();
     const onOpen = () => openRequested();
-    window.addEventListener('board-open', onOpen);
-    return () => window.removeEventListener('board-open', onOpen);
-  }, []);
+    window.addEventListener(openEvent, onOpen);
+    return () => window.removeEventListener(openEvent, onOpen);
+  }, [openEvent]);
   const startNew = () => setDraft({ category, title: '', content: '', phone: '', pinned: false });
   const startEdit = () => setDraft({ id: detail.id, category: detail.category, title: detail.title, content: detail.content, phone: detail.phone || '', pinned: Boolean(detail.pinned) });
 
@@ -236,7 +247,7 @@ export default function Board() {
   const savePost = (form) => {
     void run(async () => {
       const { id, ...body } = form;
-      const { data } = id ? await axios.put(`/api/board/${id}`, body, auth()) : await axios.post('/api/board', body, auth());
+      const { data } = id ? await axios.put(`${API}/${id}`, body, auth()) : await axios.post(API, body, auth());
       setDraft(null);
       if (!id) setPage(1);
       applyItem(data.item, id ? '게시글 수정 완료' : '게시글 등록 완료', id ? '게시글을 수정했습니다.' : '게시글을 등록했습니다.');
@@ -259,12 +270,12 @@ export default function Board() {
     });
   };
   const togglePin = () => void run(async () => {
-    const { data } = await axios.put(`/api/board/${detail.id}/pin`, { pinned: !detail.pinned }, auth());
+    const { data } = await axios.put(`${API}/${detail.id}/pin`, { pinned: !detail.pinned }, auth());
     applyItem(data.item, data.item.pinned ? '상단 고정 완료' : '고정 해제 완료', data.item.pinned ? '공지를 목록 맨 위에 고정했습니다.' : '공지 고정을 해제했습니다.');
   });
   const confirmDelete = () => void run(async () => {
     if (confirm.type === 'post') {
-      await axios.delete(`/api/board/${detail.id}`, auth());
+      await axios.delete(`${API}/${detail.id}`, auth());
       setConfirm(null); setDetail(null); setSelectedId(null);
       toast('게시글 삭제 완료', '게시글을 삭제했습니다.');
       void loadList();
@@ -279,7 +290,7 @@ export default function Board() {
   const pages = Math.max(1, Math.ceil(result.total / pageSize));
 
   return <div className={`${simpleTheme.simple} ${shared.pageShell} ${searchClasses.page} ${classes.page}`}>
-    <ErpBreadcrumb parent="게시판" current="문의게시판" />
+    <ErpBreadcrumb parent="게시판" current={isCompany ? '공지사항' : '문의게시판'} />
 
     <div className={classes.workspace}>
       {/* ── 목록 ── */}
@@ -361,7 +372,7 @@ export default function Board() {
         </div> : <>
           <header className={classes.detailHead}>
             <div className={classes.detailTags}>
-              <span className={classes.categoryTag}>{TABS.find((item) => item.key === detail.category)?.label}</span>
+              <span className={classes.categoryTag}>{ALL_TABS.find((item) => item.key === detail.category)?.label}</span>
               <StatusBadge status={detail.status} />
               {detail.pinned && <span className={classes.pinTag}><IconPin size={11} />고정</span>}
             </div>
@@ -451,12 +462,12 @@ const PostForm = memo(function PostForm({ initial, busy, isOperator, operatorNam
     const value = event.currentTarget.type === 'checkbox' ? event.currentTarget.checked : event.currentTarget.value;
     setForm((prev) => ({ ...prev, [key]: value }));
   };
-  const tabInfo = TABS.find((item) => item.key === form.category);
-  const notice = form.category === 'notice';
+  const tabInfo = ALL_TABS.find((item) => item.key === form.category);
+  const notice = Boolean(tabInfo?.noReply);   // 운영사 공지 · 사내 공지
   return <form className={classes.form} onSubmit={(event) => { event.preventDefault(); onSubmit(form); }}>
     <div className={classes.formTarget}>
       <span className={classes.categoryTag}>{tabInfo?.label}</span>
-      <span>{tabInfo?.everyone ? '모든 고객사가 볼 수 있습니다.' : `작성 회사와 ${operatorName}만 볼 수 있습니다.`}</span>
+      <span>{tabInfo?.company ? '우리 회사에서 공지사항 권한이 있는 사람만 볼 수 있습니다.' : tabInfo?.everyone ? '모든 고객사가 볼 수 있습니다.' : `작성 회사와 ${operatorName}만 볼 수 있습니다.`}</span>
     </div>
     <TextInput label="제목" required data-autofocus maxLength={200} value={form.title} placeholder={notice ? '공지할 내용을 한 줄로' : '문의 내용을 한 줄로 요약해 주세요'}
       onChange={set('title')} description={`${form.title.length} / 200`} disabled={busy} />
@@ -465,7 +476,7 @@ const PostForm = memo(function PostForm({ initial, busy, isOperator, operatorNam
       onChange={set('content')} description={`${form.content.length.toLocaleString()} / 20,000`} />
     {!notice && <TextInput label="회신 연락처" leftSection={<IconPhone size={14} />} placeholder="010-0000-0000 (선택)" maxLength={50}
       value={form.phone} onChange={set('phone')} disabled={busy} />}
-    {notice && isOperator && <Checkbox color="red" label="목록 맨 위에 고정" checked={form.pinned} onChange={set('pinned')} disabled={busy} />}
+    {notice && (isOperator || tabInfo?.company) && <Checkbox color="red" label="목록 맨 위에 고정" checked={form.pinned} onChange={set('pinned')} disabled={busy} />}
     <div className={classes.formActions}>
       <button type="button" className={classes.textButton} onClick={onCancel} disabled={busy}>취소</button>
       <button type="submit" className={classes.sendButton} disabled={busy || !form.title.trim() || !form.content.trim()}>
