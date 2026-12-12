@@ -83,3 +83,9 @@
 .startValue { margin-top: 6px; color: var(--dk-tx-1e2e45, #1e2e45); font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .kindDISHONOR { background: var(--dk-bg-fdecec, #fdecec); color: var(--dk-tx-c9373d, #c9373d); }
 .kindPROCESS { background: var(--dk-bg-eef3ff, #eef3ff); color: var(--dk-tx-3d5bd1, #3d5bd1); }
+
+/* 12/12 여러 달 조회 때 월계 · 누계 줄 */
+.table tbody tr.subtotal td { background: var(--dk-bg-eef3fb, #eef3fb); color: var(--dk-tx-24426e, #24426e); font-weight: 650; }
+/* 12/12 머리글 3단(거래처별 잔액) · 공급가/부가세 칸은 그 줄의 마지막 칸이어도 오른쪽 선을 그린다 (뒤에 잔액 칸이 이어짐) */
+.table thead tr:nth-child(3) th { top: 56px; height: 28px; }
+.table th.keepLine { border-right: 1px solid var(--dk-ln-e3e8ef, #e3e8ef); }

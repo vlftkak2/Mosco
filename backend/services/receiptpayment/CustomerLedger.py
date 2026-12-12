@@ -33,6 +33,7 @@ from decimal import Decimal
 import db as _shared_db
 import report_cache
 from services.receiptpayment.ReceiptPayment import INSTRUMENT_OPTIONS
+from services.taxinvoice.guard import ALIVE_CONDITION, current_env
 
 # 적요의 증권 이름: 입력한 수표/어음 종류 그대로 (외상매출채권 · 전자어음 · 약속어음 …)
 INSTRUMENT_TYPE_NAMES = INSTRUMENT_OPTIONS["instrumenttype"]
@@ -56,22 +57,24 @@ ENTRIES_SQL = f"""
 WITH
 out_items AS (
     SELECT companyid, receiptno, COUNT(*) AS cnt, SUM(COALESCE(supplyamt, 0) + CASE WHEN %(with_vat)s THEN COALESCE(vat, 0) ELSE 0 END) AS amt,
-           (ARRAY_AGG(itemname ORDER BY lineno))[1] AS firstname
+           SUM(COALESCE(vat, 0)) AS vat, (ARRAY_AGG(itemname ORDER BY lineno))[1] AS firstname
     FROM Outbound02t WHERE companyid = %(companyid)s GROUP BY companyid, receiptno
 ),
 out_exp AS (
-    SELECT companyid, receiptno, SUM(CASE WHEN %(with_vat)s THEN COALESCE(totalamt, 0) ELSE COALESCE(supplyamt, 0) END) AS amt
+    SELECT companyid, receiptno, SUM(CASE WHEN %(with_vat)s THEN COALESCE(totalamt, 0) ELSE COALESCE(supplyamt, 0) END) AS amt,
+           SUM(COALESCE(totalamt, 0) - COALESCE(supplyamt, 0)) AS vat
     FROM Outbound03t
     WHERE companyid = %(companyid)s AND UPPER(COALESCE(purchaseyn, 'N')) <> 'Y'
     GROUP BY companyid, receiptno
 ),
 in_items AS (
     SELECT companyid, receiptno, COUNT(*) AS cnt, SUM(COALESCE(supplyamt, 0) + CASE WHEN %(with_vat)s THEN COALESCE(vat, 0) ELSE 0 END) AS amt,
-           (ARRAY_AGG(itemname ORDER BY lineno))[1] AS firstname
+           SUM(COALESCE(vat, 0)) AS vat, (ARRAY_AGG(itemname ORDER BY lineno))[1] AS firstname
     FROM Inbound02t WHERE companyid = %(companyid)s GROUP BY companyid, receiptno
 ),
 in_exp AS (
-    SELECT x.companyid, x.receiptno, SUM(CASE WHEN %(with_vat)s THEN COALESCE(x.totalamt, 0) ELSE COALESCE(x.supplyamt, 0) END) AS amt
+    SELECT x.companyid, x.receiptno, SUM(CASE WHEN %(with_vat)s THEN COALESCE(x.totalamt, 0) ELSE COALESCE(x.supplyamt, 0) END) AS amt,
+           SUM(COALESCE(x.totalamt, 0) - COALESCE(x.supplyamt, 0)) AS vat
     FROM Inbound03t x
     JOIN Inbound01t h ON h.companyid = x.companyid AND h.receiptno = x.receiptno
     WHERE x.companyid = %(companyid)s AND NOT {_in_exp_separate('x', 'h')}
@@ -79,12 +82,12 @@ in_exp AS (
 ),
 out_ret AS (
     SELECT companyid, receiptno, COUNT(*) AS cnt, SUM(COALESCE(supplyamt, 0) + CASE WHEN %(with_vat)s THEN COALESCE(vat, 0) ELSE 0 END) AS amt,
-           (ARRAY_AGG(itemname ORDER BY lineno))[1] AS firstname
+           SUM(COALESCE(vat, 0)) AS vat, (ARRAY_AGG(itemname ORDER BY lineno))[1] AS firstname
     FROM outboundreturn02t WHERE companyid = %(companyid)s GROUP BY companyid, receiptno
 ),
 in_ret AS (
     SELECT companyid, receiptno, COUNT(*) AS cnt, SUM(COALESCE(supplyamt, 0) + CASE WHEN %(with_vat)s THEN COALESCE(vat, 0) ELSE 0 END) AS amt,
-           (ARRAY_AGG(itemname ORDER BY lineno))[1] AS firstname
+           SUM(COALESCE(vat, 0)) AS vat, (ARRAY_AGG(itemname ORDER BY lineno))[1] AS firstname
     FROM inboundreturn02t WHERE companyid = %(companyid)s GROUP BY companyid, receiptno
 ),
 rp AS (
@@ -109,7 +112,8 @@ entries AS (
            NULL::numeric AS cashamt, NULL::numeric AS instrumentamt, NULL::numeric AS bankamt, NULL::numeric AS cardamt,
            NULL::numeric AS offsetamt, NULL::numeric AS lossamt, NULL::numeric AS chargeamt,
            NULL::bigint AS instrumentcnt, NULL::varchar AS instrumentno, NULL::varchar AS instrumenttype, NULL::bigint AS instrumenttypecnt,
-           NULL::date AS maturitydate, h.description
+           NULL::date AS maturitydate, h.description,
+           COALESCE(i.vat, 0) + COALESCE(e.vat, 0) AS sales_vat, 0::numeric AS purchase_vat
     FROM Outbound01t h
     LEFT JOIN out_items i ON i.companyid = h.companyid AND i.receiptno = h.receiptno
     LEFT JOIN out_exp e ON e.companyid = h.companyid AND e.receiptno = h.receiptno
@@ -120,7 +124,8 @@ entries AS (
            h.receptdate, 3, 'PURCHASE', h.receiptno,
            i.firstname, COALESCE(i.cnt, 0), COALESCE(e.amt, 0),
            0, 0, COALESCE(i.amt, 0) + COALESCE(e.amt, 0), 0,
-           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, h.description
+           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, h.description,
+           0, COALESCE(i.vat, 0) + COALESCE(e.vat, 0)
     FROM Inbound01t h
     LEFT JOIN in_items i ON i.companyid = h.companyid AND i.receiptno = h.receiptno
     LEFT JOIN in_exp e ON e.companyid = h.companyid AND e.receiptno = h.receiptno
@@ -131,7 +136,8 @@ entries AS (
            h.receptdate, 1, 'SALES_RETURN', h.receiptno,
            r.firstname, COALESCE(r.cnt, 0), 0,
            -COALESCE(r.amt, 0), 0, 0, 0,
-           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, h.description
+           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, h.description,
+           -COALESCE(r.vat, 0), 0
     FROM outboundreturn01t h
     JOIN out_ret r ON r.companyid = h.companyid AND r.receiptno = h.receiptno
     WHERE h.companyid = %(companyid)s
@@ -140,7 +146,8 @@ entries AS (
            h.receptdate, 3, 'PURCHASE_RETURN', h.receiptno,
            r.firstname, COALESCE(r.cnt, 0), 0,
            0, 0, -COALESCE(r.amt, 0), 0,
-           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, h.description
+           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, h.description,
+           0, -COALESCE(r.vat, 0)
     FROM inboundreturn01t h
     JOIN in_ret r ON r.companyid = h.companyid AND r.receiptno = h.receiptno
     WHERE h.companyid = %(companyid)s
@@ -151,7 +158,8 @@ entries AS (
            (ARRAY_AGG(x.costname ORDER BY x.lineno))[1], COUNT(*), 0,
            0, 0, SUM(CASE WHEN %(with_vat)s THEN COALESCE(x.totalamt, 0) ELSE COALESCE(x.supplyamt, 0) END), 0,
            NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-           CASE WHEN x.src = 'OUT' THEN '매출 ' ELSE '매입 ' END || h.receiptno
+           CASE WHEN x.src = 'OUT' THEN '매출 ' ELSE '매입 ' END || h.receiptno,
+           0, SUM(COALESCE(x.totalamt, 0) - COALESCE(x.supplyamt, 0))
     FROM (
         SELECT 'OUT' AS src, companyid, receiptno, lineno, customcode, customname, costname, supplyamt, totalamt, purchaseyn FROM Outbound03t
         UNION ALL
@@ -174,7 +182,8 @@ entries AS (
            (ARRAY_AGG(COALESCE(NULLIF(BTRIM(d.processcodename), ''), '가공') ORDER BY d.lineno) FILTER (WHERE d.linetype = 'PRODUCT'))[1],
            COUNT(*) FILTER (WHERE d.linetype = 'PRODUCT'), 0,
            0, 0, COALESCE(SUM(COALESCE(d.supplyamt, 0) + CASE WHEN %(with_vat)s THEN COALESCE(d.vat, 0) ELSE 0 END), 0), 0,
-           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, p.description
+           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, p.description,
+           0, COALESCE(SUM(COALESCE(d.vat, 0)), 0)
     FROM Process01t p
     LEFT JOIN Process02t d ON d.companyid = p.companyid AND d.processno = p.processno
     WHERE p.companyid = %(companyid)s
@@ -190,7 +199,8 @@ entries AS (
            0,
            r.offsetamt + CASE WHEN h.transactiontype = 'PAYMENT' THEN r.cashamt + r.instrumentamt + r.bankamt + r.cardamt - r.lossamt + r.chargeamt ELSE 0 END,
            r.cashamt, r.instrumentamt, r.bankamt, r.cardamt, r.offsetamt, r.lossamt, r.chargeamt,
-           r.instrumentcnt, r.instrumentno, r.instrumenttype, r.instrumenttypecnt, r.maturitydate, h.description
+           r.instrumentcnt, r.instrumentno, r.instrumenttype, r.instrumenttypecnt, r.maturitydate, h.description,
+           0, 0
     FROM ReceiptPayment01t h
     JOIN rp r ON r.companyid = h.companyid AND r.receiptno = h.receiptno
     WHERE h.companyid = %(companyid)s AND h.transactiontype IN ('RECEIPT', 'PAYMENT')
@@ -204,7 +214,8 @@ entries AS (
            0,
            CASE WHEN h.transactiontype = 'PAYMENT' THEN -d.instrumentamt ELSE 0 END,
            NULL, d.instrumentamt, NULL, NULL, NULL, NULL, NULL,
-           1, d.instrumentno, d.instrumenttype, 1, d.maturitydate, d.processmemo
+           1, d.instrumentno, d.instrumenttype, 1, d.maturitydate, d.processmemo,
+           0, 0
     FROM ReceiptPayment02t d
     JOIN ReceiptPayment01t h ON h.companyid = d.companyid AND h.receiptno = d.receiptno
     WHERE d.companyid = %(companyid)s AND h.transactiontype IN ('RECEIPT', 'PAYMENT')
@@ -476,7 +487,10 @@ def list_balances(companyid: str, date_from: date, date_to: date, keyword: str =
                        SUM(sales) FILTER (WHERE entrydate >= %(date_from)s) AS sales,
                        SUM(receipt) FILTER (WHERE entrydate >= %(date_from)s) AS receipt,
                        SUM(purchase) FILTER (WHERE entrydate >= %(date_from)s) AS purchase,
-                       SUM(payment) FILTER (WHERE entrydate >= %(date_from)s) AS payment
+                       SUM(payment) FILTER (WHERE entrydate >= %(date_from)s) AS payment,
+                       -- 12/12 매출 · 매입의 공급가 · 부가세 나눠 보기 (전표의 부가세). 수금 · 지급은 나누지 않는다
+                       SUM(CASE WHEN %(with_vat)s THEN sales_vat ELSE 0 END) FILTER (WHERE entrydate >= %(date_from)s) AS sales_vat,
+                       SUM(CASE WHEN %(with_vat)s THEN purchase_vat ELSE 0 END) FILTER (WHERE entrydate >= %(date_from)s) AS purchase_vat
                 FROM scoped GROUP BY ckey
             ),
             customers AS (
@@ -490,7 +504,8 @@ def list_balances(companyid: str, date_from: date, date_to: date, keyword: str =
                    COALESCE(c.openingreceivable, 0) + COALESCE(m.recv_before, 0) AS recv_open,
                    COALESCE(m.sales, 0) AS sales, COALESCE(m.receipt, 0) AS receipt,
                    COALESCE(c.openingpayable, 0) + COALESCE(m.pay_before, 0) AS pay_open,
-                   COALESCE(m.purchase, 0) AS purchase, COALESCE(m.payment, 0) AS payment
+                   COALESCE(m.purchase, 0) AS purchase, COALESCE(m.payment, 0) AS payment,
+                   COALESCE(m.sales_vat, 0) AS sales_vat, COALESCE(m.purchase_vat, 0) AS purchase_vat
             FROM customers c
             FULL OUTER JOIN moves m ON m.ckey = c.ckey
             WHERE (%(keyword)s = '%%%%' OR LOWER(COALESCE(c.customercode, m.customcode, '')) LIKE %(keyword)s
@@ -500,11 +515,13 @@ def list_balances(companyid: str, date_from: date, date_to: date, keyword: str =
         )
         rows = [_row_dict(cursor, row) for row in cursor.fetchall()]
     result = []
-    totals = {key: ZERO for key in ("recv_open", "sales", "receipt", "recv_close", "pay_open", "purchase", "payment", "pay_close")}
+    totals = {key: ZERO for key in ("recv_open", "sales", "receipt", "recv_close", "pay_open", "purchase", "payment", "pay_close", *SPLIT_KEYS)}
     for row in rows:
         row["recv_close"] = _num(row["recv_open"]) + _num(row["sales"]) - _num(row["receipt"])
         row["pay_close"] = _num(row["pay_open"]) + _num(row["purchase"]) - _num(row["payment"])
-        values = [row[key] for key in totals]
+        row["sales_supply"] = _num(row["sales"]) - _num(row["sales_vat"])
+        row["purchase_supply"] = _num(row["purchase"]) - _num(row["purchase_vat"])
+        values = [row[key] for key in ("recv_open", "sales", "receipt", "pay_open", "purchase", "payment")]
         if not any(_num(value) for value in values):
             continue  # 기초도 거래도 없는 거래처는 목록에서 뺀다
         if balance_only and not (_num(row["recv_close"]) or _num(row["pay_close"])):
@@ -513,6 +530,26 @@ def list_balances(companyid: str, date_from: date, date_to: date, keyword: str =
             totals[key] += _num(row[key])
         result.append(row)
     return {"items": result, "totals": totals, "ledgerstartdate": start}
+
+
+SPLIT_KEYS = ("sales_supply", "sales_vat", "purchase_supply", "purchase_vat")
+
+
+def _mark_einvoices(companyid: str, lines: list[dict]) -> None:
+    """매출 줄: 그 매출전표가 들어간 세금계산서가 발행완료(국세청 전송)되어 살아 있으면 '전자'. 매입은 받은 계산서 자료가 없어 표시하지 않는다."""
+    sales = [line["docno"] for line in lines if line["kind"] == "SALES"]
+    if not sales:
+        return
+    with _connect() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            f"""SELECT DISTINCT r.no FROM taxinvoice01t t, unnest(t.receiptnos) AS r(no)
+                 WHERE t.companyid = %s AND t.receiptnos && %s::varchar[] AND t.env = %s AND t.status = 'ISSUED' AND {ALIVE_CONDITION}""",
+            (companyid, sales, current_env()),
+        )
+        issued = {row[0] for row in cursor.fetchall()}
+    for line in lines:
+        if line["kind"] == "SALES" and line["docno"] in issued:
+            line["einvoice"] = True
 
 
 def get_ledger(companyid: str, ckey: str, date_from: date, date_to: date, with_vat: bool = False) -> dict:
@@ -549,13 +586,20 @@ def get_ledger(companyid: str, ckey: str, date_from: date, date_to: date, with_v
             continue
         recv += _num(row["sales"]) - _num(row["receipt"])
         pay += _num(row["purchase"]) - _num(row["payment"])
+        sales_vat = _num(row["sales_vat"]) if with_vat else ZERO
+        purchase_vat = _num(row["purchase_vat"]) if with_vat else ZERO
         lines.append({
             "entrydate": row["entrydate"], "kind": row["kind"], "kindname": KIND_NAMES.get(row["kind"], row["kind"]),
             "docno": row["docno"], "summary": _summary(row), "description": row["description"] if row["kind"] != "COST" else "",
             "sales": row["sales"], "receipt": row["receipt"], "recv_balance": recv,
             "purchase": row["purchase"], "payment": row["payment"], "pay_balance": pay,
+            # 12/12 매출 · 매입만 공급가 · 부가세 나눠 보기 (전표에 저장된 값, 잔액 계산은 그대로 = 합계금액). 수금 · 지급은 금액 하나
+            "sales_supply": _num(row["sales"]) - sales_vat, "sales_vat": sales_vat,
+            "purchase_supply": _num(row["purchase"]) - purchase_vat, "purchase_vat": purchase_vat,
+            "einvoice": False,
         })
-    totals = {key: sum((_num(line[key]) for line in lines), ZERO) for key in ("sales", "receipt", "purchase", "payment")}
+    _mark_einvoices(companyid, lines)
+    totals = {key: sum((_num(line[key]) for line in lines), ZERO) for key in ("sales", "receipt", "purchase", "payment", *SPLIT_KEYS)}
     return {
         "customer": {"ckey": ckey, "customcode": customer[0] if customer else ("" if ckey.startswith("NAME:") else ckey), "customname": name},
         "ledgerstartdate": start, "opening": opening, "lines": lines, "totals": totals,
